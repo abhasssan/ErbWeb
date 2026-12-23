@@ -1,0 +1,28 @@
+<MudChip T="string" Size="Size.Small" Color="@ColorFor(Status)" Variant="Variant.Filled" Class="@Class">@Pretty(Status)</MudChip>
+
+@code {
+    [Parameter] public string Status { get; set; } = "";
+    [Parameter] public string? Class { get; set; }
+
+    private static Color ColorFor(string status) => status switch
+    {
+        "Approved" or "Issued" or "Delivered" or "Confirmed" or "Paid" or "Completed" or "Purchased" or "Open" or "Locked" or "Charged" => Color.Success,
+        "Submitted" or "InApproval" or "InProgress" or "PartiallyDelivered" or "Pending" or "Invoiced" => Color.Info,
+        "Returned" or "Reassigned" => Color.Warning,
+        "Rejected" or "Cancelled" or "Skipped" => Color.Error,
+        _ => Color.Default
+    };
+
+    /// <summary>PartiallyDelivered -> "Partially delivered".</summary>
+    private static string Pretty(string status)
+    {
+        if (string.IsNullOrEmpty(status)) return "";
+        var text = new System.Text.StringBuilder();
+        for (var i = 0; i < status.Length; i++)
+        {
+            if (i > 0 && char.IsUpper(status[i]) && char.IsLower(status[i - 1])) text.Append(' ').Append(char.ToLowerInvariant(status[i]));
+            else text.Append(status[i]);
+        }
+        return text.ToString();
+    }
+}

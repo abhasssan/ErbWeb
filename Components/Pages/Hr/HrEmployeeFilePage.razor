@@ -1,0 +1,248 @@
+@page "/hr/employees/{Id:int}"
+@* Open to every signed-in user: the service shows a person their own file, a supervisor their people's, and HR everybody's. *@
+@attribute [Authorize]
+@inherits ErbPageBase
+@inject HrService Hr
+@inject SchemaStatus Schema
+@inject ISnackbar Snackbar
+
+<PageTitle>Employee file</PageTitle>
+
+@if (!_ready)
+{
+    <MudAlert Severity="Severity.Error">@HrSchema.Message</MudAlert>
+    return;
+}
+@if (_loading)
+{
+    <MudProgressLinear Indeterminate="true" />
+    return;
+}
+@if (_e is null)
+{
+    <MudAlert Severity="Severity.Warning">@(Id == CurrentUserId ? "You have no HR record yet. It is made when you start your first timesheet or leave request, or when HR adds you." : HrRules.Refused)</MudAlert>
+    return;
+}
+
+<div class="d-flex align-center flex-wrap mb-3">
+    <PageHeading Icon="PageIcons.HrEmployees">@_e.Row.Name <span class="trk-ar" lang="ar" dir="rtl">ملف الموظف</span></PageHeading>
+    <MudSpacer />
+    @if (Rights.CanView(AppPages.HrEmployees)) { <MudButton Href="/hr/employees" StartIcon="@Icons.Material.Filled.ArrowBack" Class="no-print mr-2">Employees</MudButton> }
+    @if (_e.MayManage && !_editing) { <MudButton Variant="Variant.Filled" Color="Color.Primary" StartIcon="@Icons.Material.Filled.Edit" Class="no-print" OnClick="() => _editing = true">Edit</MudButton> }
+</div>
+
+@if (_editing)
+{
+    <EmployeeForm EmployeeId="Id" OnSaved="_ => SavedAsync()" OnCancel="() => _editing = false" />
+}
+
+<MudGrid>
+    <MudItem xs="12" md="7">
+        <MudPaper Class="pa-4 mb-3">
+            <MudText Typo="Typo.h6" Class="mb-2">Details</MudText>
+            <MudSimpleTable Dense="true" Elevation="0">
+                <tbody>
+                    @Line("Employee code", _e.Row.Code)
+                    @Line("Job title", _e.Row.JobTitle)
+                    @Line("Department", _e.Row.Department)
+                    @Line("Office", _e.Row.Office)
+                    @Line("HR supervisor", _e.Row.Supervisor)
+                    @Line("Email", string.IsNullOrEmpty(_e.Row.Email) ? "None" : _e.Row.Email)
+                    @Line("Can sign in", _e.Row.CanSignIn ? "Yes" : "No")
+                    @Line("Hire date", Day(_e.Row.HireDate))
+                    @if (_e.Row.EndDate is not null) { @Line("Last working day", Day(_e.Row.EndDate)) }
+                    @if (!_e.Row.IsActive) { @Line("Status", "Inactive") }
+                    @if (_e.MaySeePrivate)
+                    {
+                        @Line("Phone", _e.Profile.Phone)
+                        @Line("National ID", _e.Profile.NationalId)
+                        @Line("Date of birth", Day(_e.Profile.DateOfBirth))
+                        @Line("Gender", _e.Profile.Gender)
+                    }
+                    @if (_e.MaySeeSalary) { @Line("Monthly salary", $"{_e.Row.Salary:N2} {_e.Row.Currency}") }
+                </tbody>
+            </MudSimpleTable>
+        </MudPaper>
+    </MudItem>
+    <MudItem xs="12" md="5">
+        <MudPaper Class="pa-4 mb-3">
+            <MudText Typo="Typo.h6" Class="mb-2">Annual leave @_e.Balance.Year</MudText>
+            <MudSimpleTable Dense="true" Elevation="0">
+                <tbody>
+                    @Line("Yearly leave", $"{_e.Balance.Entitled:0.#} days")
+                    @Line("Taken or approved", $"{_e.Balance.Approved:0.#} days")
+                    @Line("Waiting for approval", $"{_e.Balance.Pending:0.#} days")
+                    @Line("Left", $"{_e.Balance.Left:0.#} days")
+                </tbody>
+            </MudSimpleTable>
+        </MudPaper>
+        @if (_e.MaySeePrivate)
+        {
+            <MudPaper Class="pa-4 mb-3">
+                <MudText Typo="Typo.h6" Class="mb-2">Files</MudText>
+                @foreach (var f in _e.Files)
+                {
+                    <div class="d-flex align-center mb-1">
+                        <MudIcon Icon="@Icons.Material.Filled.AttachFile" Size="Size.Small" Class="mr-1" />
+                        <div class="flex-grow-1" style="min-width:0; overflow-wrap:anywhere;">
+                            <MudLink Href="@($"/hr-files/{f.FileId}")" Target="_blank">@f.FileName</MudLink>
+                            <MudText Typo="Typo.caption" Class="d-block">@f.Category · @f.UploadedAt.ToString("yyyy-MM-dd")</MudText>
+                        </div>
+                        @if (_e.MayManage)
+                        {
+                            @if (_confirmFile == f.FileId)
+                            {
+                                <MudButton Size="Size.Small" Color="Color.Error" Variant="Variant.Filled" OnClick="() => DeleteFileAsync(f.FileId)">Delete</MudButton>
+                                <MudButton Size="Size.Small" OnClick="() => _confirmFile = null">Keep</MudButton>
+                            }
+                            else
+                            {
+                                <MudIconButton Class="no-print" Icon="@Icons.Material.Filled.Delete" Color="Color.Error" Size="Size.Small" OnClick="() => _confirmFile = f.FileId" />
+                            }
+                        }
+                    </div>
+                }
+                @if (_e.Files.Count == 0) { <MudText Typo="Typo.body2">No files.</MudText> }
+                @if (_e.MayManage)
+                {
+                    <div class="no-print mt-2">
+                        <MudSelect T="string" @bind-Value="_category" Label="Kind of file" Style="max-width:220px;" Class="mb-2">
+                            @foreach (var c in HrService.FileCategories)
+                            {
+                                <MudSelectItem T="string" Value="@c">@c</MudSelectItem>
+                            }
+                        </MudSelect>
+                        <InputFile @key="_uploadKey" OnChange="UploadAsync" accept="@FileStore.Accept" disabled="@_busy" />
+                        <MudText Typo="Typo.caption" Class="d-block mt-1">A picture or PDF, up to @(FileStore.MaxBytes / (1024 * 1024)) MB. The employee and HR can open it.</MudText>
+                    </div>
+                }
+            </MudPaper>
+        }
+    </MudItem>
+</MudGrid>
+
+<MudPaper Class="pa-4 mb-3">
+    <div class="d-flex align-center mb-2">
+        <MudText Typo="Typo.h6">Promotions</MudText>
+        <MudSpacer />
+        @if (_e.Row.IsActive && Id != CurrentUserId && MayEdit(AppPages.HrPromotions) && MayEdit(AppPages.HrSalaries))
+        {
+            <MudButton Class="no-print" Size="Size.Small" Variant="Variant.Outlined" Color="Color.Primary" StartIcon="@Icons.Material.Filled.Add" Href="@($"/hr/promotions?employee={Id}")">New promotion</MudButton>
+        }
+    </div>
+    @if (_e.Promotions.Count == 0) { <MudText Typo="Typo.body2">None recorded.</MudText> }
+    else
+    {
+        <div class="sheet-wrap">
+            <table class="sheet">
+                <thead><tr><th>From</th><th>Job title</th>@if (_e.MaySeeSalary) { <th class="num">Old salary</th><th class="num">New salary</th> }<th>Reason</th></tr></thead>
+                <tbody>
+                    @foreach (var p in _e.Promotions)
+                    {
+                        <tr>
+                            <td class="txt">@p.Promotion.EffectiveDate.ToString("yyyy-MM-dd")@(p.Promotion.AppliedAt is null ? " (not started)" : "")</td>
+                            <td class="txt">@(p.Promotion.NewJobTitle ?? p.Promotion.OldJobTitle)</td>
+                            @if (_e.MaySeeSalary) { <td class="ro">@p.Promotion.OldSalary.ToString("N2")</td><td class="ro">@p.Promotion.NewSalary.ToString("N2") @p.Currency</td> }
+                            <td class="txt">@p.Promotion.Reason</td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+    }
+</MudPaper>
+
+<MudPaper Class="pa-4 mb-3">
+    <MudText Typo="Typo.h6" Class="mb-2">Leave</MudText>
+    @if (_e.Leave.Count == 0) { <MudText Typo="Typo.body2">No leave yet.</MudText> }
+    else
+    {
+        <div class="sheet-wrap">
+            <table class="sheet">
+                <thead><tr><th>Kind</th><th>From</th><th>To</th><th class="num">Days</th><th>Status</th><th>Decided by</th></tr></thead>
+                <tbody>
+                    @foreach (var l in _e.Leave)
+                    {
+                        <tr>
+                            <td class="txt">@l.Leave.LeaveType</td>
+                            <td class="txt">@l.Leave.StartDate.ToString("yyyy-MM-dd")</td>
+                            <td class="txt">@l.Leave.EndDate.ToString("yyyy-MM-dd")</td>
+                            <td class="ro">@l.Leave.Days.ToString("0.#")</td>
+                            <td class="txt"><StatusChip Status="@l.Leave.Status" /></td>
+                            <td class="txt">@l.DecidedBy</td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+    }
+</MudPaper>
+
+@code {
+    [Parameter] public int Id { get; set; }
+
+    private EmployeeDetail? _e;
+    private bool _ready = true;
+    private bool _loading = true;
+    private bool _editing;
+    private bool _busy;
+    private string _category = HrService.FileCategories[0];
+    private int? _confirmFile;
+    private int _uploadKey;
+    private int _loadedId;
+
+    protected override async Task OnPageInitializedAsync()
+    {
+        _ready = Schema.HrReady();
+        if (_ready) await LoadAsync();
+    }
+
+    // the same page can be opened for another employee without leaving it
+    protected override async Task OnParametersSetAsync()
+    {
+        if (_ready && _loadedId != 0 && _loadedId != Id) { _editing = false; await LoadAsync(); }
+    }
+
+    private async Task LoadAsync()
+    {
+        _loading = true;
+        _loadedId = Id;
+        _e = await Hr.GetEmployeeAsync(Id, CurrentUserId);
+        _loading = false;
+    }
+
+    private async Task SavedAsync()
+    {
+        _editing = false;
+        await LoadAsync();
+    }
+
+    private async Task UploadAsync(InputFileChangeEventArgs e)
+    {
+        if (_busy) return;
+        _busy = true;
+        try
+        {
+            var result = await Hr.AddFileAsync(Id, _category, e.File, CurrentUserId);
+            if (result.Ok) Snackbar.Add("File added.", Severity.Success); else Snackbar.Add(result.Error!, Severity.Error);
+            _uploadKey++;
+            await LoadAsync();
+        }
+        finally { _busy = false; }
+    }
+
+    private async Task DeleteFileAsync(int fileId)
+    {
+        _confirmFile = null;
+        var result = await Hr.DeleteFileAsync(fileId, CurrentUserId);
+        if (!result.Ok) Snackbar.Add(result.Error!, Severity.Error);
+        await LoadAsync();
+    }
+
+    private static string? Day(DateOnly? d) => d?.ToString("yyyy-MM-dd");
+
+    private static RenderFragment Line(string name, string? value) => __builder =>
+    {
+        <tr><td style="width:45%; color:var(--mud-palette-text-secondary);">@name</td><td>@value</td></tr>
+    };
+}

@@ -1,0 +1,153 @@
+@inherits ErbPageBase
+@inject PurchasingService Purchasing
+@inject NavigationManager Nav
+@inject ILogger<DocList> Logger
+
+<PageTitle>@Title</PageTitle>
+
+<PageHeading Icon="@PageIcons.ForKind(Kind)" Class="mb-3">@Title</PageHeading>
+
+<MudPaper Class="pa-3 mb-2">
+    <div class="d-flex align-center flex-wrap" style="gap:12px;">
+        <MudSelect T="string" Value="_status" ValueChanged="OnStatusChangedAsync" Label="Status" Style="min-width:180px; max-width:220px;">
+            <MudSelectItem T="string" Value="@("")">All</MudSelectItem>
+            @foreach (var s in Statuses)
+            {
+                <MudSelectItem T="string" Value="@s">@s</MudSelectItem>
+            }
+        </MudSelect>
+        <MudSwitch T="bool" Value="_mine" ValueChanged="OnMineChangedAsync" Label="Only mine" Color="Color.Primary" />
+        <MudTextField @bind-Value="_search" Placeholder="Search" Immediate="true" Style="max-width:260px;"
+                      Adornment="Adornment.Start" AdornmentIcon="@Icons.Material.Filled.Search" AdornmentColor="Color.Primary" />
+        <MudSpacer />
+        @if (MayEdit(Kind == "PR" ? AppPages.PurchaseRequests : AppPages.PurchaseOrders) && (Kind == "PR" || Actor.CanBuy))
+        {
+            <MudButton Variant="Variant.Filled" Color="Color.Primary" StartIcon="@Icons.Material.Filled.Add"
+                       Href="@(Kind == "PR" ? "/pr/new" : "/po/new")">@(Kind == "PR" ? "New purchase request" : "New purchase order")</MudButton>
+        }
+    </div>
+    <MudText Typo="Typo.caption">Click a row to open the document. The newest 500 are listed.</MudText>
+</MudPaper>
+
+@if (_loading)
+{
+    <MudProgressLinear Indeterminate="true" />
+}
+else if (_loadFailed)
+{
+    <MudAlert Severity="Severity.Error">The list could not be loaded. The details are in the server log.
+        <MudButton OnClick="LoadAsync" Size="Size.Small" Class="ml-3">Try again</MudButton>
+    </MudAlert>
+}
+else
+{
+    var visible = _rows.Where(Matches).ToList();
+    <MudPaper Class="sheet-wrap mb-2">
+        <table class="sheet">
+            <thead>
+                <tr>
+                    <th>#</th>
+                    <th style="min-width:130px;">Number</th>
+                    <th style="min-width:95px;">Date</th>
+                    @if (Kind == "PO") { <th style="min-width:180px;">Supplier</th> }
+                    <th style="min-width:280px;">Justification</th>
+                    <th style="min-width:120px;">Amount</th>
+                    <th style="min-width:56px;">Cur.</th>
+                    <th>Priority</th>
+                    <th style="min-width:140px;">Prepared by</th>
+                    <th style="min-width:140px;">With</th>
+                    <th style="min-width:110px;">Status</th>
+                </tr>
+            </thead>
+            <tbody>
+                @{ var number = 0; }
+                @foreach (var r in visible)
+                {
+                    number++;
+                    var row = r;
+                    <tr @key="row.DocumentId" class="click" @onclick="() => Open(row)">
+                        <td class="ro">@number</td>
+                        <td class="txt">@row.DocNumber</td>
+                        <td class="txt">@row.DocDate.ToString("yyyy-MM-dd")</td>
+                        @if (Kind == "PO") { <td class="txt">@row.Party</td> }
+                        <td class="txt clip" title="@row.Justification">@row.Justification</td>
+                        <td class="ro">@row.Amount.ToString("N2")</td>
+                        <td class="txt">@row.Currency</td>
+                        <td class="txt">@(row.Priority == "Urgent" ? "Urgent" : "")</td>
+                        <td class="txt">@row.CreatedBy</td>
+                        <td class="txt">@row.Holder</td>
+                        <td class="txt">
+                            <StatusChip Status="@row.DisplayStatus" />
+                            @if (row.OverBudgetNote is not null && row.DisplayStatus != "Draft")
+                            {
+                                <span class="over-budget-mark" title="@row.OverBudgetNote">⚠ Over budget</span>
+                            }
+                        </td>
+                    </tr>
+                }
+                @if (visible.Count == 0)
+                {
+                    <tr><td class="txt" colspan="@(Kind == "PO" ? 11 : 10)">No documents found.</td></tr>
+                }
+            </tbody>
+        </table>
+    </MudPaper>
+    @if (visible.Count > 0)
+    {
+        <MudText Typo="Typo.body2">
+            @visible.Count @(visible.Count == 1 ? "document" : "documents") shown. Total:
+            @(string.Join(" · ", visible.GroupBy(r => r.Currency).OrderBy(g => g.Key).Select(g => $"{g.Key} {g.Sum(r => r.Amount):N2}")))
+        </MudText>
+    }
+}
+
+@code {
+    [Parameter] public string Kind { get; set; } = "PR";
+
+    private List<DocListRow> _rows = new();
+    private string _status = "";
+    private string _search = "";
+    private bool _mine;
+    private bool _loading = true;
+    private bool _loadFailed;
+
+    private string Title => Kind == "PR" ? "Purchase requests" : "Purchase orders";
+
+    private string[] Statuses => Kind == "PR"
+        ? ["Draft", "Submitted", "Returned", "Approved", "Rejected", "Purchased", "Closed", "Cancelled"]
+        : ["Draft", "InApproval", "Returned", "Issued", "PartiallyDelivered", "Delivered", "Invoiced", "Paid", "Closed", "Cancelled"];
+
+    protected override async Task OnPageInitializedAsync() => await LoadAsync();
+
+    private async Task LoadAsync()
+    {
+        _loading = true;
+        _loadFailed = false;
+        try
+        {
+            _rows = await Purchasing.GetListAsync(Kind, string.IsNullOrEmpty(_status) ? null : _status, _mine ? CurrentUserId : null, CurrentUserId);
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "Loading the {Kind} list failed.", Kind);
+            _loadFailed = true;
+        }
+        finally { _loading = false; }
+    }
+
+    private async Task OnStatusChangedAsync(string status) { _status = status; await LoadAsync(); }
+    private async Task OnMineChangedAsync(bool mine) { _mine = mine; await LoadAsync(); }
+
+    private bool Matches(DocListRow r) =>
+        string.IsNullOrWhiteSpace(_search)
+        || r.DocNumber.Contains(_search, StringComparison.OrdinalIgnoreCase)
+        || (r.Party?.Contains(_search, StringComparison.OrdinalIgnoreCase) ?? false)
+        || (r.Justification?.Contains(_search, StringComparison.OrdinalIgnoreCase) ?? false)
+        || r.CreatedBy.Contains(_search, StringComparison.OrdinalIgnoreCase)
+        || (r.Holder?.Contains(_search, StringComparison.OrdinalIgnoreCase) ?? false);
+
+    private void Open(DocListRow? row)
+    {
+        if (row is not null) Nav.NavigateTo($"/{(Kind == "PR" ? "pr" : "po")}/{row.DocumentId}");
+    }
+}

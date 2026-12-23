@@ -1,0 +1,327 @@
+@page "/activity-snapshots"
+@page "/activity-snapshots/{SnapshotId:int}"
+@attribute [Authorize(Policy = AppPages.View + AppPages.ActivitySnapshots)]
+@inherits ErbPageBase
+@inject ActivitySnapshotService Snapshots
+@inject MasterDataService Data
+@inject SchemaStatus Schema
+@inject ISnackbar Snackbar
+@inject NavigationManager Nav
+@inject ProjectScope Scope
+
+<PageTitle>Monthly snapshots</PageTitle>
+
+<PageHeading Icon="PageIcons.ActivitySnapshots" Class="mb-1">Monthly snapshots <span class="trk-ar" lang="ar" dir="rtl">اللقطات الشهرية</span></PageHeading>
+<MudText Typo="Typo.body2" Class="mb-3">
+    A month of a project frozen as it was: every output, activity and budget line with its money, documents, status, followers,
+    the reviewed report updates and the planned and done weeks. A frozen month never changes; it is exported as the donor's monthly DIP in Excel.
+    Freezing needs Edit on the Activity tracker.
+</MudText>
+
+@if (_schemaMissing)
+{
+    <MudAlert Severity="Severity.Error" Class="mb-2">
+        The database needs @string.Join(" and ", _schemaScripts) (Database\upgrade_scripts) before this page can open.
+        <span lang="ar" dir="rtl" style="display:block;">تحتاج هذه الصفحة إلى تشغيل سكربتات الترقية على قاعدة البيانات.</span>
+    </MudAlert>
+    return;
+}
+
+@if (SnapshotId is not null)
+{
+    @if (_view is null)
+    {
+        @if (_loading) { <MudProgressLinear Indeterminate="true" /> }
+        else if (_noAccess) { <ProjectAccessNote NoAccess="true" /><MudLink Href="/activity-snapshots">Back to the list</MudLink> }
+        else { <MudAlert Severity="Severity.Warning">This snapshot no longer exists. <MudLink Href="/activity-snapshots">Back to the list</MudLink></MudAlert> }
+    }
+    else
+    {
+        var s = _view.Snapshot!;
+        var weeks = ActivitySnapshotService.MonthWeeks(_view.Month);
+        <MudPaper Class="pa-3 mb-2">
+            <div class="d-flex align-center flex-wrap" style="gap:12px;">
+                <MudText Typo="Typo.h6">@_view.Project.ProjectCode · @_view.Month.ToString("MMMM yyyy")</MudText>
+                <span class="act-st @(s.IsCurrent ? "ongoing" : "notplanned")">Version @s.Version@(s.IsCurrent ? " (current)" : " (older version)")</span>
+                <MudText Typo="Typo.body2">Frozen by @_view.FrozenByName on @s.FrozenAt.ToString("dd MMM yyyy HH:mm") · read only</MudText>
+                <MudSpacer />
+                <MudButton Href="@($"/activity-dip/{s.SnapshotId}.xlsx")" Target="_blank" Variant="Variant.Filled" Color="Color.Primary"
+                           StartIcon="@Icons.Material.Filled.FileDownload">Export to Excel</MudButton>
+                <MudButton Href="@($"/activity-snapshots?project={s.ProjectId}")" Variant="Variant.Text">All months of the project</MudButton>
+            </div>
+            @if (s.Reason is { Length: > 0 }) { <MudText Typo="Typo.body2" Class="mt-1"><b>Frozen again because:</b> @s.Reason</MudText> }
+            @if (s.Note is { Length: > 0 }) { <MudText Typo="Typo.body2" Class="mt-1"><b>Note:</b> @s.Note</MudText> }
+        </MudPaper>
+
+        <MudPaper Class="sheet-wrap mb-2">
+            <table class="sheet trk snap">
+                <thead>
+                    <tr>
+                        <th style="min-width:90px;">Code</th>
+                        <th style="min-width:260px;">Activity</th>
+                        <th style="min-width:120px;">Status</th>
+                        <th style="min-width:120px;">Followed by</th>
+                        <th class="num">Target</th>
+                        <th class="num">Achieved</th>
+                        <th class="num">Approved</th>
+                        <th class="num">Used</th>
+                        <th class="num">Rate</th>
+                        <th style="min-width:130px;">Latest PR</th>
+                        <th style="min-width:130px;">Latest PO</th>
+                        @for (var i = 0; i < weeks.Count; i++)
+                        {
+                            <th class="act-wk-h" title="Week of @weeks[i].ToString("dd MMM yyyy")">W@(i + 1)<br />@weeks[i].ToString("dd MMM")</th>
+                        }
+                        <th style="min-width:260px;">Updates (reviewed reports) and open issues</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @foreach (var l in _view.Lines)
+                    {
+                        var status = ActivityStatuses.Parse(l.Status) ?? ActivityStatus.NotPlanned;
+                        var planned = ActivitySnapshotService.ParseWeeks(l.PlannedWeeks);
+                        var done = ActivitySnapshotService.ParseWeeks(l.DoneWeeks);
+                        <tr class="@(l.RowLevel > 0 ? $"trk-node lvl{l.Depth}" : "")">
+                            <td class="txt">@l.Code</td>
+                            <td class="txt" style="padding-left:@(8 + l.Depth * 16)px;">
+                                @if (l.RowLevel > 0) { <span class="lvl-name">@LevelName(l.RowLevel)</span> }
+                                @(l.Title.Length > 0 ? l.Title : l.SubActivity)
+                                @if (l.RowLevel == 0 && l.SubActivity.Length > 0 && l.Title.Length > 0 && l.SubActivity != l.Title) { <div class="small muted">@l.SubActivity</div> }
+                                @if (l.RowLevel > 0 && l.SubActivity.Length > 0) { <div class="small muted">@l.SubActivity</div> }
+                            </td>
+                            <td class="txt">
+                                <span class="@ActivityStatuses.Css(status)" title="@l.StatusReason">@ActivityStatuses.Label(status)</span>
+                                @if (l.AtRisk) { <span class="act-risk small">At risk</span> }
+                            </td>
+                            <td class="txt">@l.Followers</td>
+                            <td class="num">@(l.Target is decimal t ? $"{t:0.###} {l.Unit}" : "")</td>
+                            <td class="num">@(l.Achieved?.ToString("0.###"))</td>
+                            <td class="num">@(l.Approved?.ToString("N2"))@(l.Currency == "mixed" ? "several currencies" : "")</td>
+                            <td class="num">@(l.Approved is null ? "" : ((l.Committed ?? 0) + (l.Spent ?? 0)).ToString("N2"))</td>
+                            <td class="num">
+                                @if (l.Approved is > 0m)
+                                {
+                                    var rate = ((l.Committed ?? 0) + (l.Spent ?? 0)) / l.Approved.Value;
+                                    <span class="snap-rate" style="background:@ActivityDipExcel.UtilisationColor(rate)">@rate.ToString("P0")</span>
+                                }
+                            </td>
+                            <td class="txt small">@DocText(l.PrNumber, l.PrDate, l.PrAmount, l.PrStatus, l.PrMore)</td>
+                            <td class="txt small">@DocText(l.PoNumber, l.PoDate, l.PoAmount, l.PoStatus, l.PoMore)</td>
+                            @foreach (var w in weeks)
+                            {
+                                <td class="act-wk @(done.Contains(w) ? "doneontime" : planned.Contains(w) ? "planned" : "")"
+                                    title="@(done.Contains(w) ? "Done" : planned.Contains(w) ? "Planned" : "")"></td>
+                            }
+                            <td class="txt small" style="white-space:pre-line;">@l.Narratives@(l.IssueTitles is { Length: > 0 } iss ? (l.Narratives is null ? "" : "\n") + "Open issues: " + iss : "")</td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </MudPaper>
+        @if (_view.Lines.Where(l => l.OutOfPlan is not null).ToList() is { Count: > 0 } outOfPlan)
+        {
+            <MudPaper Class="pa-3 mb-2">
+                <MudText Typo="Typo.subtitle1"><b>Activities out of plan</b></MudText>
+                <ul class="mt-1">
+                    @foreach (var l in outOfPlan) { <li><b>@l.Code</b> @l.Title: @l.OutOfPlan</li> }
+                </ul>
+            </MudPaper>
+        }
+    }
+}
+else if (_scope.NoTeam || _noAccess)
+{
+    <ProjectAccessNote NoTeam="_scope.NoTeam" NoAccess="_noAccess" />
+}
+else
+{
+    <MudPaper Class="pa-3 mb-2">
+        <div class="d-flex align-center flex-wrap" style="gap:12px;">
+            @* the projects the user may see (ProjectScope, alter_34); with only one, it opens and the picker is hidden *@
+            @if (_projects.Count > 1)
+            {
+                <MudSelect T="int" Value="_projectId" ValueChanged="OnProjectChanged" Label="Project" Style="min-width:260px; max-width:420px;">
+                    <MudSelectItem T="int" Value="0">Choose a project</MudSelectItem>
+                    @foreach (var p in _projects)
+                    {
+                        <MudSelectItem T="int" Value="@p.ProjectId">@p.ProjectCode - @p.ProjectName@(ActivityTrackingService.HasEnded(p) ? " (ended)" : "")</MudSelectItem>
+                    }
+                </MudSelect>
+            }
+            else if (_projects.Count == 1)
+            {
+                <b>@_projects[0].ProjectCode - @_projects[0].ProjectName@(ActivityTrackingService.HasEnded(_projects[0]) ? " (ended)" : "")</b>
+            }
+            @if (_project is not null)
+            {
+                <MudSelect T="DateOnly" @bind-Value="_month" Label="Month" Style="min-width:170px; max-width:200px;">
+                    @foreach (var m in Months())
+                    {
+                        <MudSelectItem T="DateOnly" Value="@m">@m.ToString("MMMM yyyy")@(_rows.Any(r => r.Snapshot.Month == m && r.Snapshot.IsCurrent) ? " (frozen)" : "")</MudSelectItem>
+                    }
+                </MudSelect>
+                <MudButton Href="@($"/activity-dip/live.xlsx?project={_projectId}&month={_month:yyyy-MM}")" Target="_blank" Variant="Variant.Outlined"
+                           StartIcon="@Icons.Material.Filled.FileDownload">Export live (draft, not frozen)</MudButton>
+            }
+        </div>
+    </MudPaper>
+
+    @if (_project is not null)
+    {
+        var current = _rows.FirstOrDefault(r => r.Snapshot.Month == _month && r.Snapshot.IsCurrent);
+        @if (_mayFreeze)
+        {
+            <MudPaper Class="pa-3 mb-2">
+                <MudText Typo="Typo.subtitle1" Class="mb-1"><b>Freeze @_month.ToString("MMMM yyyy")</b></MudText>
+                @if (current is not null)
+                {
+                    <MudAlert Severity="Severity.Info" Dense="true" Class="mb-2">
+                        This month was frozen (version @current.Snapshot.Version, by @current.FrozenByName on @current.Snapshot.FrozenAt.ToString("dd MMM yyyy")).
+                        Freezing it again needs a reason; the old copy is kept as an older version.
+                    </MudAlert>
+                    <MudTextField T="string" @bind-Value="_reason" Label="Why it is frozen again (required)" MaxLength="ActivitySnapshotService.MaxReasonLength" Counter="ActivitySnapshotService.MaxReasonLength" />
+                }
+                <MudTextField T="string" @bind-Value="_note" Label="Note (optional)" Lines="2" MaxLength="ActivitySnapshotService.MaxNoteLength" />
+                <MudButton Class="mt-2" Variant="Variant.Filled" Color="Color.Primary" OnClick="FreezeAsync" Disabled="_busy"
+                           StartIcon="@Icons.Material.Filled.AcUnit">@(current is null ? "Freeze the month" : "Freeze it again")</MudButton>
+            </MudPaper>
+        }
+        else if (ActivityTrackingService.HasEnded(_project))
+        {
+            <MudAlert Severity="Severity.Warning" Class="mb-2">This project ended on @_project.EndDate?.ToString("dd MMM yyyy"): its snapshots can be read but no month can be frozen.</MudAlert>
+        }
+
+        <MudPaper Class="pa-3 mb-2">
+            <MudText Typo="Typo.subtitle1" Class="mb-1"><b>Frozen months</b></MudText>
+            @if (_rows.Count == 0)
+            {
+                <MudText Typo="Typo.body2">No month of this project is frozen yet.</MudText>
+            }
+            else
+            {
+                <table class="sheet">
+                    <thead><tr><th>Month</th><th>Version</th><th>Frozen by</th><th>When</th><th class="num">Rows</th><th>Reason / note</th><th></th></tr></thead>
+                    <tbody>
+                        @foreach (var r in _rows)
+                        {
+                            <tr class="@(r.Snapshot.IsCurrent ? "" : "muted")">
+                                <td class="txt"><a class="act-link" href="/activity-snapshots/@r.Snapshot.SnapshotId">@r.Snapshot.Month.ToString("MMMM yyyy")</a></td>
+                                <td class="txt">@r.Snapshot.Version@(r.Snapshot.IsCurrent ? " (current)" : " (older)")</td>
+                                <td class="txt">@r.FrozenByName</td>
+                                <td class="txt">@r.Snapshot.FrozenAt.ToString("dd MMM yyyy HH:mm")</td>
+                                <td class="num">@r.Rows</td>
+                                <td class="txt">@r.Snapshot.Reason@(r.Snapshot.Reason is not null && r.Snapshot.Note is not null ? " · " : "")@r.Snapshot.Note</td>
+                                <td class="txt"><a class="act-link" href="/activity-dip/@(r.Snapshot.SnapshotId).xlsx" target="_blank">Excel</a></td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            }
+        </MudPaper>
+    }
+}
+
+@code {
+    [Parameter] public int? SnapshotId { get; set; }
+    [SupplyParameterFromQuery(Name = "project")] public int? ProjectFromQuery { get; set; }
+
+    private bool _schemaMissing;
+    private List<string> _schemaScripts = new();
+    private bool _loading;
+    private bool _busy;
+    private SnapshotView? _view;
+    private List<Project> _projects = new();
+    private List<Project> _allProjects = new();
+    private int _projectId;
+    private ProjectScopeInfo _scope = ProjectScopeInfo.None;
+    /// <summary>The address asked for a project (or a snapshot of one) whose team the user is not on (alter_34).</summary>
+    private bool _noAccess;
+    private Project? _project;
+    private List<SnapshotRow> _rows = new();
+    private DateOnly _month = ActivitySnapshotService.MonthOf(DateOnly.FromDateTime(DateTime.Today));
+    private string? _note;
+    private string? _reason;
+    private bool _mayEditTracker;
+    private bool _mayFreeze => _mayEditTracker && _project is not null && !ActivityTrackingService.HasEnded(_project);
+
+    protected override async Task OnPageInitializedAsync()
+    {
+        _schemaScripts = Schema.Missing.Where(s => new[] { "alter_28", "alter_29", "alter_30", "alter_31", "alter_33", "alter_34", "alter_35" }.Any(s.Contains)).ToList();
+        _schemaMissing = _schemaScripts.Count > 0;
+        if (_schemaMissing) return;
+        _mayEditTracker = MayEdit(AppPages.ActivityTracker);
+        await LoadProjectsAsync();
+    }
+
+    private async Task LoadProjectsAsync()
+    {
+        _scope = await Scope.ForUserAsync(CurrentUserId);
+        _allProjects = await Data.GetProjectsAsync();
+        _projects = _scope.Filter(_allProjects);
+    }
+
+    protected override async Task OnParametersSetAsync()
+    {
+        await base.OnParametersSetAsync();
+        if (_schemaMissing) return;
+        if (SnapshotId is int id)
+        {
+            _loading = true;
+            try
+            {
+                _view = await Snapshots.GetAsync(id, CurrentUserId);
+                _noAccess = _view is null && await Snapshots.ProjectOfAsync(id) is int owner && !_scope.Can(owner);
+            }
+            finally { _loading = false; }
+        }
+        else
+        {
+            _view = null;
+            _noAccess = ProjectFromQuery is int asked && _allProjects.Any(p => p.ProjectId == asked) && !_scope.Can(asked);
+            if (_noAccess) return;
+            var wanted = ProjectFromQuery ?? (_projectId == 0 && _projects.Count == 1 ? _projects[0].ProjectId : _projectId);
+            if (wanted != 0 && wanted != _projectId || _project is null && wanted != 0) await OnProjectChanged(wanted);
+        }
+    }
+
+    private async Task OnProjectChanged(int projectId)
+    {
+        if (_allProjects.Count == 0) await LoadProjectsAsync();
+        _projectId = projectId;
+        _project = _projects.FirstOrDefault(p => p.ProjectId == projectId);
+        _note = _reason = null;
+        _rows = _project is null ? new() : await Snapshots.ListAsync(projectId, CurrentUserId);
+        if (_project is not null && !Months().Contains(_month)) _month = Months().FirstOrDefault(_month);
+    }
+
+    /// <summary>The months that can be shown: from the project's start (at most three years back) to this month, newest first.</summary>
+    private List<DateOnly> Months()
+    {
+        var now = ActivitySnapshotService.MonthOf(DateOnly.FromDateTime(DateTime.Today));
+        var start = _project?.StartDate is DateOnly s ? ActivitySnapshotService.MonthOf(s) : now.AddMonths(-12);
+        if (start < now.AddMonths(-36)) start = now.AddMonths(-36);
+        var end = _project?.EndDate is DateOnly e && ActivitySnapshotService.MonthOf(e) < now ? ActivitySnapshotService.MonthOf(e) : now;
+        var list = new List<DateOnly>();
+        for (var m = end; m >= start; m = m.AddMonths(-1)) list.Add(m);
+        return list.Count > 0 ? list : [now];
+    }
+
+    private async Task FreezeAsync()
+    {
+        if (_busy || _project is null) return;
+        _busy = true;
+        try
+        {
+            var (result, id) = await Snapshots.FreezeAsync(_projectId, _month, _note, _reason, CurrentUserId);
+            if (!result.Ok) { Snackbar.Add(result.Error!, Severity.Error); return; }
+            Snackbar.Add($"{_month:MMMM yyyy} is frozen.", Severity.Success);
+            Nav.NavigateTo($"/activity-snapshots/{id}");
+        }
+        finally { _busy = false; }
+    }
+
+    private static string LevelName(byte level) => level switch { 1 => "Output", 2 => "Activity", _ => "Sub-activity" };
+
+    private static string DocText(string? number, DateOnly? date, decimal? amount, string? status, int more) =>
+        number is null ? "" : $"{number} · {date:dd MMM yyyy} · {amount:N2} · {status}{(more > 0 ? $" (+{more} more)" : "")}";
+}

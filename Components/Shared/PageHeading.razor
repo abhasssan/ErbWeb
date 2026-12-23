@@ -1,0 +1,16 @@
+@* The title of a page with its icon, in the same color as the menu link. *@
+<div class="d-flex align-center @Class">
+    @if (ShowIcon)
+    {
+        <MudIcon Icon="@Icon.Icon" Size="Size.Large" Style="@($"color:{Icon.Color};")" Class="mr-2" />
+    }
+    <MudText Typo="Typo.h5">@ChildContent</MudText>
+</div>
+
+@code {
+    [Parameter, EditorRequired] public PageIcon Icon { get; set; } = default!;
+    /// <summary>False hides the icon, e.g. for a form embedded under another page's heading (the inbox task).</summary>
+    [Parameter] public bool ShowIcon { get; set; } = true;
+    [Parameter] public string? Class { get; set; }
+    [Parameter] public RenderFragment? ChildContent { get; set; }
+}

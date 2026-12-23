@@ -1,0 +1,136 @@
+@page "/main-office-requests"
+@* Requests to main office (alter_40). The page opens for every signed-in user: each sees only the requests they sent (or, as a project
+   manager of the project, that were sent for it), received, or all of them for the administrator. *@
+@attribute [Authorize]
+@inherits ErbPageBase
+@inject MainOfficeRequestService Requests
+@inject SchemaStatus Schema
+
+<PageTitle>Main office requests</PageTitle>
+
+<PageHeading Icon="PageIcons.MainOfficeRequests" Class="mb-1">Main office requests <span class="trk-ar" lang="ar" dir="rtl">طلبات إلى المكتب الرئيسي</span></PageHeading>
+
+@if (_schemaMissing)
+{
+    <MudAlert Severity="Severity.Error">The database needs ngo_procurement_alter_40_main_office_requests.sql (Database\upgrade_scripts) before this page can open.</MudAlert>
+    return;
+}
+
+<div class="d-flex align-center flex-wrap mb-2" style="gap:8px;">
+    <div class="mor-tabs" role="tablist">
+        @foreach (var t in Tabs)
+        {
+            <button type="button" role="tab" class="mor-tab @(_tab == t ? "on" : "")" aria-selected="@(_tab == t ? "true" : "false")" @onclick="() => TabAsync(t)">@t</button>
+        }
+    </div>
+    <MudSpacer />
+    @if (_maySend)
+    {
+        <MudButton Variant="Variant.Filled" Color="Color.Primary" Size="Size.Small" Href="/main-office-requests/new">New request</MudButton>
+    }
+</div>
+
+<div class="d-flex align-center flex-wrap mb-2" style="gap:10px;">
+    <input class="act-in" placeholder="Search" value="@_search" @oninput="e => _search = e.Value?.ToString() ?? string.Empty" aria-label="Search" />
+    <select class="act-in" aria-label="Status" @onchange="e => _status = e.Value?.ToString() ?? string.Empty">
+        <option value="">Open and answered</option>
+        <option value="Open">Open</option>
+        <option value="Answered">Answered</option>
+        <option value="Closed">Closed</option>
+        <option value="*">All</option>
+    </select>
+    <select class="act-in" aria-label="Priority" @onchange="e => _priority = e.Value?.ToString() ?? string.Empty">
+        <option value="">Any priority</option>
+        <option value="Urgent">Urgent</option>
+        <option value="Normal">Normal</option>
+    </select>
+    <label class="cap"><input type="checkbox" checked="@_late" @onchange="e => _late = e.Value is true" /> Past needed-by</label>
+</div>
+
+@if (_loading)
+{
+    <MudProgressLinear Indeterminate="true" />
+}
+else if (!Shown().Any())
+{
+    <MudText Typo="Typo.body2">@(_tab == "Received" ? "No request was sent to you." : _tab == "Sent" ? "No request was sent from your projects." : "No request.")</MudText>
+}
+else
+{
+    <div class="sheet-wrap mor-list">
+        <table class="sheet">
+            <thead><tr><th>Request</th><th>Project</th><th>Priority</th><th>Needed by</th><th>Status</th><th>From</th><th>To</th></tr></thead>
+            <tbody>
+                @foreach (var r in Shown())
+                {
+                    var q = r.Request;
+                    <tr class="@(r.Overdue ? "overdue" : "")">
+                        <td class="txt" data-label="Request">
+                            <a class="act-link" href="/main-office-requests/@q.RequestId">@q.RequestNumber</a>
+                            @if (r.Overdue) { <span class="iss-sev critical">Past needed-by</span> }
+                            <div>@q.Title</div>
+                            @if (r.SourceIssueNumber is { } n) { <div class="cap">From issue @n</div> }
+                        </td>
+                        <td class="txt" data-label="Project">@r.ProjectCode</td>
+                        <td class="txt" data-label="Priority">@if (q.Priority == "Urgent") { <span class="iss-sev high">Urgent</span> } else { <span>Normal</span> }</td>
+                        <td class="txt nowrap @(r.Overdue ? "iss-red" : "")" data-label="Needed by">@(q.NeededBy?.ToString("dd MMM yyyy") ?? "—")</td>
+                        <td class="txt" data-label="Status"><span class="@RequestTexts.StatusCss(q.Status)">@q.Status</span></td>
+                        <td class="txt" data-label="From">@r.SentByName@(q.SentByAdmin ? " (administrator)" : "")</td>
+                        <td class="txt" data-label="To">@r.RecipientName</td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+    </div>
+}
+
+<style>
+    .mor-tabs { display: flex; gap: 4px; }
+    .mor-tab { border: 1px solid var(--mud-palette-lines-default); background: transparent; border-radius: 6px; padding: 4px 12px; cursor: pointer; }
+    .mor-tab.on { background: var(--mud-palette-primary); color: var(--mud-palette-primary-text); border-color: var(--mud-palette-primary); }
+    @@media (max-width: 700px) {
+        .mor-list thead { display: none; }
+        .mor-list tr { display: block; border-bottom: 1px solid var(--mud-palette-lines-default); padding: 6px 0; }
+        .mor-list td { display: flex; gap: 8px; border: none !important; padding: 2px 4px !important; }
+        .mor-list td::before { content: attr(data-label); min-width: 90px; color: var(--mud-palette-text-secondary); font-size: 12px; }
+    }
+</style>
+
+@code {
+    private static readonly string[] Tabs = ["Received", "Sent", "All"];
+    private string _tab = "Received";
+    private List<RequestRow> _rows = new();
+    private bool _loading = true, _schemaMissing, _maySend, _late;
+    private string _search = "", _status = "", _priority = "";
+
+    [SupplyParameterFromQuery(Name = "tab")] public string? TabFromQuery { get; set; }
+
+    protected override async Task OnPageInitializedAsync()
+    {
+        _schemaMissing = Schema.Missing.Any(s => s.Contains("alter_40", StringComparison.OrdinalIgnoreCase));
+        if (_schemaMissing) return;
+        _maySend = (await Requests.ProjectsToSendAsync(CurrentUserId)).Count > 0;
+        _tab = Tabs.FirstOrDefault(t => string.Equals(t, TabFromQuery, StringComparison.OrdinalIgnoreCase)) ?? (_maySend ? "Sent" : "Received");
+        await LoadAsync();
+    }
+
+    private async Task TabAsync(string tab)
+    {
+        _tab = tab;
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        _loading = true;
+        _rows = await Requests.ListAsync(CurrentUserId, _tab);
+        _loading = false;
+    }
+
+    private IEnumerable<RequestRow> Shown() => _rows.Where(r =>
+        (_status == "*" || (_status == "" ? r.Request.Status != "Closed" : _status == "Open" ? RequestTexts.IsOpen(r.Request.Status) : r.Request.Status == _status))
+        && (_priority == "" || r.Request.Priority == _priority)
+        && (!_late || r.Overdue)
+        && (_search.Length == 0 || r.Request.Title.Contains(_search, StringComparison.OrdinalIgnoreCase) || r.Request.RequestNumber.Contains(_search, StringComparison.OrdinalIgnoreCase)
+            || r.ProjectCode.Contains(_search, StringComparison.OrdinalIgnoreCase) || r.RecipientName.Contains(_search, StringComparison.OrdinalIgnoreCase)));
+}

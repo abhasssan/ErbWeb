@@ -1,0 +1,296 @@
+@page "/hr/project-costs"
+@attribute [Authorize(Policy = AppPages.View + AppPages.HrProjectCosts)]
+@inherits ErbPageBase
+@inject SalaryChargeService Salaries
+@inject AccountingService Accounting
+@inject MasterDataService Data
+@inject SchemaStatus Schema
+@inject ISnackbar Snackbar
+@inject NavigationManager Nav
+
+<PageTitle>Project salary costs</PageTitle>
+
+<PageHeading Icon="PageIcons.HrProjectCosts" Class="mb-1">Project salary costs <span class="trk-ar" lang="ar" dir="rtl">تكاليف الرواتب على المشاريع</span></PageHeading>
+<MudText Typo="Typo.body2" Class="mb-3">
+    The salaries of the approved timesheets by project and budget line. Charging adds them to Spent on the budget line. A charge above what is left on the line is refused.
+</MudText>
+
+@if (!_ready)
+{
+    <MudAlert Severity="Severity.Error">@HrSchema.Message</MudAlert>
+    return;
+}
+@if (!_mainOffice)
+{
+    <MudAlert Severity="Severity.Info">Salary costs of the projects are kept by the main office.</MudAlert>
+    return;
+}
+
+<MudPaper Class="pa-3 mb-3 d-flex align-center flex-wrap no-print" Style="gap:12px;">
+    <MudIconButton Icon="@Icons.Material.Filled.ChevronLeft" Size="Size.Small" OnClick="() => MoveAsync(-1)" title="Previous month" />
+    <div style="width:180px;"><InputDate Type="InputDateType.Month" @bind-Value="_month" @bind-Value:after="LoadAsync" class="date-input" /></div>
+    <MudIconButton Icon="@Icons.Material.Filled.ChevronRight" Size="Size.Small" OnClick="() => MoveAsync(1)" title="Next month" />
+    <MudSelect T="int" Value="_projectId" ValueChanged="async v => { _projectId = v; await LoadAsync(); }" Label="Project" Style="max-width:340px;">
+        <MudSelectItem T="int" Value="0">All projects</MudSelectItem>
+        @foreach (var p in _projects)
+        {
+            <MudSelectItem T="int" Value="@p.ProjectId">@p.ProjectCode - @p.ProjectName</MudSelectItem>
+        }
+    </MudSelect>
+    <MudSpacer />
+    <MudButton Href="@($"/hr/project-costs.csv?year={_month.Year}&month={_month.Month}{(_projectId == 0 ? "" : $"&projectId={_projectId}")}")" Target="_blank" StartIcon="@Icons.Material.Filled.Download">CSV</MudButton>
+</MudPaper>
+
+<MudPaper Class="pa-4 mb-3">
+    <MudText Typo="Typo.h6" Class="mb-2">Summary (@_baseCurrency)</MudText>
+    <div class="sheet-wrap">
+        <table class="sheet">
+            <thead><tr><th>Project</th><th>Budget line</th><th class="num">Employees</th><th class="num">Salaries</th><th class="num">Charged</th><th class="num">Not charged yet</th></tr></thead>
+            <tbody>
+                @foreach (var r in _summary)
+                {
+                    <tr>
+                        <td class="txt">@r.ProjectCode<span class="cap">@r.ProjectName</span></td>
+                        <td class="txt">@r.BudgetLine</td>
+                        <td class="ro">@r.Employees</td>
+                        <td class="ro">@r.Allocated.ToString("N2")</td>
+                        <td class="ro">@r.Charged.ToString("N2")</td>
+                        <td class="ro">@r.NotCharged.ToString("N2")</td>
+                    </tr>
+                }
+                @if (_summary.Count == 0) { <tr><td class="txt" colspan="6">@(_loading ? "Loading" : "No approved timesheets in this month.")</td></tr> }
+            </tbody>
+            @if (_summary.Count > 0)
+            {
+                <tfoot><tr><td class="txt" colspan="3">Total</td><td class="ro">@_summary.Sum(r => r.Allocated).ToString("N2")</td><td class="ro">@_summary.Sum(r => r.Charged).ToString("N2")</td><td class="ro">@_summary.Sum(r => r.NotCharged).ToString("N2")</td></tr></tfoot>
+            }
+        </table>
+    </div>
+</MudPaper>
+
+@if (_seesSalaries && _rows.Count > 0)
+{
+    <MudPaper Class="pa-4 mb-3">
+        <MudText Typo="Typo.h6" Class="mb-2">By employee</MudText>
+        <div class="sheet-wrap">
+            <table class="sheet">
+                <thead>
+                    <tr>
+                        @if (_canEdit) { <th style="width:34px;"><input type="checkbox" aria-label="Select all" checked="@(_picked.Count > 0 && _picked.Count == _rows.Count(MayPick))" @onchange="e => PickAll(e.Value is true)" /></th> }
+                        <th>Employee</th><th>Project</th><th class="num">Percent</th><th class="num">Salary part</th><th style="min-width:220px;">Budget line</th><th>State</th><th>Journal entry</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @foreach (var r in _rows)
+                    {
+                        <tr @key="r.AllocationId">
+                            @if (_canEdit) { <td style="text-align:center;">@if (MayPick(r)) { <input type="checkbox" aria-label="@($"Select {r.Employee} {r.ProjectCode}")" checked="@_picked.Contains(r.AllocationId)" @onchange="e => Pick(r, e.Value is true)" /> }</td> }
+                            <td class="txt">@r.Employee</td>
+                            <td class="txt">@r.ProjectCode</td>
+                            <td class="ro">@r.Percentage.ToString("0.##")%</td>
+                            <td class="ro">@r.Amount.ToString("N2") @r.Currency@(r.Currency == _baseCurrency ? "" : $" = {r.AmountBase:N2} {_baseCurrency}")</td>
+                            <td>
+                                @if (_canEdit && r.Charge is null)
+                                {
+                                    <select aria-label="@($"Budget line of {r.Employee} {r.ProjectCode}")" value="@KeyOf(r)" @onchange="e => SetLineAsync(r, e.Value?.ToString())">
+                                        <option value="">Choose the budget line</option>
+                                        @foreach (var o in _lines.Where(o => o.ProjectId == r.ProjectId))
+                                        {
+                                            <option value="@o.Key">@o.Label (@o.Available.ToString("N2") @o.Currency left)</option>
+                                        }
+                                        @if (r.BudgetLineId is not null && _lines.All(o => o.Key != KeyOf(r))) { <option value="@KeyOf(r)">@r.LineLabel</option> }
+                                    </select>
+                                }
+                                else { <span class="d-block px-2">@(r.LineLabel ?? "(not chosen)")</span> }
+                            </td>
+                            <td class="txt">
+                                @if (r.Charge is { } c)
+                                {
+                                    <StatusChip Status="Charged" />
+                                    <span class="cap">@c.LineAmount.ToString("N2") @c.LineCurrency.Trim(), paid @c.PaymentDate.ToString("yyyy-MM-dd")</span>
+                                }
+                                else { <text>Not charged</text> }
+                            </td>
+                            <td class="txt">
+                                @if (r.JENumber is not null)
+                                {
+                                    @if (Rights.CanView(AppPages.JournalEntries)) { <MudLink Href="@($"/journal/{r.Charge!.JEId}")">@r.JENumber</MudLink> } else { <text>@r.JENumber</text> }
+                                    <span class="cap">@r.JEStatus</span>
+                                }
+                            </td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+
+        @if (_canEdit)
+        {
+            <div class="mt-3 no-print">
+                @if (ToCharge.Count > 0)
+                {
+                    <div class="d-flex align-end flex-wrap mb-2" style="gap:12px;">
+                        <div style="width:170px;"><MudText Typo="Typo.caption">Payment date</MudText><InputDate @bind-Value="_payDate" class="date-input" /></div>
+                        <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="ChargeAsync" Disabled="@(_busy || OverLines.Count > 0)">Charge @ToCharge.Count to the budget</MudButton>
+                    </div>
+                    @foreach (var o in OverLines)
+                    {
+                        <MudAlert Severity="Severity.Error" Dense="true" Class="mb-2">@o</MudAlert>
+                    }
+                }
+                @if (Charged.Count > 0)
+                {
+                    <div class="d-flex align-end flex-wrap" style="gap:12px;">
+                        @if (Charged.All(r => r.JENumber is null || r.JEStatus == "Reversed") && MayEdit(AppPages.JournalEntries))
+                        {
+                            <MudSelect T="string" @bind-Value="_method" Label="Paid by" Style="max-width:180px;">
+                                @foreach (var m in AccountingService.PaymentMethods)
+                                {
+                                    <MudSelectItem T="string" Value="@m">@System.Text.RegularExpressions.Regex.Replace(m, "(?<=[a-z])(?=[A-Z])", " ")</MudSelectItem>
+                                }
+                            </MudSelect>
+                            @if (_method == CashBoxes.Method)
+                            {
+                                <MudSelect T="int" @bind-Value="_cashOffice" Label="Whose cash" Style="max-width:200px;">
+                                    <MudSelectItem T="int" Value="@Offices.MainOffice">@Offices.MainName</MudSelectItem>
+                                    @foreach (var b in _branches)
+                                    {
+                                        <MudSelectItem T="int" Value="@b.Id">@b.Name</MudSelectItem>
+                                    }
+                                </MudSelect>
+                            }
+                            <MudButton Variant="Variant.Outlined" Color="Color.Primary" OnClick="JournalAsync" Disabled="_busy">Create journal entry for @Charged.Count</MudButton>
+                        }
+                        <MudTextField @bind-Value="_reason" Label="Reason to reverse" MaxLength="500" Immediate="true" Style="max-width:260px;" />
+                        <MudButton Variant="Variant.Outlined" Color="Color.Error" OnClick="ReverseAsync" Disabled="@(_busy || string.IsNullOrWhiteSpace(_reason))">Reverse @Charged.Count charge(s)</MudButton>
+                    </div>
+                }
+                @if (_picked.Count == 0) { <MudText Typo="Typo.body2">Tick salaries to charge them, to make their journal entry, or to reverse them.</MudText> }
+            </div>
+        }
+    </MudPaper>
+}
+else if (!_seesSalaries)
+{
+    <MudAlert Severity="Severity.Info">The amounts by employee need the tick "See salaries" on the Roles page.</MudAlert>
+}
+
+@code {
+    private List<ProjectCostRow> _summary = new();
+    private List<SalaryCostRow> _rows = new();
+    private List<SalaryLineOption> _lines = new();
+    private List<Project> _projects = new();
+    private List<OfficeOption> _branches = new();
+    private readonly HashSet<int> _picked = new();
+    private DateOnly _month = new DateOnly(DateTime.Today.Year, DateTime.Today.Month, 1);
+    private int _projectId;
+    private DateOnly _payDate = DateOnly.FromDateTime(DateTime.Today);
+    private string _method = "BankTransfer";
+    private int _cashOffice = Offices.MainOffice;
+    private string _reason = "";
+    private string _baseCurrency = "";
+    private bool _ready;
+    private bool _mainOffice;
+    private bool _canEdit;
+    private bool _seesSalaries;
+    private bool _busy;
+    private bool _loading = true;
+
+    protected override async Task OnPageInitializedAsync()
+    {
+        _ready = Schema.HrReady();
+        _mainOffice = await InMainOfficeAsync();
+        if (!_ready || !_mainOffice) return;
+        _seesSalaries = Rights.CanView(AppPages.HrSalaries);
+        _canEdit = MayEdit(AppPages.HrProjectCosts) && _seesSalaries;
+        _projects = await Data.GetProjectsAsync();
+        _baseCurrency = await Data.GetBaseCurrencyAsync();
+        _branches = await Salaries.GetBranchesAsync();
+        await LoadAsync();
+    }
+
+    private Task MoveAsync(int by) { _month = _month.AddMonths(by); return LoadAsync(); }
+
+    private async Task LoadAsync()
+    {
+        _loading = true;
+        int? project = _projectId == 0 ? null : _projectId;
+        _summary = await Salaries.GetSummaryAsync(_month.Year, _month.Month, project, CurrentUserId);
+        if (_seesSalaries)
+        {
+            (_rows, _) = await Salaries.GetRowsAsync(_month.Year, _month.Month, project, CurrentUserId);
+            _lines = await Salaries.GetLinesAsync(_rows.Select(r => r.ProjectId).Distinct().ToList());
+        }
+        _picked.Clear();
+        _loading = false;
+    }
+
+    private static string KeyOf(SalaryCostRow r) => r.BudgetLineId is null ? "" : $"{r.BudgetLineId}:{r.SubBudgetLineId}";
+    private static bool MayPick(SalaryCostRow r) => r.Charge is not null || r.BudgetLineId is not null;
+
+    private void Pick(SalaryCostRow r, bool on) { if (on) _picked.Add(r.AllocationId); else _picked.Remove(r.AllocationId); }
+
+    private void PickAll(bool on)
+    {
+        _picked.Clear();
+        if (on) foreach (var r in _rows.Where(MayPick)) _picked.Add(r.AllocationId);
+    }
+
+    private List<SalaryCostRow> ToCharge => _rows.Where(r => _picked.Contains(r.AllocationId) && r.Charge is null).ToList();
+    private List<SalaryCostRow> Charged => _rows.Where(r => _picked.Contains(r.AllocationId) && r.Charge is not null).ToList();
+
+    /// <summary>The lines that do not have enough for the chosen salaries. The service checks it again when charging.</summary>
+    private List<string> OverLines => ToCharge.GroupBy(KeyOf).Select(g =>
+    {
+        var line = _lines.FirstOrDefault(o => o.Key == g.Key);
+        if (line is null) return $"{g.First().LineLabel} can no longer be used. Choose another line.";
+        var needed = g.Sum(r => SalaryChargeService.ToLine(r.Amount, r.Currency, r.SalaryRate, line.Currency, line.Rate));
+        return needed > line.Available
+            ? $"{line.Label} has only {line.Available:N2} {line.Currency} left, but {needed:N2} is needed. Raise its amount on the Master budget page, choose another line, or take some salaries out."
+            : "";
+    }).Where(t => t.Length > 0).ToList();
+
+    private async Task SetLineAsync(SalaryCostRow r, string? key)
+    {
+        var line = _lines.FirstOrDefault(o => o.Key == key);
+        var result = await Salaries.SetLineAsync(r.AllocationId, line?.BudgetLineId, line?.SubBudgetLineId, CurrentUserId);
+        if (!result.Ok) Snackbar.Add(result.Error!, Severity.Error);
+        var picked = _picked.ToList();
+        await LoadAsync();
+        foreach (var id in picked.Where(id => _rows.Any(x => x.AllocationId == id && MayPick(x)))) _picked.Add(id);
+    }
+
+    private async Task RunAsync(Func<Task<Result>> action, string done)
+    {
+        if (_busy) return;
+        _busy = true;
+        try
+        {
+            var result = await action();
+            if (!result.Ok) { Snackbar.Add(result.Error!, Severity.Error); return; }
+            Snackbar.Add(done, Severity.Success);
+            await LoadAsync();
+        }
+        finally { _busy = false; }
+    }
+
+    private Task ChargeAsync() => RunAsync(() => Salaries.ChargeAsync(ToCharge.Select(r => r.AllocationId).ToList(), _payDate, CurrentUserId), "Charged to the budget.");
+
+    private Task ReverseAsync() => RunAsync(async () =>
+    {
+        var result = await Salaries.ReverseAsync(Charged.Select(r => r.Charge!.ChargeId).ToList(), _reason, CurrentUserId);
+        if (result.Ok) _reason = "";
+        return result;
+    }, "Charge reversed. The money is back on the budget line.");
+
+    private async Task JournalAsync()
+    {
+        var id = 0;
+        await RunAsync(async () =>
+        {
+            (var result, id) = await Accounting.CreateFromSalariesAsync(Charged.Select(r => r.Charge!.ChargeId).ToList(), _method, _method == CashBoxes.Method ? _cashOffice : null, CurrentUserId);
+            return result;
+        }, "Draft journal entry created.");
+        if (id > 0) Nav.NavigateTo($"/journal/{id}");
+    }
+}

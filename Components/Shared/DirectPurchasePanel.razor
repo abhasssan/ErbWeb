@@ -1,0 +1,113 @@
+﻿@inherits ErbPageBase
+@inject PurchasingService Purchasing
+@inject ISnackbar Snackbar
+
+<MudPaper Class="pa-4 mb-4">
+    <MudText Typo="Typo.h6" Class="mb-2">Record the purchase</MudText>
+    <MudText Typo="Typo.body2" Class="mb-3">
+        Enter what was really bought. The estimate held on the budget is replaced by the actual amount.
+        Leave the quantity at 0 for an item that was not bought.
+    </MudText>
+    <MudGrid>
+        <MudItem xs="12" sm="5">
+            <MudSelect T="int?" @bind-Value="_supplierId" Label="Supplier / المورد">
+                @foreach (var s in _suppliers)
+                {
+                    <MudSelectItem T="int?" Value="@((int?)s.SupplierId)">@s.DisplayName</MudSelectItem>
+                }
+            </MudSelect>
+        </MudItem>
+        <MudItem xs="6" sm="3">
+            <MudText Typo="Typo.caption">Purchase date / تاريخ الشراء</MudText>
+            <InputDate @bind-Value="_date" class="date-input" />
+        </MudItem>
+        <MudItem xs="6" sm="4">
+            <MudTextField @bind-Value="_receipt" Label="Supplier receipt or invoice number / رقم إيصال أو فاتورة المورد" />
+        </MudItem>
+    </MudGrid>
+
+    <MudPaper Class="pa-2 my-3" Style="overflow-x:auto;" Elevation="0">
+        <MudSimpleTable Dense="true" Style="min-width:880px;">
+            <thead>
+                <tr>
+                    <th>#</th><th>Item</th><th style="text-align:right;">Requested</th><th style="text-align:right;">Estimated price</th>
+                    <th>Quantity bought</th><th>Frequency</th><th>Actual unit price</th><th style="text-align:right;">Actual total</th>
+                </tr>
+            </thead>
+            <tbody>
+                @foreach (var item in Detail.Items)
+                {
+                    var line = _lines.FirstOrDefault(l => l.ItemId == item.ItemId);
+                    if (line is null) continue;
+                    <tr>
+                        <td>@item.LineNumber</td>
+                        <td>@item.Description</td>
+                        <td style="text-align:right;">@ItemUnits.Describe(item.Quantity, item.Frequency, item.Unit)</td>
+                        <td style="text-align:right;">@item.EstimatedUnitPrice.ToString("N2")</td>
+                        <td style="width:130px;">
+                            <MudNumericField T="decimal" @bind-Value="line.Quantity" Min="0m" HideSpinButtons="true" Margin="Margin.Dense" />
+                            @{ var extra = ItemUnits.Total(line.Quantity, line.Frequency) - ItemUnits.Total(item.Quantity, item.Frequency); }
+                            @if (extra > 0)
+                            {
+                                <MudText Typo="Typo.caption" Color="Color.Warning">@extra.ToString("0.###") units more than requested</MudText>
+                            }
+                        </td>
+                        <td style="width:100px;"><MudNumericField T="decimal" @bind-Value="line.Frequency" Min="0m" HideSpinButtons="true" Margin="Margin.Dense" /></td>
+                        <td style="width:150px;"><MudNumericField T="decimal" @bind-Value="line.UnitPrice" Min="0m" HideSpinButtons="true" Margin="Margin.Dense" /></td>
+                        <td style="text-align:right;">@Total(line).ToString("N2")</td>
+                    </tr>
+                }
+            </tbody>
+            <tfoot>
+                <tr>
+                    <td colspan="7" style="text-align:right;"><b>Total (@Detail.Doc.Currency.Trim())</b></td>
+                    <td style="text-align:right;"><b>@_lines.Sum(Total).ToString("N2")</b></td>
+                </tr>
+            </tfoot>
+        </MudSimpleTable>
+    </MudPaper>
+
+    <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="SaveAsync" Disabled="_busy" Class="mr-2">Save purchase</MudButton>
+    <MudButton OnClick="@(() => OnCancel.InvokeAsync())">Close</MudButton>
+</MudPaper>
+
+@code {
+    [Parameter, EditorRequired] public DocDetail Detail { get; set; } = null!;
+    [Parameter] public EventCallback OnDone { get; set; }
+    [Parameter] public EventCallback OnCancel { get; set; }
+
+    private List<Supplier> _suppliers = new();
+    private List<DirectPurchaseLine> _lines = new();
+    private int? _supplierId;
+    private DateOnly _date = DateOnly.FromDateTime(DateTime.Today);
+    private string? _receipt;
+    private bool _busy;
+
+    private static decimal Total(DirectPurchaseLine l) => Money.Line(ItemUnits.Total(l.Quantity, l.Frequency), l.UnitPrice);
+
+    protected override async Task OnInitializedAsync()
+    {
+        // build the lines first: the table is drawn as soon as the first await below yields,
+        // so the lines must already exist then (the supplier list can arrive later)
+        _lines = Detail.Items.Select(i => new DirectPurchaseLine
+        {
+            ItemId = i.ItemId, Quantity = i.Quantity, Frequency = i.Frequency, UnitPrice = i.EstimatedUnitPrice
+        }).ToList();
+        await base.OnInitializedAsync();
+        _suppliers = await Purchasing.GetAllSuppliersAsync();
+    }
+
+    private async Task SaveAsync()
+    {
+        if (_supplierId is null) { Snackbar.Add("Choose the supplier.", Severity.Error); return; }
+        _busy = true;
+        try
+        {
+            var result = await Purchasing.RecordDirectPurchaseAsync(Detail.Doc.DocumentId, _supplierId.Value, _date, _receipt, _lines, Actor);
+            if (!result.Ok) { Snackbar.Add(result.Error!, Severity.Error); return; }
+            Snackbar.Add("Purchase recorded.", Severity.Success);
+            await OnDone.InvokeAsync();
+        }
+        finally { _busy = false; }
+    }
+}

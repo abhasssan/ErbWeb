@@ -1,0 +1,12 @@
+@page "/po/new"
+@page "/po/{Id:int}"
+@attribute [Authorize]
+
+<DocumentEditor Kind="PO" Id="Id" FromPr="From" />
+
+@code {
+    [Parameter] public int Id { get; set; }
+
+    /// <summary>/po/new?from=12 starts a purchase order from the approved request with id 12.</summary>
+    [SupplyParameterFromQuery(Name = "from")] public int? From { get; set; }
+}

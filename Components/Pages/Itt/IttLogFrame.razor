@@ -1,0 +1,95 @@
+@page "/itt/{ProjectId:int}/setup"
+@inject IDbContextFactory<ErbDbContext> DbFactory
+
+<PageTitle>LogFrame (old)</PageTitle>
+
+@* alter_35: the LogFrame editor was removed. This page only shows the old LogFrame items and the tracked lines they became. *@
+@if (!isLoaded)
+{
+    <p><em>Loading...</em></p>
+}
+else if (noAccess)
+{
+    <div class="alert alert-warning">@ProjectScope.NoAccessText</div>
+    <a href="itt">Back to projects</a>
+}
+else if (project is null)
+{
+    <h1>Project not found</h1>
+    <a href="itt">Back to projects</a>
+}
+else
+{
+    <div class="d-flex justify-content-between align-items-center mb-3 flex-wrap gap-2">
+        <h1>Old LogFrame: @project.ProjectCode</h1>
+        <a class="btn btn-primary" href="@($"activity-tracker?project={ProjectId}")">Open the tracker</a>
+    </div>
+    <div class="alert alert-info">
+        The LogFrame editor was removed. Lines without a budget line are now added on the Activity tracker (<strong>Add tracked line</strong>),
+        and indicators on a line or group there (<strong>Add indicator</strong>). Each LogFrame item that had indicators became a tracked line,
+        with its indicators and their values. The old items are kept below, unchanged, for reference.
+    </div>
+    @if (nodes.Count == 0)
+    {
+        <p class="text-muted">This project had no LogFrame items.</p>
+    }
+    else
+    {
+        <div class="table-responsive">
+            <table class="table table-bordered align-middle">
+                <thead class="table-dark">
+                    <tr><th>Code</th><th>Item</th><th class="text-end">Indicators</th><th>Now</th></tr>
+                </thead>
+                <tbody>
+                    @foreach (var n in nodes)
+                    {
+                        <tr @key="n.NodeId">
+                            <td>@n.Code</td>
+                            <td style="padding-left: @(n.Level * 18)px;"><span class="badge bg-dark me-1">@LogFrame.LevelLabel(n.Level)</span> @n.Title</td>
+                            <td class="text-end">@n.Indicators.Count</td>
+                            <td>
+                                @if (n.MigratedToTrackedLineId is int t && moved.TryGetValue(t, out var lineCode))
+                                {
+                                    <span>Tracked line <strong>@lineCode</strong> (@n.MigratedAt?.ToString("dd MMM yyyy", CultureInfo.InvariantCulture))</span>
+                                }
+                                else if (n.Indicators.Count == 0)
+                                {
+                                    <span class="text-muted">No indicators: not moved</span>
+                                }
+                                else
+                                {
+                                    <span class="text-warning">Not moved yet (run alter_35)</span>
+                                }
+                            </td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+    }
+}
+
+@code {
+    [Parameter] public int ProjectId { get; set; }
+
+    private bool noAccess;
+    private bool isLoaded;
+    private Project? project;
+    private List<LogFrameNode> nodes = [];
+    private Dictionary<int, string> moved = new();
+
+    protected override async Task OnParametersSetAsync()
+    {
+        await using var db = await DbFactory.CreateDbContextAsync();
+        noAccess = !await Scope.CanSeeAsync(CurrentUserId, ProjectId);
+        if (noAccess) { isLoaded = true; return; }
+        project = await db.Projects.AsNoTracking().FirstOrDefaultAsync(p => p.ProjectId == ProjectId);
+        try
+        {
+            nodes = LogFrame.Flatten(await db.LogFrameNodes.AsNoTracking().Where(n => n.ProjectId == ProjectId).Include(n => n.Indicators).ToListAsync());
+            moved = await db.ProjectTrackedLines.AsNoTracking().Where(p => p.ProjectId == ProjectId).ToDictionaryAsync(p => p.TrackedLineId, p => p.Code);
+        }
+        catch (Microsoft.Data.SqlClient.SqlException ex) when (ex.Number is 207 or 208) { nodes = []; }   // alter_35 not run
+        isLoaded = true;
+    }
+}

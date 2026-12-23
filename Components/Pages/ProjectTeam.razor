@@ -1,0 +1,291 @@
+@page "/project-team"
+@attribute [Authorize(Policy = AppPages.View + AppPages.ProjectTeam)]
+@inherits ErbPageBase
+@inject ActivityTrackingService Tracking
+@inject MasterDataService Data
+@inject SchemaStatus Schema
+@inject ISnackbar Snackbar
+@inject ProjectScope Scope
+
+<PageTitle>Project team</PageTitle>
+
+<PageHeading Icon="PageIcons.ProjectTeam" Class="mb-1">Project team <span class="trk-ar" lang="ar" dir="rtl">فريق المشروع</span></PageHeading>
+<MudText Typo="Typo.body2" Class="mb-3">
+    The employees who follow a project and report on its activities, their role on the project and the supervisor they report to.
+    On the <MudLink Href="/activity-tracker">Activity tracker</MudLink> team members are made followers of budget lines or groups.
+    This is for reporting only; it gives no rights on documents or the budget.
+</MudText>
+
+@if (_schemaMissing)
+{
+    <MudAlert Severity="Severity.Error" Class="mb-2">
+        The database needs ngo_procurement_alter_28_activity_tracking.sql (Database\upgrade_scripts) before this page can open.
+    </MudAlert>
+    return;
+}
+
+@if (!_canEdit)
+{
+    <MudAlert Severity="Severity.Info" Class="mb-3">Only the main office (administrators and project managers) can change project teams. You can read them here.</MudAlert>
+}
+
+@if (_scope.NoTeam || _noAccess)
+{
+    <ProjectAccessNote NoTeam="_scope.NoTeam" NoAccess="_noAccess" />
+}
+else
+{
+    @* the projects the user may see (ProjectScope, alter_34); with only one, it opens and the picker is hidden *@
+    <MudPaper Class="pa-3 mb-2">
+        @if (_projects.Count == 1)
+        {
+            <MudText Typo="Typo.subtitle1"><b>@_projects[0].ProjectCode - @_projects[0].ProjectName@(ActivityTrackingService.HasEnded(_projects[0]) ? " (ended)" : "")</b></MudText>
+        }
+        else
+        {
+            <MudSelect T="int" Value="_projectId" ValueChanged="OnProjectChanged" Label="Project" Style="min-width:260px; max-width:420px;">
+                <MudSelectItem T="int" Value="0">Choose a project</MudSelectItem>
+                @foreach (var p in _projects)
+                {
+                    <MudSelectItem T="int" Value="@p.ProjectId">@p.ProjectCode - @p.ProjectName@(ActivityTrackingService.HasEnded(p) ? " (ended)" : "")</MudSelectItem>
+                }
+            </MudSelect>
+        }
+    </MudPaper>
+}
+
+@if (_scope.NoTeam || _noAccess)
+{
+}
+else if (_projectId == 0)
+{
+    <MudAlert Severity="Severity.Info">Choose a project to see its team.</MudAlert>
+}
+else
+{
+    @if (_form is not null)
+    {
+        <MudPaper Class="pa-4 mb-3">
+            <MudText Typo="Typo.h6" Class="mb-2">@(_form.TeamMemberId == 0 ? "Add a team member" : "Edit team member")</MudText>
+            <MudGrid>
+                <MudItem xs="12" sm="4">
+                    <MudSelect T="int" @bind-Value="_form.UserId" Label="Employee" Disabled="@(_form.TeamMemberId != 0)">
+                        <MudSelectItem T="int" Value="0">Choose</MudSelectItem>
+                        @foreach (var u in _people.Where(u => _form.TeamMemberId != 0 || _rows.All(r => r.Member.UserId != u.UserId)))
+                        {
+                            <MudSelectItem T="int" Value="@u.UserId">@u.Name (@u.RoleName)</MudSelectItem>
+                        }
+                        @if (_form.TeamMemberId != 0 && _people.All(u => u.UserId != _form.UserId))
+                        {
+                            <MudSelectItem T="int" Value="@_form.UserId">@NameOf(_form.UserId) (inactive user)</MudSelectItem>
+                        }
+                    </MudSelect>
+                </MudItem>
+                <MudItem xs="12" sm="4"><MudTextField @bind-Value="_form.TeamRole" Label="Role on the project" Placeholder="e.g. Field officer" MaxLength="ActivityTrackingService.MaxTeamRoleLength" /></MudItem>
+                <MudItem xs="12" sm="4">
+                    <MudSelect T="int" @bind-Value="_supervisor" Label="Supervisor (reports to)">
+                        <MudSelectItem T="int" Value="0">(none)</MudSelectItem>
+                        @foreach (var u in _people.Where(u => u.UserId != _form.UserId))
+                        {
+                            <MudSelectItem T="int" Value="@u.UserId">@u.Name (@u.RoleName)</MudSelectItem>
+                        }
+                    </MudSelect>
+                </MudItem>
+                <MudItem xs="12" sm="3"><MudText Typo="Typo.caption">Start date</MudText><InputDate @bind-Value="_form.StartDate" class="date-input" /></MudItem>
+                <MudItem xs="12" sm="3"><MudText Typo="Typo.caption">End date (optional)</MudText><InputDate @bind-Value="_form.EndDate" class="date-input" /></MudItem>
+                <MudItem xs="12" sm="2"><MudCheckBox T="bool" @bind-Value="_form.IsActive" Label="Active" Color="Color.Primary" /></MudItem>
+                <MudItem xs="12">
+                    <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="SaveAsync" Disabled="_busy" Class="mr-2">Save</MudButton>
+                    <MudButton OnClick="() => _form = null">Cancel</MudButton>
+                </MudItem>
+            </MudGrid>
+        </MudPaper>
+    }
+
+    <MudTable Items="_rows" Dense="true" Hover="true" Loading="_loading" Breakpoint="Breakpoint.None">
+        <ToolBarContent>
+            <MudText Typo="Typo.h6">Team</MudText>
+            <MudSpacer />
+            @if (_canEdit)
+            {
+                <MudButton Variant="Variant.Filled" Color="Color.Primary" StartIcon="@Icons.Material.Filled.PersonAdd" OnClick="New">Add member</MudButton>
+            }
+        </ToolBarContent>
+        <HeaderContent>
+            <MudTh>Employee</MudTh>
+            <MudTh>System role</MudTh>
+            <MudTh>Role on the project</MudTh>
+            <MudTh>Supervisor</MudTh>
+            <MudTh>From</MudTh>
+            <MudTh>To</MudTh>
+            <MudTh>Active</MudTh>
+            <MudTh Style="text-align:right;">Follows</MudTh>
+            <MudTh></MudTh>
+        </HeaderContent>
+        <RowTemplate Context="r">
+            <MudTd>@r.Name</MudTd>
+            <MudTd>@r.RoleName</MudTd>
+            <MudTd>@r.Member.TeamRole</MudTd>
+            <MudTd>@r.SupervisorName</MudTd>
+            <MudTd>@r.Member.StartDate.ToString("yyyy-MM-dd")</MudTd>
+            <MudTd>@r.Member.EndDate?.ToString("yyyy-MM-dd")</MudTd>
+            <MudTd>@(r.Member.IsActive ? "Yes" : "No")</MudTd>
+            <MudTd Style="text-align:right;">@r.Follows</MudTd>
+            <MudTd Style="text-align:right; white-space:nowrap;">
+                @if (_canEdit)
+                {
+                    @if (_confirmDeleteId == r.Member.TeamMemberId)
+                    {
+                        <MudButton Size="Size.Small" Color="Color.Error" Variant="Variant.Filled" OnClick="() => DeleteAsync(r.Member.TeamMemberId)">
+                            Remove@(r.Follows > 0 ? $" and their {r.Follows} follow(s)" : "")
+                        </MudButton>
+                        <MudButton Size="Size.Small" OnClick="() => _confirmDeleteId = null">Keep</MudButton>
+                    }
+                    else
+                    {
+                        <MudIconButton Icon="@Icons.Material.Filled.Edit" Color="Color.Warning" Size="Size.Small" OnClick="() => Edit(r.Member)" />
+                        <MudIconButton Icon="@Icons.Material.Filled.Delete" Color="Color.Error" Size="Size.Small" OnClick="() => _confirmDeleteId = r.Member.TeamMemberId" />
+                    }
+                }
+            </MudTd>
+        </RowTemplate>
+        <NoRecordsContent><MudText>No team members yet.</MudText></NoRecordsContent>
+    </MudTable>
+}
+
+@if (_mayEditPage && _withoutTeam.Count > 0)
+{
+    @* active users on no active team whose role may not see all projects: they cannot open any project in the tracking tools *@
+    <MudPaper Class="pa-3 mt-3">
+        <MudText Typo="Typo.h6">Users without a project team (@_withoutTeam.Count)</MudText>
+        <MudText Typo="Typo.body2" Class="mb-2">
+            These active users are on no project team today and their role does not have "See all projects", so the tracking tools show them no project.
+            @(_projectId == 0 || !_canEdit ? "Choose a project above to add one of them to its team." : "Add them to this project's team, or to the team of their own project.")
+        </MudText>
+        <MudSimpleTable Dense="true" Hover="true">
+            <thead><tr><th>Employee</th><th>System role</th><th>Email</th><th></th></tr></thead>
+            <tbody>
+                @foreach (var u in _withoutTeam)
+                {
+                    <tr>
+                        <td>@u.Name</td>
+                        <td>@u.RoleName</td>
+                        <td>@u.Email</td>
+                        <td style="text-align:right;">
+                            @if (_canEdit && _projectId != 0 && _people.Any(p => p.UserId == u.UserId) && _rows.All(r => r.Member.UserId != u.UserId))
+                            {
+                                <MudButton Size="Size.Small" Variant="Variant.Outlined" StartIcon="@Icons.Material.Filled.PersonAdd" OnClick="() => NewFor(u.UserId)">Add to this project</MudButton>
+                            }
+                        </td>
+                    </tr>
+                }
+            </tbody>
+        </MudSimpleTable>
+    </MudPaper>
+}
+
+@code {
+    private List<Project> _projects = new();
+    private List<PersonPick> _people = new();
+    private List<TeamRow> _rows = new();
+    private int _projectId;
+    private ProjectTeamMember? _form;
+    private int _supervisor;
+    private int? _confirmDeleteId;
+    private bool _canEdit;
+    private bool _loading;
+    private bool _busy;
+    private bool _schemaMissing;
+    private bool _mayEditPage;
+    private ProjectScopeInfo _scope = ProjectScopeInfo.None;
+    /// <summary>The address asked for a project whose team the user is not on (alter_34).</summary>
+    private bool _noAccess;
+    private List<UserWithoutTeam> _withoutTeam = new();
+
+    [SupplyParameterFromQuery(Name = "project")] public int? ProjectFromQuery { get; set; }
+
+    protected override async Task OnPageInitializedAsync()
+    {
+        _schemaMissing = Schema.Missing.Any(s => s.Contains("alter_28", StringComparison.OrdinalIgnoreCase) || s.Contains("alter_35", StringComparison.OrdinalIgnoreCase));
+        if (_schemaMissing) return;
+        _mayEditPage = MayEdit(AppPages.ProjectTeam);
+        _canEdit = _mayEditPage && await InMainOfficeAsync();
+        _scope = await Scope.ForUserAsync(CurrentUserId);
+        var all = await Data.GetProjectsAsync();
+        _projects = _scope.Filter(all);
+        _people = await Tracking.GetPeopleAsync();
+        if (_mayEditPage) _withoutTeam = await Scope.UsersWithoutTeamAsync();
+        _noAccess = ProjectFromQuery is int asked && all.Any(p => p.ProjectId == asked) && !_scope.Can(asked);
+        if (_noAccess) return;
+        if (_projects.Any(p => p.ProjectId == ProjectFromQuery)) await OnProjectChanged(ProjectFromQuery!.Value);
+        else if (_projects.Count == 1) await OnProjectChanged(_projects[0].ProjectId);
+    }
+
+    private void NewFor(int userId)
+    {
+        New();
+        _form!.UserId = userId;
+    }
+
+    private async Task OnProjectChanged(int projectId)
+    {
+        _projectId = projectId;
+        _form = null;
+        _confirmDeleteId = null;
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        if (_projectId == 0) { _rows = new(); return; }
+        _loading = true;
+        _rows = await Tracking.GetTeamAsync(_projectId, CurrentUserId);
+        _loading = false;
+    }
+
+    private string NameOf(int userId) => _rows.FirstOrDefault(r => r.Member.UserId == userId)?.Name ?? "?";
+
+    private void New()
+    {
+        _form = new ProjectTeamMember { ProjectId = _projectId, StartDate = DateOnly.FromDateTime(DateTime.Today), IsActive = true };
+        _supervisor = 0;
+    }
+
+    private void Edit(ProjectTeamMember m)
+    {
+        _form = new ProjectTeamMember
+        {
+            TeamMemberId = m.TeamMemberId, ProjectId = m.ProjectId, UserId = m.UserId, TeamRole = m.TeamRole, SupervisorUserId = m.SupervisorUserId,
+            StartDate = m.StartDate, EndDate = m.EndDate, IsActive = m.IsActive, RowVersion = m.RowVersion
+        };
+        _supervisor = m.SupervisorUserId ?? 0;
+    }
+
+    private async Task SaveAsync()
+    {
+        if (_form is null || !_canEdit || _busy) return;
+        _busy = true;
+        try
+        {
+            _form.SupervisorUserId = _supervisor == 0 ? null : _supervisor;
+            var result = await Tracking.SaveTeamMemberAsync(_form, CurrentUserId);
+            if (!result.Ok) { Snackbar.Add(result.Error!, Severity.Error); return; }
+            Snackbar.Add("Team member saved.", Severity.Success);
+            _form = null;
+            await LoadAsync();
+            if (_mayEditPage) _withoutTeam = await Scope.UsersWithoutTeamAsync();
+        }
+        finally { _busy = false; }
+    }
+
+    private async Task DeleteAsync(int id)
+    {
+        _confirmDeleteId = null;
+        var result = await Tracking.DeleteTeamMemberAsync(id, CurrentUserId);
+        if (!result.Ok) { Snackbar.Add(result.Error!, Severity.Error); return; }
+        Snackbar.Add("Team member removed.", Severity.Success);
+        Scope.Forget();
+        await LoadAsync();
+        if (_mayEditPage) _withoutTeam = await Scope.UsersWithoutTeamAsync();
+    }
+}

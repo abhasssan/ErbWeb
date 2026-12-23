@@ -1,0 +1,187 @@
+@page "/inbox"
+@attribute [Authorize]
+@inherits ErbPageBase
+@inject WorkflowService Workflow
+@inject WorkQueueService Queue
+@inject IssueService IssueSvc
+@inject ActivityReminderService Reminders
+@inject NavigationManager Nav
+
+<PageTitle>Inbox</PageTitle>
+
+<PageHeading Icon="PageIcons.Inbox" Class="mb-1">Inbox</PageHeading>
+
+@if (_notices.Count > 0)
+{
+    <div class="d-flex align-center mt-2 mb-1">
+        <MudText Typo="Typo.h6">Notices @(Unread > 0 ? $"({Unread} new)" : "")</MudText>
+        <MudSpacer />
+        @if (Unread > 0)
+        {
+            <MudButton Size="Size.Small" OnClick="MarkAllReadAsync">Mark all as read</MudButton>
+        }
+    </div>
+    <MudText Typo="Typo.body2" Class="mb-2">For your information only: nothing to sign.</MudText>
+    <MudTable Items="_notices" Dense="true" Hover="true" Breakpoint="Breakpoint.None" Class="mb-4"
+              OnRowClick="(TableRowClickEventArgs<NoticeRow> e) => OpenNoticeAsync(e.Item)">
+        <HeaderContent>
+            <MudTh>Document</MudTh>
+            <MudTh>Notice</MudTh>
+            <MudTh>Received</MudTh>
+        </HeaderContent>
+        <RowTemplate Context="n">
+            <MudTd DataLabel="Document"><span style="@(n.IsRead ? "" : "font-weight:700;")">@KindName(n.DocType) @n.DocNumber</span></MudTd>
+            <MudTd DataLabel="Notice"><span style="@(n.IsRead ? "" : "font-weight:700;")">@n.Message</span></MudTd>
+            <MudTd DataLabel="Received">@n.CreatedAt.ToString("yyyy-MM-dd HH:mm")</MudTd>
+        </RowTemplate>
+        <PagerContent><MudTablePager RowsPerPageString="Rows:" PageSizeOptions="new[] { 5, 10, 25 }" /></PagerContent>
+    </MudTable>
+}
+
+@if (_issues.Count > 0)
+{
+    <MudText Typo="Typo.h6" Class="mt-2 mb-1">Issues waiting for you (@_issues.Count)</MudText>
+    <MudText Typo="Typo.body2" Class="mb-2">Activity issues to accept, to work on, or to close now that they are resolved. Overdue ones come first.</MudText>
+    <MudTable Items="_issues" Dense="true" Hover="true" Breakpoint="Breakpoint.None" Class="mb-4"
+              OnRowClick="(TableRowClickEventArgs<IssueCard> e) => OpenIssue(e.Item)">
+        <HeaderContent>
+            <MudTh>Issue</MudTh>
+            <MudTh>Title</MudTh>
+            <MudTh>Project</MudTh>
+            <MudTh>Your step</MudTh>
+            <MudTh>Due</MudTh>
+            <MudTh></MudTh>
+        </HeaderContent>
+        <RowTemplate Context="c">
+            <MudTd DataLabel="Issue">@c.Issue.IssueNumber</MudTd>
+            <MudTd DataLabel="Title">@c.Issue.Title</MudTd>
+            <MudTd DataLabel="Project">@c.ProjectCode</MudTd>
+            <MudTd DataLabel="Your step">@IssueStep(c)</MudTd>
+            <MudTd DataLabel="Due">@(c.Issue.DueDate?.ToString("yyyy-MM-dd"))</MudTd>
+            <MudTd>
+                <span class="@IssueTexts.SeverityCss(c.Issue.Severity)">@c.Issue.Severity</span>
+                @if (c.Overdue) { <MudChip T="string" Size="Size.Small" Color="Color.Error">Overdue</MudChip> }
+            </MudTd>
+        </RowTemplate>
+        <PagerContent><MudTablePager RowsPerPageString="Rows:" PageSizeOptions="new[] { 5, 10, 25 }" /></PagerContent>
+    </MudTable>
+}
+
+<MudText Typo="Typo.h6" Class="mt-2 mb-1">Waiting for your signature</MudText>
+<MudText Typo="Typo.body2" Class="mb-2">Documents waiting for your signature or decision. Urgent and overdue items come first.</MudText>
+
+<MudTable Items="_rows" Dense="true" Hover="true" Loading="_loading" Breakpoint="Breakpoint.None" Class="mb-4"
+          OnRowClick="(TableRowClickEventArgs<InboxRow> e) => Open(e.Item)">
+    <HeaderContent>
+        <MudTh>Document</MudTh>
+        <MudTh>Step</MudTh>
+        <MudTh Style="text-align:right;">Amount</MudTh>
+        <MudTh>Sent by</MudTh>
+        <MudTh>Received</MudTh>
+        <MudTh>Due</MudTh>
+        <MudTh></MudTh>
+    </HeaderContent>
+    <RowTemplate Context="r">
+        <MudTd DataLabel="Document">
+            <span style="@(r.IsRead == 0 ? "font-weight:700;" : "")">@KindName(r.DocType) @r.DocNumber</span>
+        </MudTd>
+        <MudTd DataLabel="Step">@r.StepName</MudTd>
+        <MudTd DataLabel="Amount" Style="text-align:right;">@(r.DocType.Trim() == "SI" ? "" : $"{r.Amount:N2} {r.Currency.Trim()}")</MudTd>
+        <MudTd DataLabel="Sent by">@r.SentBy</MudTd>
+        <MudTd DataLabel="Received">@r.AssignedAt.ToString("yyyy-MM-dd HH:mm")</MudTd>
+        <MudTd DataLabel="Due">@(r.DueAt?.ToString("yyyy-MM-dd HH:mm"))</MudTd>
+        <MudTd>
+            @if (r.Priority == "Urgent") { <MudChip T="string" Size="Size.Small" Color="Color.Warning">Urgent</MudChip> }
+            @if (r.IsOverdue == 1) { <MudChip T="string" Size="Size.Small" Color="Color.Error">Overdue</MudChip> }
+        </MudTd>
+    </RowTemplate>
+    <NoRecordsContent><MudText>Nothing is waiting for your signature.</MudText></NoRecordsContent>
+    <PagerContent><MudTablePager /></PagerContent>
+</MudTable>
+
+@if (_queue.Count > 0)
+{
+    <MudText Typo="Typo.h6" Class="mt-2 mb-1">Approved, waiting for your team (@_queue.Count)</MudText>
+    <MudText Typo="Typo.body2" Class="mb-2">
+        Fully approved documents your role takes from here. Anyone in your team can open one and do the next step; it leaves this list once that is done.
+    </MudText>
+    <MudTable Items="_queue" Dense="true" Hover="true" Breakpoint="Breakpoint.None"
+              OnRowClick="(TableRowClickEventArgs<QueueRow> e) => OpenDoc(e.Item)">
+        <HeaderContent>
+            <MudTh>Document</MudTh>
+            <MudTh>Next step</MudTh>
+            <MudTh Style="text-align:right;">Amount</MudTh>
+            <MudTh>Prepared by</MudTh>
+            <MudTh>Approved</MudTh>
+            <MudTh></MudTh>
+        </HeaderContent>
+        <RowTemplate Context="q">
+            <MudTd DataLabel="Document">@KindName(q.DocType) @q.DocNumber</MudTd>
+            <MudTd DataLabel="Next step">@Capital(q.NextAction)</MudTd>
+            <MudTd DataLabel="Amount" Style="text-align:right;">@(q.DocType == "SI" ? "" : $"{q.Amount:N2} {q.Currency}")</MudTd>
+            <MudTd DataLabel="Prepared by">@q.Requester</MudTd>
+            <MudTd DataLabel="Approved">@(q.ApprovedAt?.ToString("yyyy-MM-dd HH:mm"))</MudTd>
+            <MudTd>@if (q.Priority == "Urgent") { <MudChip T="string" Size="Size.Small" Color="Color.Warning">Urgent</MudChip> }</MudTd>
+        </RowTemplate>
+        <PagerContent><MudTablePager /></PagerContent>
+    </MudTable>
+}
+
+@code {
+    private List<InboxRow> _rows = new();
+    private List<QueueRow> _queue = new();
+    private List<NoticeRow> _notices = new();
+    private List<IssueCard> _issues = new();
+    private bool _loading = true;
+
+    private int Unread => _notices.Count(n => !n.IsRead);
+
+    protected override async Task OnPageInitializedAsync()
+    {
+        _rows = await Workflow.GetInboxAsync(CurrentUserId);
+        _queue = await Queue.GetQueueAsync(CurrentUserId);
+        await Reminders.EnsureAsync(CurrentUserId, force: true);   // report reminders of the week (alter_31), before the notices are read
+        _notices = await Queue.GetNoticesAsync(CurrentUserId);
+        await IssueSvc.EscalateOverdueAsync();   // issues past their due date go up one level, or (escalation off, alter_39) their holder is reminded; at most every ten minutes
+        _issues = await IssueSvc.GetWaitingForMeAsync(CurrentUserId);
+        _loading = false;
+    }
+
+    private static string KindName(string type) => WorkflowAdminService.DocTypeName(type);
+
+    private static string Capital(string text) => text.Length == 0 ? text : char.ToUpperInvariant(text[0]) + text[1..];
+
+    private void Open(InboxRow? row)
+    {
+        if (row is not null) Nav.NavigateTo($"/inbox/{row.TaskId}");
+    }
+
+    private void OpenDoc(QueueRow? row)
+    {
+        if (row is not null) Nav.NavigateTo(WorkQueueService.DocUrl(row.DocType, row.DocumentId));
+    }
+
+    private async Task OpenNoticeAsync(NoticeRow? notice)
+    {
+        if (notice is null) return;
+        if (!notice.IsRead) await Queue.MarkReadAsync(notice.NoticeId, CurrentUserId);
+        Nav.NavigateTo(WorkQueueService.DocUrl(notice.DocType, notice.DocumentId));
+    }
+
+    private void OpenIssue(IssueCard? card)
+    {
+        if (card is not null) Nav.NavigateTo($"/issues/{card.Issue.IssueId}");
+    }
+
+    private string IssueStep(IssueCard c) =>
+        c.Issue.Status == "Resolved" && c.Issue.RaisedById == CurrentUserId ? "Close it or reopen it"
+        : IssueTexts.AwaitsHolder(c.Issue.Status) && c.Issue.CurrentHolderId == CurrentUserId ? (c.Issue.Status == "Escalated" ? "Escalated to you: accept it" : c.Issue.Status == "WithPM" ? "Asked to you as project manager: accept it" : "Accept it and name the owner")
+        : "Work on it and resolve it";
+
+    private async Task MarkAllReadAsync()
+    {
+        await Queue.MarkAllReadAsync(CurrentUserId);
+        _notices.ForEach(n => n.IsRead = true);
+        Nav.Refresh();   // the menu count updates with the next page change; a refresh updates it now
+    }
+}

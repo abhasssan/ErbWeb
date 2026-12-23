@@ -1,0 +1,343 @@
+@inherits LayoutComponentBase
+@implements IDisposable
+@using System.Security.Claims
+@inject AuthenticationStateProvider AuthProvider
+@inject WorkflowService Workflow
+@inject WorkQueueService Queue
+@inject IssueService IssueSvc
+@inject MainOfficeRequestService RequestSvc
+@inject ActivityReminderService Reminders
+@inject NavigationManager Nav
+@inject SchemaStatus Schema
+@inject PageAccess PageAccess
+@inject LocationAccess LocationAccess
+@inject HrService Hr
+
+<MudThemeProvider Theme="_theme" />
+<MudPopoverProvider />
+<MudDialogProvider />
+<MudSnackbarProvider />
+
+<MudLayout Class="compact">
+    <MudAppBar Elevation="1" Dense="true">
+        <MudIconButton Icon="@Icons.Material.Filled.Menu" Color="Color.Inherit" Edge="Edge.Start" OnClick="ToggleDrawer" />
+        <MudText Typo="Typo.h6" Class="ml-2">NGO ERP</MudText>
+        <MudSpacer />
+        <AuthorizeView>
+            <Authorized>
+                <MudButton Href="/account" Color="Color.Inherit" StartIcon="@Icons.Material.Filled.AccountCircle" Class="mr-2">@context.User.Identity?.Name</MudButton>
+                <form method="post" action="/logout">
+                    <MudButton ButtonType="ButtonType.Submit" Color="Color.Inherit"
+                               StartIcon="@Icons.Material.Filled.Logout">Sign out</MudButton>
+                </form>
+            </Authorized>
+        </AuthorizeView>
+    </MudAppBar>
+
+    <MudDrawer @bind-Open="_drawerOpen" Elevation="1" ClipMode="DrawerClipMode.Always">
+        <a href="/" class="erb-logo" title="Home"><img src="images/logo.png" alt="Deeb Xone ERP" /></a>
+        <MudNavMenu Dense="true">
+            @* Each icon has its own color: Class="nav-ico" + Style="--ico:<color>" (see wwwroot/app.css).
+               The page icons live in PageIcons, which the page headings use too. *@
+            @* Each link shows its Arabic name under the English one (span.nav-ar, see wwwroot/css/erb-theme.css). *@
+            <MudNavLink Href="/" Match="NavLinkMatch.All" Icon="@PageIcons.Home.Icon" Class="nav-ico" Style="@PageIcons.Home.NavStyle">Home<span class="nav-ar" lang="ar" dir="rtl">الرئيسية</span></MudNavLink>
+            <MudNavLink Href="/inbox" Icon="@PageIcons.Inbox.Icon" Class="nav-ico" Style="@PageIcons.Inbox.NavStyle">Inbox@(_inbox > 0 ? $" ({_inbox})" : "")@(_overdue > 0 ? $" - {_overdue} overdue" : "")<span class="nav-ar" lang="ar" dir="rtl">صندوق الوارد</span></MudNavLink>
+            @* Each link shows only when the user's role has the page ticked on the Roles page (Services/AppPages.cs);
+               a section with no link left is not shown. *@
+            @if (Any(AppPages.Projects, AppPages.Donors, AppPages.BudgetLines, AppPages.SubBudgets, AppPages.Suppliers, AppPages.Locations))
+            {
+            <MudNavGroup Title="Master data · البيانات الأساسية" Expanded="@(_open == "master")" ExpandedChanged="@(v => OnGroup("master", v))" Class="@Group("master")" Icon="@Icons.Material.Filled.Storage" Style="--ico:#546E7A">
+                @if (See(AppPages.Projects)) { <MudNavLink Href="/projects" Icon="@PageIcons.Projects.Icon" Class="nav-ico" Style="@PageIcons.Projects.NavStyle">Projects<span class="nav-ar" lang="ar" dir="rtl">المشاريع</span></MudNavLink> }
+                @if (See(AppPages.Donors)) { <MudNavLink Href="/donors" Icon="@PageIcons.Donors.Icon" Class="nav-ico" Style="@PageIcons.Donors.NavStyle">Donors<span class="nav-ar" lang="ar" dir="rtl">المانحون</span></MudNavLink> }
+                @if (See(AppPages.BudgetLines)) { <MudNavLink Href="/budget-lines" Icon="@PageIcons.BudgetLines.Icon" Class="nav-ico" Style="@PageIcons.BudgetLines.NavStyle">Master budget<span class="nav-ar" lang="ar" dir="rtl">الموازنة الرئيسية</span></MudNavLink> }
+                @if (See(AppPages.SubBudgets)) { <MudNavLink Href="/sub-budgets" Icon="@PageIcons.SubBudgets.Icon" Class="nav-ico" Style="@PageIcons.SubBudgets.NavStyle">Sub-budgets<span class="nav-ar" lang="ar" dir="rtl">الموازنات الفرعية</span></MudNavLink> }
+                @if (See(AppPages.Suppliers)) { <MudNavLink Href="/suppliers" Icon="@PageIcons.Suppliers.Icon" Class="nav-ico" Style="@PageIcons.Suppliers.NavStyle">Suppliers<span class="nav-ar" lang="ar" dir="rtl">الموردون</span></MudNavLink> }
+                @if (See(AppPages.Locations)) { <MudNavLink Href="/locations" Icon="@PageIcons.Locations.Icon" Class="nav-ico" Style="@PageIcons.Locations.NavStyle">Locations<span class="nav-ar" lang="ar" dir="rtl">المواقع</span></MudNavLink> }
+            </MudNavGroup>
+            }
+            @if (Any(AppPages.PurchaseRequests, AppPages.PurchaseOrders, AppPages.GoodsReceipts, AppPages.Advances, AppPages.Settlements, AppPages.PaymentVouchers))
+            {
+            <MudNavGroup Title="Procurement · المشتريات" Expanded="@(_open == "procurement")" ExpandedChanged="@(v => OnGroup("procurement", v))" Class="@Group("procurement")" Icon="@Icons.Material.Filled.ShoppingBag" Style="--ico:#8E24AA">
+                @if (See(AppPages.PurchaseRequests)) { <MudNavLink Href="/pr" Icon="@PageIcons.PurchaseRequests.Icon" Class="nav-ico" Style="@PageIcons.PurchaseRequests.NavStyle">Purchase requests<span class="nav-ar" lang="ar" dir="rtl">طلبات الشراء</span></MudNavLink> }
+                @if (See(AppPages.PurchaseOrders)) { <MudNavLink Href="/po" Icon="@PageIcons.PurchaseOrders.Icon" Class="nav-ico" Style="@PageIcons.PurchaseOrders.NavStyle">Purchase orders<span class="nav-ar" lang="ar" dir="rtl">أوامر الشراء</span></MudNavLink> }
+                @if (See(AppPages.GoodsReceipts)) { <MudNavLink Href="/receipts" Icon="@PageIcons.GoodsReceipts.Icon" Class="nav-ico" Style="@PageIcons.GoodsReceipts.NavStyle">Goods receipts<span class="nav-ar" lang="ar" dir="rtl">استلام البضائع</span></MudNavLink> }
+                @if (See(AppPages.Advances)) { <MudNavLink Href="/advances" Icon="@PageIcons.Advances.Icon" Class="nav-ico" Style="@PageIcons.Advances.NavStyle">Advances<span class="nav-ar" lang="ar" dir="rtl">السلف</span></MudNavLink> }
+                @if (See(AppPages.Settlements)) { <MudNavLink Href="/settlements" Icon="@PageIcons.Settlements.Icon" Class="nav-ico" Style="@PageIcons.Settlements.NavStyle">Advance settlements<span class="nav-ar" lang="ar" dir="rtl">تسوية السلف</span></MudNavLink> }
+                @if (See(AppPages.PaymentVouchers)) { <MudNavLink Href="/pv" Icon="@PageIcons.PaymentVouchers.Icon" Class="nav-ico" Style="@PageIcons.PaymentVouchers.NavStyle">Payment vouchers<span class="nav-ar" lang="ar" dir="rtl">سندات الصرف</span></MudNavLink> }
+            </MudNavGroup>
+            }
+            @if (Any(AppPages.BudgetReport, AppPages.ChartOfAccounts, AppPages.BudgetTransactions, AppPages.OfficeExpenses, AppPages.BranchCash, AppPages.JournalSheet)
+                 || (_mainOffice && Any(AppPages.PaidVouchers, AppPages.JournalEntries, AppPages.FinanceReports, AppPages.AccountingSettings)))
+            {
+            <MudNavGroup Title="Accounting · المحاسبة" Expanded="@(_open == "accounting")" ExpandedChanged="@(v => OnGroup("accounting", v))" Class="@Group("accounting")" Icon="@Icons.Material.Filled.AccountBalance" Style="--ico:#00897B">
+                @if (See(AppPages.BudgetReport)) { <MudNavLink Href="/reports/budget" Icon="@PageIcons.BudgetReport.Icon" Class="nav-ico" Style="@PageIcons.BudgetReport.NavStyle">Budget report<span class="nav-ar" lang="ar" dir="rtl">تقرير الموازنة</span></MudNavLink> }
+                @if (See(AppPages.ChartOfAccounts)) { <MudNavLink Href="/accounting/chart" Icon="@PageIcons.ChartOfAccounts.Icon" Class="nav-ico" Style="@PageIcons.ChartOfAccounts.NavStyle">Chart of accounts<span class="nav-ar" lang="ar" dir="rtl">دليل الحسابات</span></MudNavLink> }
+                @if (See(AppPages.BudgetTransactions)) { <MudNavLink Href="/reports/budget-transactions" Icon="@PageIcons.BudgetTransactions.Icon" Class="nav-ico" Style="@PageIcons.BudgetTransactions.NavStyle">Budget transactions<span class="nav-ar" lang="ar" dir="rtl">حركات الموازنة</span></MudNavLink> }
+                @if (See(AppPages.OfficeExpenses)) { <MudNavLink Href="/reports/office-expenses" Icon="@PageIcons.OfficeExpenses.Icon" Class="nav-ico" Style="@PageIcons.OfficeExpenses.NavStyle">Office expenses<span class="nav-ar" lang="ar" dir="rtl">مصروفات المكاتب</span></MudNavLink> }
+                @if (See(AppPages.BranchCash)) { <MudNavLink Href="/reports/branch-cash" Icon="@PageIcons.BranchCash.Icon" Class="nav-ico" Style="@PageIcons.BranchCash.NavStyle">Branch cash<span class="nav-ar" lang="ar" dir="rtl">نقدية الفروع</span></MudNavLink> }
+                @if (See(AppPages.JournalSheet)) { <MudNavLink Href="/journalsheet" Icon="@PageIcons.JournalSheet.Icon" Class="nav-ico" Style="@PageIcons.JournalSheet.NavStyle">Journal datasheet<span class="nav-ar" lang="ar" dir="rtl">كشف قيود اليومية</span></MudNavLink> }
+                @* these four are also limited to the main office (LocationRules.MainOfficePolicy) *@
+                @if (_mainOffice && See(AppPages.PaidVouchers)) { <MudNavLink Href="/accounting/paid-vouchers" Icon="@PageIcons.PaidVouchers.Icon" Class="nav-ico" Style="@PageIcons.PaidVouchers.NavStyle">Paid vouchers<span class="nav-ar" lang="ar" dir="rtl">السندات المدفوعة</span></MudNavLink> }
+                @if (_mainOffice && See(AppPages.JournalEntries)) { <MudNavLink Href="/journal" Icon="@PageIcons.JournalEntries.Icon" Class="nav-ico" Style="@PageIcons.JournalEntries.NavStyle">Journal entries<span class="nav-ar" lang="ar" dir="rtl">قيود اليومية</span></MudNavLink> }
+                @if (_mainOffice && See(AppPages.FinanceReports)) { <MudNavLink Href="/reports/finance" Icon="@PageIcons.FinanceReports.Icon" Class="nav-ico" Style="@PageIcons.FinanceReports.NavStyle">Finance reports<span class="nav-ar" lang="ar" dir="rtl">التقارير المالية</span></MudNavLink> }
+                @if (_mainOffice && See(AppPages.AccountingSettings)) { <MudNavLink Href="/accounting/settings" Icon="@PageIcons.AccountingSettings.Icon" Class="nav-ico" Style="@PageIcons.AccountingSettings.NavStyle">Accounting settings<span class="nav-ar" lang="ar" dir="rtl">إعدادات المحاسبة</span></MudNavLink> }
+            </MudNavGroup>
+            }
+            @if (Any(AppPages.AssetRegister, AppPages.AssetReport))
+            {
+            <MudNavGroup Title="Assets · الأصول" Expanded="@(_open == "assets")" ExpandedChanged="@(v => OnGroup("assets", v))" Class="@Group("assets")" Icon="@Icons.Material.Filled.Inventory" Style="--ico:#8D6E63">
+                @if (See(AppPages.AssetRegister)) { <MudNavLink Href="/assets" Icon="@PageIcons.AssetRegister.Icon" Class="nav-ico" Style="@PageIcons.AssetRegister.NavStyle">Asset register<span class="nav-ar" lang="ar" dir="rtl">سجل الأصول</span></MudNavLink> }
+                @if (See(AppPages.AssetReport)) { <MudNavLink Href="/reports/assets" Icon="@PageIcons.AssetReport.Icon" Class="nav-ico" Style="@PageIcons.AssetReport.NavStyle">Asset report<span class="nav-ar" lang="ar" dir="rtl">تقرير الأصول</span></MudNavLink> }
+            </MudNavGroup>
+            }
+            @if (Any(AppPages.StockOnHand, AppPages.StockIssues, AppPages.StockItems, AppPages.StockReport))
+            {
+            <MudNavGroup Title="Stores · المخزون" Expanded="@(_open == "stores")" ExpandedChanged="@(v => OnGroup("stores", v))" Class="@Group("stores")" Icon="@Icons.Material.Filled.Warehouse" Style="--ico:#5D4037">
+                @if (See(AppPages.StockOnHand)) { <MudNavLink Href="/stock" Match="NavLinkMatch.All" Icon="@PageIcons.StockOnHand.Icon" Class="nav-ico" Style="@PageIcons.StockOnHand.NavStyle">Stock on hand<span class="nav-ar" lang="ar" dir="rtl">المخزون المتوفر</span></MudNavLink> }
+                @if (See(AppPages.StockIssues)) { <MudNavLink Href="/stock/issues" Icon="@PageIcons.StockIssues.Icon" Class="nav-ico" Style="@PageIcons.StockIssues.NavStyle">Stock issues<span class="nav-ar" lang="ar" dir="rtl">صرف المخزون</span></MudNavLink> }
+                @if (See(AppPages.StockItems)) { <MudNavLink Href="/stock/items" Icon="@PageIcons.StockItems.Icon" Class="nav-ico" Style="@PageIcons.StockItems.NavStyle">Stock items<span class="nav-ar" lang="ar" dir="rtl">أصناف المخزون</span></MudNavLink> }
+                @if (See(AppPages.StockReport)) { <MudNavLink Href="/reports/stock" Icon="@PageIcons.StockReport.Icon" Class="nav-ico" Style="@PageIcons.StockReport.NavStyle">Stock report<span class="nav-ar" lang="ar" dir="rtl">تقرير المخزون</span></MudNavLink> }
+            </MudNavGroup>
+            }
+            @if (See(AppPages.IndicatorTracking) || See(AppPages.MyReports) || See(AppPages.ReportsReview) || See(AppPages.Issues) || See(AppPages.MainOfficeRequests) || _requests > 0
+                 || See(AppPages.ActivityDashboard) || See(AppPages.ActivitySnapshots) || See(AppPages.ActivityTracker) || See(AppPages.ProjectTeam))
+            {
+            <MudNavGroup Title="Monitoring · المتابعة" Expanded="@(_open == "monitoring")" ExpandedChanged="@(v => OnGroup("monitoring", v))" Class="@Group("monitoring")" Icon="@Icons.Material.Filled.QueryStats" Style="--ico:#0277BD">
+                @if (See(AppPages.ActivityDashboard)) { <MudNavLink Href="/activity-dashboard" Icon="@PageIcons.ActivityDashboard.Icon" Class="nav-ico" Style="@PageIcons.ActivityDashboard.NavStyle">Activity dashboard<span class="nav-ar" lang="ar" dir="rtl">لوحة متابعة الأنشطة</span></MudNavLink> }
+                @if (See(AppPages.ActivityTracker)) { <MudNavLink Href="/activity-tracker" Icon="@PageIcons.ActivityTracker.Icon" Class="nav-ico" Style="@PageIcons.ActivityTracker.NavStyle">Activity tracker<span class="nav-ar" lang="ar" dir="rtl">متابعة الأنشطة</span></MudNavLink> }
+                @if (See(AppPages.ProjectTeam)) { <MudNavLink Href="/project-team" Icon="@PageIcons.ProjectTeam.Icon" Class="nav-ico" Style="@PageIcons.ProjectTeam.NavStyle">Project team<span class="nav-ar" lang="ar" dir="rtl">فريق المشروع</span></MudNavLink> }
+                @if (See(AppPages.IndicatorTracking)) { <MudNavLink Href="/itt" Icon="@PageIcons.IndicatorTracking.Icon" Class="nav-ico" Style="@PageIcons.IndicatorTracking.NavStyle">Indicator tracking<span class="nav-ar" lang="ar" dir="rtl">متابعة المؤشرات</span></MudNavLink> }
+                @if (See(AppPages.Issues)) { <MudNavLink Href="/issues" Icon="@PageIcons.Issues.Icon" Class="nav-ico" Style="@PageIcons.Issues.NavStyle">Issues@(_issues > 0 ? $" ({_issues})" : "")<span class="nav-ar" lang="ar" dir="rtl">المشكلات والمخاطر</span></MudNavLink> }
+                @* requests to main office (alter_40): also shown to whoever has received one *@
+                @if (See(AppPages.MainOfficeRequests) || _requests > 0) { <MudNavLink Href="/main-office-requests" Icon="@PageIcons.MainOfficeRequests.Icon" Class="nav-ico" Style="@PageIcons.MainOfficeRequests.NavStyle">Main office requests@(_requests > 0 ? $" ({_requests})" : "")<span class="nav-ar" lang="ar" dir="rtl">طلبات إلى المكتب الرئيسي</span></MudNavLink> }
+                @* tracking: the project tools first, then the reporting (alter_34) *@
+                @if (See(AppPages.MyReports) || See(AppPages.ReportsReview) || See(AppPages.ActivitySnapshots) || _isAdmin) { <MudDivider Class="my-1" /><div class="nav-sub">Reporting · التقارير</div> }
+                @if (See(AppPages.MyReports)) { <MudNavLink Href="/my-reports" Icon="@PageIcons.MyReports.Icon" Class="nav-ico" Style="@PageIcons.MyReports.NavStyle">My progress reports<span class="nav-ar" lang="ar" dir="rtl">تقارير الإنجاز الخاصة بي</span></MudNavLink> }
+                @if (See(AppPages.ReportsReview)) { <MudNavLink Href="/reports-review" Icon="@PageIcons.ReportsReview.Icon" Class="nav-ico" Style="@PageIcons.ReportsReview.NavStyle">Reports to review<span class="nav-ar" lang="ar" dir="rtl">تقارير للمراجعة</span></MudNavLink> }
+                @if (See(AppPages.ActivitySnapshots)) { <MudNavLink Href="/activity-snapshots" Icon="@PageIcons.ActivitySnapshots.Icon" Class="nav-ico" Style="@PageIcons.ActivitySnapshots.NavStyle">Monthly snapshots<span class="nav-ar" lang="ar" dir="rtl">اللقطات الشهرية</span></MudNavLink> }
+                @if (_isAdmin) { <MudNavLink Href="/admin/activity-reporting" Icon="@PageIcons.ActivitySettings.Icon" Class="nav-ico" Style="@PageIcons.ActivitySettings.NavStyle">Activity reporting settings<span class="nav-ar" lang="ar" dir="rtl">إعدادات تقارير الأنشطة</span></MudNavLink> }
+            </MudNavGroup>
+            }
+            @if (Schema.HrReady() && Any(AppPages.HrEmployees, AppPages.HrLeave, AppPages.HrPromotions, AppPages.HrTimesheets, AppPages.HrProjectCosts, AppPages.HrReports, AppPages.HrSettings))
+            {
+            <MudNavGroup Title="Human resources · الموارد البشرية" Expanded="@(_open == "hr")" ExpandedChanged="@(v => OnGroup("hr", v))" Class="@Group("hr")" Icon="@Icons.Material.Filled.PeopleAlt" Style="--ico:#1565C0">
+                @if (See(AppPages.HrEmployees)) { <MudNavLink Href="/hr/employees" Icon="@PageIcons.HrEmployees.Icon" Class="nav-ico" Style="@PageIcons.HrEmployees.NavStyle">Employees<span class="nav-ar" lang="ar" dir="rtl">الموظفون</span></MudNavLink> }
+                @if (See(AppPages.HrLeave)) { <MudNavLink Href="/hr/leave" Icon="@PageIcons.HrLeave.Icon" Class="nav-ico" Style="@PageIcons.HrLeave.NavStyle">Leave@(_leave > 0 ? $" ({_leave})" : "")<span class="nav-ar" lang="ar" dir="rtl">الإجازات</span></MudNavLink> }
+                @if (See(AppPages.HrPromotions)) { <MudNavLink Href="/hr/promotions" Icon="@PageIcons.HrPromotions.Icon" Class="nav-ico" Style="@PageIcons.HrPromotions.NavStyle">Promotions<span class="nav-ar" lang="ar" dir="rtl">الترقيات</span></MudNavLink> }
+                @if (See(AppPages.HrTimesheets)) { <MudNavLink Href="/hr/timesheets" Icon="@PageIcons.HrTimesheets.Icon" Class="nav-ico" Style="@PageIcons.HrTimesheets.NavStyle">Timesheets@(_timesheets > 0 ? $" ({_timesheets})" : "")<span class="nav-ar" lang="ar" dir="rtl">كشوف ساعات العمل</span></MudNavLink> }
+                @if (See(AppPages.HrProjectCosts)) { <MudNavLink Href="/hr/project-costs" Icon="@PageIcons.HrProjectCosts.Icon" Class="nav-ico" Style="@PageIcons.HrProjectCosts.NavStyle">Project salary costs<span class="nav-ar" lang="ar" dir="rtl">تكاليف الرواتب على المشاريع</span></MudNavLink> }
+                @if (See(AppPages.HrReports)) { <MudNavLink Href="/hr/reports" Icon="@PageIcons.HrReports.Icon" Class="nav-ico" Style="@PageIcons.HrReports.NavStyle">HR reports<span class="nav-ar" lang="ar" dir="rtl">تقارير الموارد البشرية</span></MudNavLink> }
+                @if (See(AppPages.HrSettings)) { <MudNavLink Href="/hr/settings" Icon="@PageIcons.HrSettings.Icon" Class="nav-ico" Style="@PageIcons.HrSettings.NavStyle">HR settings<span class="nav-ar" lang="ar" dir="rtl">إعدادات الموارد البشرية</span></MudNavLink> }
+            </MudNavGroup>
+            }
+            <AuthorizeView Roles="Administrator">
+                <MudNavGroup Title="Administration · الإدارة" Expanded="@(_open == "admin")" ExpandedChanged="@(v => OnGroup("admin", v))" Class="@Group("admin")" Icon="@Icons.Material.Filled.AdminPanelSettings" Style="--ico:#E53935">
+                    <MudNavLink Href="/users" Icon="@PageIcons.Users.Icon" Class="nav-ico" Style="@PageIcons.Users.NavStyle">Users<span class="nav-ar" lang="ar" dir="rtl">المستخدمون</span></MudNavLink>
+                    <MudNavLink Href="/roles" Icon="@PageIcons.Roles.Icon" Class="nav-ico" Style="@PageIcons.Roles.NavStyle">Roles<span class="nav-ar" lang="ar" dir="rtl">الأدوار</span></MudNavLink>
+                    <MudNavLink Href="/admin/workflows" Icon="@PageIcons.ApprovalRoutes.Icon" Class="nav-ico" Style="@PageIcons.ApprovalRoutes.NavStyle">Approval routes<span class="nav-ar" lang="ar" dir="rtl">مسارات الاعتماد</span></MudNavLink>
+                    <MudNavLink Href="/admin/location-access" Icon="@PageIcons.LocationAccess.Icon" Class="nav-ico" Style="@PageIcons.LocationAccess.NavStyle">Location access<span class="nav-ar" lang="ar" dir="rtl">صلاحيات المواقع</span></MudNavLink>
+                    <MudNavLink Href="/admin/units" Icon="@PageIcons.Units.Icon" Class="nav-ico" Style="@PageIcons.Units.NavStyle">Units<span class="nav-ar" lang="ar" dir="rtl">الوحدات</span></MudNavLink>
+                    <MudNavLink Href="/admin/procurement-methods" Icon="@PageIcons.ProcurementMethods.Icon" Class="nav-ico" Style="@PageIcons.ProcurementMethods.NavStyle">Procurement methods<span class="nav-ar" lang="ar" dir="rtl">طرق الشراء</span></MudNavLink>
+                </MudNavGroup>
+            </AuthorizeView>
+        </MudNavMenu>
+    </MudDrawer>
+
+    <MudMainContent>
+        <MudContainer MaxWidth="MaxWidth.ExtraExtraLarge" Class="my-2 px-3">
+            @if (Schema.Missing.Count > 0)
+            {
+                <MudAlert Severity="Severity.Error" Class="mb-3">
+                    The database needs upgrade scripts before some pages can open. Take a backup, run these in Database\upgrade_scripts in this order, then restart the app:
+                    <ol style="margin:4px 0 0; padding-left:20px;">
+                        @foreach (var script in Schema.Missing)
+                        {
+                            <li>@script</li>
+                        }
+                    </ol>
+                </MudAlert>
+            }
+            @if (_blockedNew)
+            {
+                @* a "new document" address (/pr/new ...) needs Edit on the page; documents already made still open *@
+                <MudAlert Severity="Severity.Error" Class="ma-4">You do not have permission to create this document.</MudAlert>
+            }
+            else
+            {
+                @Body
+            }
+        </MudContainer>
+    </MudMainContent>
+</MudLayout>
+
+@code {
+    private bool _drawerOpen = true;
+
+    // Cairo (wwwroot/fonts/cairo) for every text style MudBlazor uses.
+    // Compact sizes: smaller headings and body text, a shorter app bar and a narrower menu
+    // (250px wide so the Arabic names fit next to the icons)
+    // (the spacing that goes with it is under ".compact" in wwwroot/app.css).
+    private static readonly string[] Font = ["Cairo", "Segoe UI", "Tahoma", "Arial", "sans-serif"];
+    private static readonly MudTheme _theme = new()
+    {
+        LayoutProperties = new LayoutProperties { AppbarHeight = "48px", DrawerWidthLeft = "250px" },
+        Typography = new Typography
+        {
+            Default = new DefaultTypography { FontFamily = Font, FontSize = ".8125rem" },
+            H1 = new H1Typography { FontFamily = Font, FontSize = "2.5rem" },
+            H2 = new H2Typography { FontFamily = Font, FontSize = "2rem" },
+            H3 = new H3Typography { FontFamily = Font, FontSize = "1.6rem" },
+            H4 = new H4Typography { FontFamily = Font, FontSize = "1.4rem" },
+            H5 = new H5Typography { FontFamily = Font, FontSize = "1.2rem" },
+            H6 = new H6Typography { FontFamily = Font, FontSize = "1.05rem" },
+            Subtitle1 = new Subtitle1Typography { FontFamily = Font, FontSize = ".875rem" },
+            Subtitle2 = new Subtitle2Typography { FontFamily = Font, FontSize = ".8125rem" },
+            Body1 = new Body1Typography { FontFamily = Font, FontSize = ".875rem" },
+            Body2 = new Body2Typography { FontFamily = Font, FontSize = ".8125rem" },
+            Button = new ButtonTypography { FontFamily = Font, FontSize = ".8125rem" },
+            Caption = new CaptionTypography { FontFamily = Font, FontSize = ".72rem" },
+            Overline = new OverlineTypography { FontFamily = Font, FontSize = ".7rem" }
+        }
+    };
+    private int _inbox;
+    private int _overdue;
+    /// <summary>Issues waiting for the user (alter_30): to accept, to work on or to close.</summary>
+    private int _issues;
+    /// <summary>Requests to main office waiting for the user's answer (alter_40).</summary>
+    private int _requests;
+    /// <summary>Leave requests and timesheets waiting for the user's decision (alter_37).</summary>
+    private int _leave;
+    private int _timesheets;
+
+    private void ToggleDrawer() => _drawerOpen = !_drawerOpen;
+
+    // ---------------------------------------------------------------- menu sections
+    // One section is open at a time: the section of the page on screen. Opening another header closes it.
+    // The header of the page's section is highlighted, also while another section is open.
+
+    /// <summary>The section that is open in the menu, or null for headers only.</summary>
+    private string? _open;
+    /// <summary>The section of the page on screen.</summary>
+    private string? _current;
+
+    /// <summary>The first part of a page's address (for reports, the second) and its menu section.</summary>
+    private static readonly Dictionary<string, string> Sections = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["projects"] = "master", ["donors"] = "master", ["budget-lines"] = "master", ["sub-budgets"] = "master", ["suppliers"] = "master", ["locations"] = "master",
+        ["pr"] = "procurement", ["po"] = "procurement", ["receipts"] = "procurement", ["advances"] = "procurement",
+        ["settlements"] = "procurement", ["pv"] = "procurement",
+        ["accounting"] = "accounting", ["journal"] = "accounting", ["journalsheet"] = "accounting",
+        ["reports/budget"] = "accounting", ["reports/budget-transactions"] = "accounting", ["reports/office-expenses"] = "accounting",
+        ["reports/branch-cash"] = "accounting", ["reports/finance"] = "accounting",
+        ["assets"] = "assets", ["reports/assets"] = "assets",
+        ["stock"] = "stores", ["reports/stock"] = "stores",
+        ["itt"] = "monitoring", ["my-reports"] = "monitoring", ["reports-review"] = "monitoring", ["activity-reports"] = "monitoring", ["issues"] = "monitoring", ["main-office-requests"] = "monitoring",
+        ["activity-dashboard"] = "monitoring", ["activity-snapshots"] = "monitoring", ["activity-tracker"] = "monitoring", ["project-team"] = "monitoring",
+        ["admin/activity-reporting"] = "monitoring",
+        ["hr"] = "hr",
+        ["users"] = "admin", ["roles"] = "admin", ["admin"] = "admin"
+    };
+
+    private string? SectionOf(string uri)
+    {
+        var parts = Nav.ToBaseRelativePath(uri).Split('?', '#')[0].Split('/', StringSplitOptions.RemoveEmptyEntries);
+        if (parts.Length == 0) return null;
+        if (parts.Length > 1 && Sections.TryGetValue($"{parts[0]}/{parts[1]}", out var two)) return two;   // reports/..., admin/activity-reporting
+        return Sections.GetValueOrDefault(parts[0]);
+    }
+
+    /// <summary>A header opened closes the others; a header closed leaves the menu showing headers only.</summary>
+    private void OnGroup(string section, bool expanded)
+    {
+        if (expanded) _open = section;
+        else if (_open == section) _open = null;
+    }
+
+    /// <summary>The icon color class, and "nav-current" on the section of the page on screen (wwwroot/app.css).</summary>
+    private string Group(string section) => section == _current ? "nav-ico nav-current" : "nav-ico";
+
+    private void ShowSectionOf(string uri) => _open = _current = SectionOf(uri);
+
+    // ---------------------------------------------------------------- page access (the ticks of the Roles page)
+
+    private PageRights _rights = PageRights.Nothing;
+    /// <summary>The location rule does not limit the user (the pages under LocationRules.MainOfficePolicy).</summary>
+    private bool _mainOffice;
+    /// <summary>The user is an Administrator (the Activity reporting settings, under Monitoring).</summary>
+    private bool _isAdmin;
+    /// <summary>The address on screen starts a new document of a page the user may only view.</summary>
+    private bool _blockedNew;
+
+    private bool See(string page) => _rights.CanView(page);
+    private bool Any(params string[] pages) => pages.Any(_rights.CanView);
+
+    private async Task RefreshRightsAsync()
+    {
+        try
+        {
+            var user = (await AuthProvider.GetAuthenticationStateAsync()).User;
+            _rights = await PageAccess.ForUserAsync(user);
+            _isAdmin = user.IsInRole(AppPages.AdminRole);
+            _mainOffice = int.TryParse(user.FindFirst(ClaimTypes.NameIdentifier)?.Value, out var userId)
+                          && (await LocationAccess.ScopeAsync(userId)).Unlimited;
+        }
+        catch (Exception)
+        {
+            _rights = PageRights.Nothing;   // the menu must never stop the page from showing
+            _mainOffice = false;
+            _isAdmin = false;
+        }
+    }
+
+    private void CheckNewPath(string uri)
+    {
+        var path = "/" + Nav.ToBaseRelativePath(uri).Split('?', '#')[0];
+        var page = AppPages.ByNewPath(path);
+        _blockedNew = page is not null && _rights != PageRights.Nothing && !_rights.CanEdit(page.Key);
+    }
+
+    protected override async Task OnInitializedAsync()
+    {
+        Nav.LocationChanged += OnLocationChanged;
+        ShowSectionOf(Nav.Uri);
+        await RefreshRightsAsync();
+        CheckNewPath(Nav.Uri);
+        await RefreshInboxAsync();
+    }
+
+    // on another page the menu opens that page's section; the ticks and the inbox count are refreshed too
+    private async void OnLocationChanged(object? sender, Microsoft.AspNetCore.Components.Routing.LocationChangedEventArgs e)
+    {
+        ShowSectionOf(e.Location);
+        await RefreshRightsAsync();
+        CheckNewPath(e.Location);
+        await RefreshInboxAsync();
+        await InvokeAsync(StateHasChanged);
+    }
+
+    private async Task RefreshInboxAsync()
+    {
+        try
+        {
+            var user = (await AuthProvider.GetAuthenticationStateAsync()).User;
+            if (int.TryParse(user.FindFirst(ClaimTypes.NameIdentifier)?.Value, out var userId))
+            {
+                await Reminders.EnsureAsync(userId);   // report reminders of the week (alter_31), at most every 15 minutes; never throws
+                (_inbox, _overdue) = await Workflow.GetInboxCountsAsync(userId);
+                // unread notices count too (alter_27); the team queue does not, it can hold a long backlog
+                _inbox += await Queue.GetUnreadCountAsync(userId);
+                _issues = await IssueSvc.GetWaitingCountAsync(userId);
+            _requests = await RequestSvc.WaitingCountAsync(userId);
+                if (Schema.HrReady()) (_leave, _timesheets) = await Hr.GetWaitingCountsAsync(userId);
+            }
+            else
+                _inbox = _overdue = _issues = _requests = 0;
+        }
+        catch (Exception)
+        {
+            _inbox = _overdue = _issues = _requests = 0;   // the menu must never stop the page from showing
+        }
+    }
+
+    public void Dispose() => Nav.LocationChanged -= OnLocationChanged;
+}

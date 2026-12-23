@@ -1,0 +1,4 @@
+@page "/pr"
+@attribute [Authorize(Policy = AppPages.View + AppPages.PurchaseRequests)]
+
+<DocList Kind="PR" />

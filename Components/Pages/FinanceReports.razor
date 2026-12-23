@@ -1,0 +1,436 @@
+﻿@page "/reports/finance"
+@attribute [Authorize(Policy = AppPages.View + AppPages.FinanceReports)]
+@attribute [Authorize(Policy = LocationRules.MainOfficePolicy)]
+@inherits ErbPageBase
+@inject FinanceReportService Finance
+@inject NavigationManager Nav
+@inject IJSRuntime JS
+
+<PageTitle>Finance reports</PageTitle>
+
+<div class="budget-report">
+<PageHeading Icon="PageIcons.FinanceReports" Class="mb-1">Finance reports</PageHeading>
+<MudText Typo="Typo.body2" Class="mb-3 muted">
+    From the posted journal (drafts are left out; a reversed entry and its reversal cancel out). Amounts are in @_data.BaseCurrency.
+    The end date is the "as of" date of the balance sheet and of every closing balance.
+</MudText>
+
+<MudPaper Class="pa-3 mb-3 no-print">
+    <MudGrid>
+        <MudItem xs="6" sm="3" md="2">
+            <MudText Typo="Typo.caption">From</MudText>
+            <InputDate TValue="DateOnly" Value="_from" ValueChanged="v => OnFilterAsync(() => _from = v)" ValueExpression="() => _from" class="date-input" />
+        </MudItem>
+        <MudItem xs="6" sm="3" md="2">
+            <MudText Typo="Typo.caption">To (as of)</MudText>
+            <InputDate TValue="DateOnly" Value="_to" ValueChanged="v => OnFilterAsync(() => _to = v)" ValueExpression="() => _to" class="date-input" />
+        </MudItem>
+        <MudItem xs="12" sm="6" md="4" Class="d-flex align-center">
+            <MudSwitch T="bool" @bind-Value="_includeEmpty" Label="Show accounts with no entries" Color="Color.Primary" />
+        </MudItem>
+        <MudItem xs="12" md="4" Class="d-flex align-center justify-end">
+            <MudButton Variant="Variant.Outlined" Href="@CsvUrl" data-enhance-nav="false"
+                       StartIcon="@Icons.Material.Filled.Download" IconColor="Color.Success" Class="mr-2">CSV</MudButton>
+            <MudButton Variant="Variant.Outlined" OnClick="PrintAsync" StartIcon="@Icons.Material.Filled.Print" IconColor="Color.Info">Print</MudButton>
+        </MudItem>
+    </MudGrid>
+</MudPaper>
+
+@if (_loading) { <MudProgressLinear Indeterminate="true" Class="mb-3" /> }
+
+<MudTabs @bind-ActivePanelIndex="_tab" Elevation="1" Rounded="true" PanelClass="pt-4" Class="mb-6">
+
+    @* ============================================================ trial balance *@
+    <MudTabPanel Text="Trial balance">
+        @{ var tb = FinanceReportService.TrialBalance(_data, _includeEmpty); }
+        <PaperSheet Title="Trial balance" TitleAr="ميزان المراجعة" Period="@Period" FooterText="Trial balance">
+        <MudPaper Class="pa-2" Style="overflow-x:auto;">
+            <MudSimpleTable Dense="true" Hover="true" Style="min-width:900px;">
+                <thead>
+                    <tr>
+                        <th>Code</th><th>Account</th>
+                        <th class="num">Opening balance</th><th class="num">Debit</th><th class="num">Credit</th>
+                        <th class="num">Closing debit</th><th class="num">Closing credit</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @foreach (var section in tb.GroupBy(r => r.Account.Type))
+                    {
+                        <tr style="background:#f9f9f9;"><td colspan="7"><b>@TypeTitle(section.Key)</b></td></tr>
+                        @foreach (var r in section)
+                        {
+                            <tr>
+                                <td>@r.Account.Code</td>
+                                <td><a href="@GlLink(r.Account.AccountId)" @onclick="() => OpenLedger(r.Account.AccountId)" @onclick:preventDefault>@r.Account.Name</a></td>
+                                <td class="num">@DrCr(r.Opening)</td>
+                                <td class="num">@Blank(r.Debit)</td>
+                                <td class="num">@Blank(r.Credit)</td>
+                                <td class="num">@Blank(r.ClosingDebit)</td>
+                                <td class="num">@Blank(r.ClosingCredit)</td>
+                            </tr>
+                        }
+                    }
+                    @if (tb.Count == 0) { <tr><td colspan="7">No posted entries up to this date.</td></tr> }
+                </tbody>
+                <tfoot>
+                    <tr>
+                        <td colspan="2" style="text-align:right;"><b>Totals</b></td>
+                        <td class="num"><b>@DrCr(tb.Sum(r => r.Opening))</b></td>
+                        <td class="num"><b>@tb.Sum(r => r.Debit).ToString("N2")</b></td>
+                        <td class="num"><b>@tb.Sum(r => r.Credit).ToString("N2")</b></td>
+                        <td class="num"><b>@tb.Sum(r => r.ClosingDebit).ToString("N2")</b></td>
+                        <td class="num"><b>@tb.Sum(r => r.ClosingCredit).ToString("N2")</b></td>
+                    </tr>
+                </tfoot>
+            </MudSimpleTable>
+        </MudPaper>
+        @BalanceCheck(tb.Sum(r => r.ClosingDebit) - tb.Sum(r => r.ClosingCredit), "Debits equal credits: the trial balance is in balance.")
+        </PaperSheet>
+    </MudTabPanel>
+
+    @* ============================================================ income and expenditure *@
+    <MudTabPanel Text="Income & expenditure">
+        @{ var ie = FinanceReportService.IncomeAndExpenditure(_data, _includeEmpty, _projectId > 0 ? _projectId : null); }
+        <div class="d-flex align-end flex-wrap mb-2 no-print" style="gap:16px;">
+            <MudSelect T="int" @bind-Value="_projectId" Label="Project" Style="max-width:380px;">
+                <MudSelectItem T="int" Value="0">All projects and unallocated</MudSelectItem>
+                @foreach (var p in _projects) { <MudSelectItem T="int" Value="@p.Id">@p.Label</MudSelectItem> }
+            </MudSelect>
+        </div>
+        <PaperSheet Title="@($"Income and expenditure{(_projectId > 0 ? " - " + _projects.FirstOrDefault(p => p.Id == _projectId).Label : "")}")" TitleAr="الإيرادات والمصروفات" Period="@Period" FooterText="Income and expenditure">
+        <MudPaper Class="pa-2" Style="overflow-x:auto;">
+            <MudSimpleTable Dense="true" Style="min-width:700px;">
+                <thead><tr><th>Code</th><th>Account</th><th class="num">Amount</th><th class="num">% of section</th></tr></thead>
+                <tbody>
+                    @StatementSection("Income", ie.Income, ie.TotalIncome, "Total income")
+                    @StatementSection("Expenses", ie.Expenses, ie.TotalExpenses, "Total expenses")
+                </tbody>
+                <tfoot>
+                    <tr>
+                        <td colspan="2" style="text-align:right;"><b>@(ie.Surplus >= 0 ? "Surplus for the period" : "Deficit for the period")</b></td>
+                        <td class="num"><b>@Paren(ie.Surplus)</b></td><td></td>
+                    </tr>
+                </tfoot>
+            </MudSimpleTable>
+        </MudPaper>
+        @if (ie.TotalExpenses > 0)
+        {
+            <MudText Typo="Typo.body2" Class="mt-2 muted">
+                Expenses by function:
+                @string.Join(" · ", ie.Expenses.Select(g => $"{g.Title} {100m * g.Total / ie.TotalExpenses:0.0}%"))
+            </MudText>
+        }
+        @if (ie.TotalIncome == 0)
+        {
+            <MudAlert Severity="Severity.Info" Dense="true" Class="mt-3 no-print">No income is posted in this period, so the result is a deficit equal to the expenses. Record grant receipts and donations as journal entries to see the full picture.</MudAlert>
+        }
+        </PaperSheet>
+    </MudTabPanel>
+
+    @* ============================================================ balance sheet *@
+    <MudTabPanel Text="Balance sheet">
+        @{ var bs = FinanceReportService.BalanceSheetAsOf(_data, _includeEmpty); }
+        <PaperSheet Title="Balance sheet (statement of financial position)" TitleAr="الميزانية العمومية" Period="@($"As of {_to:dd MMM yyyy}")" FooterText="Balance sheet">
+        <MudPaper Class="pa-2" Style="overflow-x:auto;">
+            <MudSimpleTable Dense="true" Style="min-width:700px;">
+                <thead><tr><th>Code</th><th>Account</th><th class="num">Amount</th><th></th></tr></thead>
+                <tbody>
+                    @StatementSection("Assets", bs.Assets, bs.TotalAssets, "Total assets", showShare: false)
+                    @StatementSection("Liabilities", bs.Liabilities, bs.TotalLiabilities, "Total liabilities", showShare: false)
+                    <tr style="background:#f9f9f9;"><td colspan="4"><b>Net assets</b></td></tr>
+                    @foreach (var g in bs.NetAssets)
+                    {
+                        @foreach (var r in g.Rows)
+                        {
+                            <tr><td>@r.Account.Code</td><td>@r.Account.Name</td><td class="num">@Paren(r.Amount)</td><td></td></tr>
+                        }
+                    }
+                    <tr><td></td><td>Accumulated surplus (deficit) - income less expenses to date</td><td class="num">@Paren(bs.AccumulatedSurplus)</td><td></td></tr>
+                    <tr><td colspan="2" style="text-align:right;"><b>Total net assets</b></td><td class="num"><b>@Paren(bs.TotalNetAssets)</b></td><td></td></tr>
+                </tbody>
+                <tfoot>
+                    <tr>
+                        <td colspan="2" style="text-align:right;"><b>Total liabilities and net assets</b></td>
+                        <td class="num"><b>@Paren(bs.TotalLiabilities + bs.TotalNetAssets)</b></td><td></td>
+                    </tr>
+                </tfoot>
+            </MudSimpleTable>
+        </MudPaper>
+        @BalanceCheck(bs.Difference, "Assets equal liabilities plus net assets.")
+        </PaperSheet>
+    </MudTabPanel>
+
+    @* ============================================================ general ledger *@
+    <MudTabPanel Text="General ledger">
+        <div class="d-flex align-end flex-wrap mb-2 no-print" style="gap:16px;">
+            <MudSelect T="int" @bind-Value="_glAccountId" Label="Account" Style="max-width:460px;">
+                @foreach (var a in LedgerChoices)
+                {
+                    <MudSelectItem T="int" Value="@a.AccountId">@a.Label</MudSelectItem>
+                }
+            </MudSelect>
+        </div>
+        @if (_data.Accounts.FirstOrDefault(a => a.AccountId == _glAccountId) is { } glAccount)
+        {
+            <PaperSheet Landscape="true" Title="@($"General ledger - {glAccount.Label}")" TitleAr="دفتر الأستاذ العام" Period="@Period" FooterText="General ledger">
+                @LedgerTable(FinanceReportService.Ledger(_data, glAccount), cashBook: false)
+            </PaperSheet>
+        }
+        else
+        {
+            <MudText>Choose an account.</MudText>
+        }
+    </MudTabPanel>
+
+    @* ============================================================ cash and bank *@
+    <MudTabPanel Text="Cash & bank">
+        @{ var cash = FinanceReportService.CashAccounts(_data).Select(a => FinanceReportService.Ledger(_data, a)).ToList(); }
+        <PaperSheet Title="Cash and bank summary" TitleAr="ملخص النقد والبنوك" Period="@Period" FooterText="Cash and bank summary">
+        <MudPaper Class="pa-2 mb-4" Style="overflow-x:auto;">
+            <MudSimpleTable Dense="true" Hover="true" Style="min-width:900px;">
+                <thead>
+                    <tr>
+                        <th>Account</th><th class="num">Opening</th><th class="num">Money in</th><th class="num">Money out</th>
+                        <th class="num">Closing</th><th>Movement by currency</th><th>Status</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @foreach (var c in cash.Where(c => _includeEmpty || c.Lines.Count > 0 || c.Opening != 0))
+                    {
+                        <tr style="cursor:pointer;" @onclick="() => _cashAccountId = c.Account.AccountId">
+                            <td>@c.Account.Label</td>
+                            <td class="num">@Paren(c.Opening)</td>
+                            <td class="num">@Blank(c.Debits)</td>
+                            <td class="num">@Blank(c.Credits)</td>
+                            <td class="num"><b>@Paren(c.Closing)</b></td>
+                            <td class="muted" style="font-size:.85rem;">
+                                @string.Join(" · ", c.ByCurrency.Select(x => $"{x.Currency}: in {x.In:N2}, out {x.Out:N2}"))
+                            </td>
+                            <td>
+                                @if (c.Closing < 0)
+                                {
+                                    <span class="br-status"><MudIcon Icon="@Icons.Material.Filled.Error" Size="Size.Small" Style="color:var(--critical)" />Overdrawn</span>
+                                }
+                            </td>
+                        </tr>
+                    }
+                </tbody>
+                <tfoot>
+                    <tr>
+                        <td style="text-align:right;"><b>Total cash and bank</b></td>
+                        <td class="num"><b>@Paren(cash.Sum(c => c.Opening))</b></td>
+                        <td class="num"><b>@cash.Sum(c => c.Debits).ToString("N2")</b></td>
+                        <td class="num"><b>@cash.Sum(c => c.Credits).ToString("N2")</b></td>
+                        <td class="num"><b>@Paren(cash.Sum(c => c.Closing))</b></td>
+                        <td colspan="2"></td>
+                    </tr>
+                </tfoot>
+            </MudSimpleTable>
+        </MudPaper>
+        @if (cash.Any(c => c.Closing < 0))
+        {
+            <MudAlert Severity="Severity.Warning" Dense="true" Class="mb-4">
+                Some accounts show a negative balance: payments are posted but the money that came in (opening balances, grant
+                receipts, transfers) is not. Post those as journal entries debiting the cash or bank account.
+            </MudAlert>
+        }
+        </PaperSheet>
+
+        <div class="d-flex align-end flex-wrap mb-2 no-print" style="gap:16px;">
+            <MudSelect T="int" @bind-Value="_cashAccountId" Label="Cash or bank book" Style="max-width:460px;">
+                @foreach (var c in cash) { <MudSelectItem T="int" Value="@c.Account.AccountId">@c.Account.Label</MudSelectItem> }
+            </MudSelect>
+        </div>
+        @if (cash.FirstOrDefault(c => c.Account.AccountId == _cashAccountId) is { } book)
+        {
+            <PaperSheet Landscape="true" Title="@($"Cash book - {book.Account.Label}")" TitleAr="دفتر الصندوق" Period="@Period" FooterText="Cash book">
+                @LedgerTable(book, cashBook: true)
+            </PaperSheet>
+        }
+    </MudTabPanel>
+</MudTabs>
+</div>
+
+@code {
+    [SupplyParameterFromQuery(Name = "tab")] public string? TabQuery { get; set; }
+    [SupplyParameterFromQuery(Name = "account")] public int? AccountQuery { get; set; }
+
+    private static readonly string[] Tabs = ["tb", "ie", "bs", "gl", "cash"];
+
+    private FinanceData _data = new();
+    private List<(int Id, string Label)> _projects = new();
+    private DateOnly _from = new(DateTime.Today.Year, 1, 1);
+    private DateOnly _to = DateOnly.FromDateTime(DateTime.Today);
+    private int _tab;
+    private int _projectId;
+    private int _glAccountId;
+    private int _cashAccountId;
+    private bool _includeEmpty;
+    private bool _loading = true;
+
+    private string Period => $"{_from:dd MMM yyyy} to {_to:dd MMM yyyy}";
+
+    protected override async Task OnPageInitializedAsync()
+    {
+        var i = Array.IndexOf(Tabs, TabQuery ?? "");
+        if (i >= 0) _tab = i;
+        _projects = await Finance.GetProjectsAsync();
+        await LoadAsync();
+        _glAccountId = AccountQuery ?? LedgerChoices.FirstOrDefault()?.AccountId ?? 0;
+        var cash = FinanceReportService.CashAccounts(_data);
+        _cashAccountId = cash.FirstOrDefault(a => _data.Lines.Any(l => l.AccountId == a.AccountId))?.AccountId ?? cash.FirstOrDefault()?.AccountId ?? 0;
+    }
+
+    private async Task OnFilterAsync(Action apply)
+    {
+        apply();
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        _loading = true;
+        if (_to < _from) (_from, _to) = (_to, _from);
+        _data = await Finance.LoadAsync(new FinFilter(_from, _to));
+        _loading = false;
+    }
+
+    private IEnumerable<FinAccount> LedgerChoices => _data.Accounts
+        .Where(a => a.IsPostable && (_includeEmpty || _data.Lines.Any(l => l.AccountId == a.AccountId)));
+
+    private void OpenLedger(int accountId)
+    {
+        _glAccountId = accountId;
+        _tab = Array.IndexOf(Tabs, "gl");
+    }
+
+    private string GlLink(int accountId) => $"/reports/finance?tab=gl&account={accountId}";
+
+    private string CsvUrl
+    {
+        get
+        {
+            var report = Tabs[Math.Clamp(_tab, 0, Tabs.Length - 1)];
+            var q = $"/reports/finance.csv?report={report}&fromDate={_from:yyyy-MM-dd}&toDate={_to:yyyy-MM-dd}";
+            if (_includeEmpty) q += "&all=true";
+            if (report == "ie" && _projectId > 0) q += $"&projectId={_projectId}";
+            if (report == "gl" && _glAccountId > 0) q += $"&accountId={_glAccountId}";
+            if (report == "cash" && _cashAccountId > 0) q += $"&accountId={_cashAccountId}";
+            return q;
+        }
+    }
+
+    private async Task PrintAsync() => await JS.InvokeVoidAsync("print");
+
+    // ---------------------------------------------------------------- formatting
+
+    private static string TypeTitle(string type) => type switch
+    {
+        "Asset" => "Assets", "Liability" => "Liabilities", "NetAssets" => "Net assets", "Income" => "Income", "Expense" => "Expenses", _ => type
+    };
+
+    private static string Blank(decimal v) => v == 0 ? "" : v.ToString("N2");
+    /// <summary>A negative amount in brackets, as financial statements print it.</summary>
+    private static string Paren(decimal v) => v < 0 ? $"({(-v):N2})" : v.ToString("N2");
+    /// <summary>A signed balance (debit positive) as "1,234.00 Dr" or "1,234.00 Cr".</summary>
+    private static string DrCr(decimal v) => v == 0 ? "" : v > 0 ? $"{v:N2} Dr" : $"{-v:N2} Cr";
+
+    private RenderFragment BalanceCheck(decimal difference, string okText) => __builder =>
+    {
+        if (difference == 0)
+        {
+            <MudText Typo="Typo.body2" Class="mt-2 br-status"><MudIcon Icon="@Icons.Material.Filled.CheckCircle" Size="Size.Small" Style="color:#0aac23" />@okText</MudText>
+        }
+        else
+        {
+            <MudAlert Severity="Severity.Error" Dense="true" Class="mt-2">Out of balance by @difference.ToString("N2") @_data.BaseCurrency. Check for entries posted with unbalanced base amounts.</MudAlert>
+        }
+    };
+
+    private RenderFragment StatementSection(string title, List<StatementGroup> groups, decimal total, string totalLabel, bool showShare = true) => __builder =>
+    {
+        <tr style="background:#f9f9f9;"><td colspan="4"><b>@title</b></td></tr>
+        @foreach (var g in groups)
+        {
+            <tr><td></td><td colspan="3" class="muted"><i>@g.Title</i></td></tr>
+            @foreach (var r in g.Rows)
+            {
+                <tr>
+                    <td>@r.Account.Code</td>
+                    <td><a href="@GlLink(r.Account.AccountId)" @onclick="() => OpenLedger(r.Account.AccountId)" @onclick:preventDefault>@r.Account.Name</a></td>
+                    <td class="num">@Paren(r.Amount)</td>
+                    <td class="num muted">@(showShare && total != 0 ? $"{100m * r.Amount / total:0.0}%" : "")</td>
+                </tr>
+            }
+            @if (groups.Count > 1)
+            {
+                <tr><td></td><td style="text-align:right;" class="muted">Subtotal @g.Title</td><td class="num">@Paren(g.Total)</td><td class="num muted">@(showShare && total != 0 ? $"{100m * g.Total / total:0.0}%" : "")</td></tr>
+            }
+        }
+        @if (groups.Count == 0)
+        {
+            <tr><td></td><td colspan="3" class="muted">Nothing posted.</td></tr>
+        }
+        <tr><td colspan="2" style="text-align:right;"><b>@totalLabel</b></td><td class="num"><b>@Paren(total)</b></td><td></td></tr>
+    };
+
+    private RenderFragment LedgerTable(LedgerAccount ledger, bool cashBook) => __builder =>
+    {
+        var inLabel = cashBook ? "Money in" : "Debit";
+        var outLabel = cashBook ? "Money out" : "Credit";
+        <MudPaper Class="pa-2" Style="overflow-x:auto;">
+            <MudSimpleTable Dense="true" Hover="true" Style="min-width:1100px;">
+                <thead>
+                    <tr>
+                        <th>Date</th><th>Entry</th><th>Source</th><th>Payee</th><th>Description</th>
+                        @if (cashBook) { <th>Cur.</th><th class="num">In</th><th class="num">Out</th> }
+                        <th class="num">@inLabel (@_data.BaseCurrency)</th><th class="num">@outLabel (@_data.BaseCurrency)</th><th class="num">Balance</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    <tr style="background:#f9f9f9;">
+                        <td>@_from.ToString("yyyy-MM-dd")</td><td colspan="@(cashBook ? 9 : 6)"><b>Opening balance</b></td>
+                        <td class="num"><b>@Paren(ledger.Opening)</b></td>
+                    </tr>
+                    @foreach (var (l, balance) in ledger.Lines)
+                    {
+                        <tr>
+                            <td style="white-space:nowrap;">@l.Date.ToString("yyyy-MM-dd")</td>
+                            <td style="white-space:nowrap;"><a href="@($"/journal/{l.JEId}")">@l.JENumber</a></td>
+                            <td style="white-space:nowrap;">@l.Source</td>
+                            <td>@l.Payee</td>
+                            <td>@(l.Description ?? l.EntryDescription)</td>
+                            @if (cashBook)
+                            {
+                                <td>@l.Currency</td>
+                                <td class="num">@Blank(l.Debit)</td>
+                                <td class="num">@Blank(l.Credit)</td>
+                            }
+                            <td class="num">@Blank(l.DebitBase)</td>
+                            <td class="num">@Blank(l.CreditBase)</td>
+                            <td class="num">@Paren(balance)</td>
+                        </tr>
+                    }
+                    @if (ledger.Lines.Count == 0)
+                    {
+                        <tr><td colspan="@(cashBook ? 11 : 8)" class="muted">No entries in this period.</td></tr>
+                    }
+                </tbody>
+                <tfoot>
+                    <tr>
+                        <td colspan="@(cashBook ? 8 : 5)" style="text-align:right;"><b>Totals and closing balance (@_to.ToString("yyyy-MM-dd"))</b></td>
+                        <td class="num"><b>@ledger.Debits.ToString("N2")</b></td>
+                        <td class="num"><b>@ledger.Credits.ToString("N2")</b></td>
+                        <td class="num"><b>@Paren(ledger.Closing)</b></td>
+                    </tr>
+                </tfoot>
+            </MudSimpleTable>
+        </MudPaper>
+        @if (cashBook && ledger.ByCurrency.Count > 0)
+        {
+            <MudText Typo="Typo.body2" Class="mt-2 muted">
+                In the transaction currency: @string.Join(" · ", ledger.ByCurrency.Select(x => $"{x.Currency} in {x.In:N2}, out {x.Out:N2}, net {(x.In - x.Out):N2}"))
+            </MudText>
+        }
+    };
+}

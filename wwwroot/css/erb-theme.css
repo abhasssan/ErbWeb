@@ -1,0 +1,193 @@
+/* ErbWeb theme additions, loaded after app.css (Components/App.razor). */
+
+/* ---------------------------------------------------------------- menu: logo and Arabic names */
+/* The logo sits at the top of the menu (MainLayout.razor) and links to the home page. */
+.erb-logo { display: block; padding: 10px 12px 6px; text-align: center; border-bottom: 1px solid var(--mud-palette-lines-default); margin-bottom: 4px; }
+.erb-logo img { display: block; width: 100%; max-width: 210px; height: auto; margin: 0 auto; }
+
+/* Each menu link: English name, with its Arabic name on a second, smaller line. */
+.mud-nav-link .nav-ar { display: block; font-size: .74rem; line-height: 1.25; opacity: .72; text-align: start; }
+.mud-nav-link-text { line-height: 1.25; }
+
+/* ---------------------------------------------------------------- home page picture */
+/* The picture holds text, so it is never cropped: "contain" shows all of it at the largest size
+   that fits the free space under the welcome text, centered. Only Home.razor uses this class. */
+.erb-home {
+    width: 100%;
+    height: calc(100vh - 190px);
+    min-height: 260px;
+    background: url('../images/background.png') center / contain no-repeat;
+}
+
+/* ---------------------------------------------------------------- paper look */
+/* Journal entry (JournalEntryEditor.razor), General ledger tab (FinanceReports.razor) and
+   journal datasheet (JournalSheet.razor): a cream sheet with a soft shadow, ruled table,
+   and double lines under the title and the totals. */
+.erb-paper {
+    --paper-ink: #1f2430;
+    --paper-rule: #cfc6ad;
+    max-width: 1400px;
+    margin: 0 auto 16px;
+    padding: 28px 36px;
+    background: #fffdf5;
+    color: var(--paper-ink);
+    border: 1px solid #e6dfcb;
+    border-radius: 2px;
+    box-shadow: 0 1px 2px rgba(60, 50, 20, .10), 0 8px 24px rgba(60, 50, 20, .12);
+}
+.erb-paper.erb-paper-wide { max-width: none; }
+
+/* double line under the title */
+.erb-paper .erb-paper-title { margin: 0 0 14px; padding-bottom: 10px; border-bottom: 3px double var(--paper-ink); }
+.erb-paper .erb-paper-title .mud-typography-h5,
+.erb-paper .erb-paper-title .mud-typography-h6 { color: var(--paper-ink); }
+
+/* MudBlazor surfaces inside the sheet take the paper color, without their own shadow */
+.erb-paper .mud-paper,
+.erb-paper .mud-table,
+.erb-paper .mud-table-container,
+.erb-paper .mud-simple-table,
+.erb-paper .mud-table-pagination { background: transparent !important; box-shadow: none !important; }
+.erb-paper .erb-paper-title.mud-paper { border-radius: 0; }
+
+/* ruled table */
+.erb-paper table { border-collapse: collapse; }
+.erb-paper th, .erb-paper td,
+.erb-paper .mud-table-cell { border: 1px solid var(--paper-rule) !important; color: var(--paper-ink); }
+.erb-paper thead th,
+.erb-paper .mud-table-head .mud-table-cell { background: #f6f0de !important; font-weight: 700; border-bottom: 2px solid var(--paper-ink) !important; }
+.erb-paper tbody tr:nth-child(even) td { background: rgba(207, 198, 173, .12); }
+.erb-paper .num { text-align: right; font-variant-numeric: tabular-nums; }
+
+/* double line under the totals (the last row of the table footer) */
+.erb-paper tfoot td { font-weight: 700; border-top: 2px solid var(--paper-ink) !important; }
+.erb-paper tfoot tr:last-child td { border-bottom: 3px double var(--paper-ink) !important; }
+
+/* Journal datasheet (JournalSheet.razor): the table box fits the window and scrolls both ways inside it */
+.je-sheet .mud-table-container { overflow: auto; max-height: clamp(240px, calc(100vh - 490px), 900px); }
+.je-sheet .mud-table-container > table { min-width: 1500px; }
+.je-sheet .mud-table-cell { padding-top: 4px !important; padding-bottom: 4px !important; }
+@media print {
+    .je-sheet .mud-table-container { height: auto !important; max-height: none !important; overflow: visible !important; }
+    .je-sheet .mud-table-container > table { min-width: 0; }
+}
+
+/* ---------------------------------------------------------------- classic ledger */
+/* New / draft journal entry (JournalEntryEditor.razor): a cream register sheet with blue ruling,
+   red double dividers, green-bar rows, typewriter figures, credits in red ink and a double-ruled total. */
+.ledger-sheet {
+    --paper-bg: #f7f6ee;
+    --paper-tint: #eef3ec;
+    --paper-hover: #e6efe2;
+    --ink-color: #1f2421;
+    --ink-muted: #555;
+    --rule-blue: #9bb7c4;
+    --rule-blue-light: #cddce2;
+    --rule-red: #b84a4a;
+    --credit-red: #8f2d2d;
+    --header-bg: #ebe9dc;
+    max-width: 1400px;
+    margin: 0 auto 16px;
+    padding: 2rem 2.25rem;
+    background: var(--paper-bg);
+    color: var(--ink-color);
+    border: 1px solid #c5c2b4;
+    border-radius: 4px;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, .12);
+    font-family: Georgia, "Times New Roman", serif;
+    line-height: 1.4;
+}
+.ledger-sheet .mud-typography, .ledger-sheet .mud-alert { font-family: inherit; }
+
+.ledger-header { display: flex; justify-content: space-between; align-items: flex-end; flex-wrap: wrap; gap: 1rem;
+                 border-bottom: 3px double var(--rule-red); padding-bottom: .85rem; margin-bottom: 1.25rem; }
+.ledger-title h1 { margin: 0; font-size: 1.5rem; font-weight: 700; letter-spacing: .12em; text-transform: uppercase; color: #2b2d2a; }
+.ledger-title p { margin: .25rem 0 0; font-size: .88rem; font-style: italic; color: var(--ink-muted); }
+.ledger-meta { display: flex; flex-wrap: wrap; gap: 1.25rem; font-size: .9rem; align-items: flex-end; }
+.ledger-sheet .meta-field { display: flex; align-items: baseline; border-bottom: 1px solid var(--rule-blue); padding-bottom: 2px; }
+.ledger-sheet .meta-label { font-size: .72rem; text-transform: uppercase; letter-spacing: .06em; color: var(--ink-muted); margin-right: .4rem; white-space: nowrap; }
+.ledger-sheet .meta-field input, .ledger-sheet .meta-field select {
+    border: 0; background: transparent; color: var(--ink-color); font: inherit; font-weight: 700; padding: 0 2px; outline: none; }
+.ledger-sheet .meta-field input[type=date] { font-family: "Courier New", Courier, monospace; }
+.ledger-sheet .meta-field:focus-within { border-bottom: 2px solid var(--rule-red); }
+
+.ledger-narration { display: flex; align-items: flex-start; gap: .5rem; margin-bottom: 1.25rem; border-bottom: 1px solid var(--rule-blue); }
+.ledger-narration .meta-label { padding-top: .35rem; }
+.ledger-narration textarea { flex: 1; border: 0; background: transparent; resize: vertical; color: var(--ink-color);
+                             font: italic .95rem Georgia, "Times New Roman", serif; padding: .25rem; outline: none; min-height: 2.6rem; }
+
+.ledger-wrap { width: 100%; overflow-x: auto; margin-bottom: 1rem; }
+.ledger-table { width: 100%; min-width: 1060px; border-collapse: collapse; border: 2px solid var(--rule-blue); background: var(--paper-bg); font-size: .9rem; }
+.ledger-table thead th { background: var(--header-bg); text-transform: uppercase; font-size: .72rem; letter-spacing: .08em; padding: .6rem .5rem;
+                         border-bottom: 3px double var(--rule-red); border-right: 1px solid var(--rule-blue); text-align: center; color: #2b2d2a; white-space: nowrap; }
+.ledger-table tbody td { padding: 0; height: 2.15rem; border-bottom: 1px solid var(--rule-blue-light); border-right: 1px solid var(--rule-blue); vertical-align: middle; }
+.ledger-table tbody tr:nth-child(even) { background: var(--paper-tint); }
+.ledger-table tbody tr:hover { background: var(--paper-hover); }
+.ledger-table th.divider-red, .ledger-table td.divider-red { border-right: 3px double var(--rule-red); }
+
+/* cells hold bare inputs, so the sheet reads as ruled paper */
+.ledger-table input, .ledger-table select { box-sizing: border-box; width: 100%; height: 2.1rem; border: 0; border-radius: 0; background: transparent;
+                                            color: inherit; font: inherit; padding: 0 .5rem; outline: none; }
+.ledger-table input:focus, .ledger-table select:focus { box-shadow: inset 0 0 0 2px var(--rule-blue); background: #fff; }
+.ledger-table select:disabled { color: #9a9a90; cursor: not-allowed; }
+.ledger-table input[type=number]::-webkit-inner-spin-button, .ledger-table input[type=number]::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
+.ledger-table input[type=number] { -moz-appearance: textfield; }
+.ledger-fixed { display: block; padding: 0 .5rem; font-style: italic; color: var(--ink-muted); }
+
+.ledger-table .col-no { width: 42px; text-align: center; font-family: "Courier New", Courier, monospace; color: #444; }
+.ledger-table .col-acct { min-width: 210px; }
+.ledger-table .col-office { width: 130px; }
+.ledger-table .col-proj { width: 110px; }
+.ledger-table .col-bl { width: 110px; }
+.ledger-table .col-desc { min-width: 150px; }
+.ledger-table .col-cur { width: 64px; }
+.ledger-table .col-cur input { text-align: center; text-transform: uppercase; font-family: "Courier New", Courier, monospace; }
+.ledger-table .col-rate { width: 80px; }
+.ledger-table .col-num { width: 120px; }
+.ledger-table .col-del { width: 36px; text-align: center; }
+.ledger-table input.num, .ledger-table td.col-num { text-align: right; font-family: "Courier New", Courier, monospace; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.ledger-table .col-rate input { font-family: "Courier New", Courier, monospace; text-align: right; }
+.ledger-table td.debit input { color: var(--ink-color); }
+.ledger-table .credit, .ledger-table td.credit input { color: var(--credit-red); }
+
+.ledger-del { border: 0; background: none; color: var(--rule-red); font-size: 1.2rem; line-height: 1; cursor: pointer; padding: 2px 6px; border-radius: 3px; }
+.ledger-del:hover { background: rgba(184, 74, 74, .12); }
+.ledger-blank { cursor: pointer; }
+.ledger-blank td { color: #8a8a80; }
+.ledger-blank .ledger-add { padding: 0 .5rem; font-style: italic; }
+.ledger-blank:hover .ledger-add { color: var(--rule-red); }
+
+.ledger-table tfoot td { padding: .6rem .65rem; font-weight: 700; background: var(--header-bg); border-top: 2px solid var(--rule-red); border-right: 1px solid var(--rule-blue); }
+.ledger-table tfoot tr:last-child td { border-top: 1px solid var(--rule-blue-light); border-bottom: 4px double var(--ink-color); }
+.ledger-table tfoot .total-label { text-align: right; text-transform: uppercase; letter-spacing: .08em; font-size: .78rem; }
+.ledger-table tfoot .ledger-ok { color: #2e6b3a; text-align: right; }
+.ledger-table tfoot .ledger-bad { color: var(--credit-red); text-align: right; }
+
+@media (max-width: 640px) {
+    .ledger-sheet { padding: 1.25rem 1rem; }
+    .ledger-title h1 { font-size: 1.2rem; }
+}
+
+/* ---------------------------------------------------------------- print */
+@media print {
+    .ledger-sheet { max-width: none; margin: 0; padding: 0; border: 0; box-shadow: none; }
+    .ledger-table { min-width: 0; font-size: 9pt; }
+    .ledger-table tbody tr:hover { background: transparent; }
+    @page { margin: 12mm; }
+    body { background: #fff !important; }
+    .mud-main-content .mud-container { max-width: none !important; padding: 0 !important; margin: 0 !important; }
+    .erb-paper { max-width: none; margin: 0; padding: 0; border: 0; box-shadow: none; background: #fff; }
+    .erb-paper thead th, .erb-paper .mud-table-head .mud-table-cell { background: #fff !important; }
+    .erb-paper tbody tr:nth-child(even) td { background: transparent; }
+    .erb-paper [style*="overflow-x"] { overflow: visible !important; }
+    .erb-paper table, .erb-paper .mud-table { min-width: 0 !important; width: 100% !important; font-size: 9pt; }
+    .erb-paper .mud-button-root, .erb-paper .mud-icon-button { display: none !important; }
+    .erb-paper thead { display: table-header-group; }
+    .erb-paper tr { page-break-inside: avoid; }
+    /* General ledger tab: print the open tab's sheet without the tab bar */
+    .mud-tabs:has(.erb-paper) .mud-tabs-tabbar { display: none !important; }
+    .mud-tabs:has(.erb-paper) { box-shadow: none !important; }
+}
+
+/* a subheading inside a menu group (Monitoring: the reporting tools under the project tools, alter_34) */
+.nav-sub { padding: 2px 16px 2px 24px; font-size: .72rem; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; opacity: .6; }

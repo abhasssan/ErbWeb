@@ -1,0 +1,226 @@
+@page "/admin/workflows/new"
+@page "/admin/workflows/{Id:int}"
+@attribute [Authorize(Roles = "Administrator")]
+@inherits ErbPageBase
+@inject WorkflowAdminService Admin
+@inject NavigationManager Nav
+@inject ISnackbar Snackbar
+
+<PageTitle>Approval route</PageTitle>
+
+<MudButton Variant="Variant.Text" Href="/admin/workflows" StartIcon="@Icons.Material.Filled.ArrowBack" IconColor="Color.Primary" Class="mb-2">Approval routes</MudButton>
+
+@if (_loading)
+{
+    <MudProgressLinear Indeterminate="true" />
+}
+else if (_edit is null)
+{
+    <MudAlert Severity="Severity.Warning">This route does not exist.</MudAlert>
+}
+else
+{
+    <PageHeading Icon="PageIcons.ApprovalRoutes" Class="mb-3">@(Id == 0 ? "New route" : _edit.TemplateName)</PageHeading>
+
+    @if (_edit.StepsLocked)
+    {
+        <MudAlert Severity="Severity.Info" Class="mb-3">
+            @_edit.InProgress document(s) are in approval on this route, so its steps are locked. You can still change the name, the amounts and
+            whether it is on. To change the steps, duplicate the route, change the copy, then switch the copy on and this one off.
+        </MudAlert>
+    }
+
+    <MudPaper Class="pa-4 mb-4">
+        <MudGrid>
+            <MudItem xs="12" sm="3">
+                <MudSelect T="string" @bind-Value="_edit.DocType" Label="Route for" Disabled="@(Id != 0 && !_edit.CanDelete)">
+                    @foreach (var t in WorkflowAdminService.DocTypes)
+                    {
+                        <MudSelectItem T="string" Value="@t">@WorkflowAdminService.DocTypeName(t)</MudSelectItem>
+                    }
+                </MudSelect>
+            </MudItem>
+            <MudItem xs="12" sm="5">
+                <MudTextField @bind-Value="_edit.TemplateName" Label="Name" MaxLength="100" />
+            </MudItem>
+            <MudItem xs="12" sm="4">
+                <MudSwitch T="bool" @bind-Value="_edit.IsActive" Label="Switched on" Color="Color.Primary" />
+            </MudItem>
+            <MudItem xs="12" sm="4">
+                <MudNumericField T="decimal?" @bind-Value="_edit.MinAmount" Label="From amount (included)" Min="0m" HideSpinButtons="true" Clearable="true" />
+            </MudItem>
+            <MudItem xs="12" sm="4">
+                <MudNumericField T="decimal?" @bind-Value="_edit.MaxAmount" Label="Up to amount (not included)" Min="0m" HideSpinButtons="true" Clearable="true" />
+            </MudItem>
+            <MudItem xs="12" sm="4">
+                <MudTextField @bind-Value="_edit.Currency" Label="Currency (3 letters)" MaxLength="3" Immediate="true" />
+            </MudItem>
+        </MudGrid>
+        <MudText Typo="Typo.caption" Class="d-block mt-2">
+            Leave the amounts and currency empty for a route that fits everything. An amount range needs a currency.
+            For a payment voucher the amount is its total; for an order, its total value.
+        </MudText>
+    </MudPaper>
+
+    <MudText Typo="Typo.h6" Class="mb-2">Steps</MudText>
+    @for (var i = 0; i < _edit.Steps.Count; i++)
+    {
+        var index = i;
+        var step = _edit.Steps[i];
+        <MudPaper Class="pa-3 mb-2">
+            <div class="d-flex align-center" style="gap:12px; flex-wrap:wrap;">
+                <MudAvatar Size="Size.Small" Color="Color.Primary">@(index + 1)</MudAvatar>
+                <MudTextField @bind-Value="step.StepName" Label="Step name" MaxLength="100" Style="min-width:240px;" Disabled="_edit.StepsLocked" />
+                <MudSelect T="string" @bind-Value="step.ActionType" Label="Kind" Style="max-width:150px;" Disabled="_edit.StepsLocked">
+                    @foreach (var a in WorkflowAdminService.ActionTypes)
+                    {
+                        <MudSelectItem T="string" Value="@a">@a</MudSelectItem>
+                    }
+                </MudSelect>
+                <MudNumericField T="int?" @bind-Value="step.SlaHours" Label="Hours allowed" Min="1" HideSpinButtons="true" Clearable="true" Style="max-width:150px;" Disabled="_edit.StepsLocked" />
+                <MudSwitch T="bool" @bind-Value="step.RequiresSignature" Label="Signature" Color="Color.Primary" Disabled="_edit.StepsLocked" />
+                @if (!_edit.StepsLocked)
+                {
+                    <MudSpacer />
+                    <MudIconButton Icon="@Icons.Material.Filled.ArrowUpward" Color="Color.Info" Size="Size.Small" Disabled="@(index == 0)" OnClick="() => Move(index, -1)" />
+                    <MudIconButton Icon="@Icons.Material.Filled.ArrowDownward" Color="Color.Info" Size="Size.Small" Disabled="@(index == _edit.Steps.Count - 1)" OnClick="() => Move(index, 1)" />
+                    <MudIconButton Icon="@Icons.Material.Filled.Delete" Color="Color.Error" Size="Size.Small" OnClick="() => RemoveStep(index)" />
+                }
+            </div>
+            @if (index == 0)
+            {
+                <MudText Typo="Typo.caption" Class="d-block mt-2">Step 1 is signed by the person who prepared the document, at the moment they submit it. It takes no roles.</MudText>
+            }
+            else
+            {
+                <MudText Typo="Typo.caption" Class="d-block mt-2">The sender picks one person who holds any of these roles (never the document's preparer, and nobody who already signed in this round).</MudText>
+                <div class="d-flex" style="gap:16px; flex-wrap:wrap;">
+                    @foreach (var r in _roles)
+                    {
+                        <MudCheckBox T="bool" Dense="true" Disabled="_edit.StepsLocked"
+                                     Value="@step.RoleIds.Contains(r.RoleId)"
+                                     ValueChanged="(bool on) => ToggleRole(step, r.RoleId, on)"
+                                     Label="@($"{r.RoleName} ({r.ActiveUsers} active)")"
+                                     Color="@(r.ActiveUsers == 0 ? Color.Warning : Color.Primary)" />
+                    }
+                </div>
+            }
+        </MudPaper>
+    }
+    @if (!_edit.StepsLocked)
+    {
+        <MudButton Variant="Variant.Outlined" StartIcon="@Icons.Material.Filled.Add" OnClick="AddStep" Disabled="@(_edit.Steps.Count >= WorkflowAdminService.MaxSteps)" Class="mb-4">Add step</MudButton>
+    }
+    <MudText Typo="Typo.caption" Class="d-block mb-3">
+        The Administrator role is not offered: it is for running the system and cannot approve. A role with no active user would leave documents stuck at that step.
+    </MudText>
+
+    <div class="mt-3">
+        <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="SaveAsync" Disabled="_busy" Class="mr-2">Save</MudButton>
+        @if (Id != 0)
+        {
+            <MudButton Variant="Variant.Outlined" OnClick="DuplicateAsync" Disabled="_busy" Class="mr-2">Duplicate</MudButton>
+            @if (_edit.CanDelete)
+            {
+                @if (_confirmDelete)
+                {
+                    <MudButton Color="Color.Error" Variant="Variant.Filled" OnClick="DeleteAsync" Disabled="_busy">Confirm delete</MudButton>
+                    <MudButton OnClick="() => _confirmDelete = false">Keep</MudButton>
+                }
+                else
+                {
+                    <MudButton Color="Color.Error" OnClick="() => _confirmDelete = true">Delete</MudButton>
+                }
+            }
+        }
+    </div>
+}
+
+@code {
+    [Parameter] public int Id { get; set; }
+
+    private TemplateEdit? _edit;
+    private List<RoleChoice> _roles = new();
+    private bool _loading = true;
+    private bool _busy;
+    private bool _confirmDelete;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        _loading = true;
+        _confirmDelete = false;
+        _roles = await Admin.GetRoleChoicesAsync();
+        if (Id == 0)
+        {
+            _edit = new TemplateEdit
+            {
+                Steps = new()
+                {
+                    new TemplateStepEdit { StepName = "Requester", ActionType = "Sign" },
+                    new TemplateStepEdit { StepName = "Approval", ActionType = "Approve" }
+                }
+            };
+        }
+        else _edit = await Admin.GetAsync(Id);
+        _loading = false;
+    }
+
+    private void AddStep() => _edit!.Steps.Add(new TemplateStepEdit { StepName = "", ActionType = "Approve" });
+
+    private void RemoveStep(int index) => _edit!.Steps.RemoveAt(index);
+
+    private void Move(int index, int by)
+    {
+        var steps = _edit!.Steps;
+        var to = index + by;
+        if (to < 0 || to >= steps.Count) return;
+        (steps[index], steps[to]) = (steps[to], steps[index]);
+    }
+
+    private static void ToggleRole(TemplateStepEdit step, int roleId, bool on)
+    {
+        if (on) { if (!step.RoleIds.Contains(roleId)) step.RoleIds.Add(roleId); }
+        else step.RoleIds.Remove(roleId);
+    }
+
+    private async Task SaveAsync()
+    {
+        if (_edit is null) return;
+        _busy = true;
+        try
+        {
+            var (result, id) = await Admin.SaveAsync(_edit);
+            if (!result.Ok) { Snackbar.Add(result.Error!, Severity.Error); return; }
+            Snackbar.Add("Route saved.", Severity.Success);
+            if (Id == 0) Nav.NavigateTo($"/admin/workflows/{id}", replace: true);
+            else await OnParametersSetAsync();
+        }
+        finally { _busy = false; }
+    }
+
+    private async Task DuplicateAsync()
+    {
+        _busy = true;
+        try
+        {
+            var (result, id) = await Admin.DuplicateAsync(Id);
+            if (!result.Ok) { Snackbar.Add(result.Error!, Severity.Error); return; }
+            Snackbar.Add("A switched-off copy was made.", Severity.Success);
+            Nav.NavigateTo($"/admin/workflows/{id}");
+        }
+        finally { _busy = false; }
+    }
+
+    private async Task DeleteAsync()
+    {
+        _busy = true;
+        try
+        {
+            var result = await Admin.DeleteAsync(Id);
+            if (!result.Ok) { Snackbar.Add(result.Error!, Severity.Error); _confirmDelete = false; return; }
+            Snackbar.Add("Route deleted.", Severity.Success);
+            Nav.NavigateTo("/admin/workflows");
+        }
+        finally { _busy = false; }
+    }
+}

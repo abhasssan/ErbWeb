@@ -1,0 +1,520 @@
+@page "/reports/budget"
+@attribute [Authorize(Policy = AppPages.View + AppPages.BudgetReport)]
+@inherits ErbPageBase
+@using System.Globalization
+@inject BudgetReportService Reports
+@inject IJSRuntime JS
+
+<PageTitle>Budget report</PageTitle>
+
+<div class="budget-report">
+<PageHeading Icon="PageIcons.BudgetReport" Class="mb-1">Budget report</PageHeading>
+<MudText Typo="Typo.body2" Class="mb-4 muted">
+    Budget vs actual shows the position today from the budget lines: <b>Committed</b> is held by approved requests and orders
+    not yet paid, <b>Spent</b> is what has been paid.
+    @if (_report.OfficeOnly)
+    {
+        <text>The budget figures are for <b>all offices together</b>. The sections below the budget lines are for <b>your office only</b>:
+        what it paid, and its posted spending (which appears after the main office posts the journal entry).</text>
+    }
+    else
+    {
+        <text>The spending sections use posted journal entries in the chosen period.</text>
+    }
+    Totals are in @_report.BaseCurrency at each budget line's exchange rate.
+</MudText>
+
+<MudPaper Class="pa-3 mb-4 no-print">
+    <MudGrid>
+        <MudItem xs="12" sm="6" md="4">
+            <MudSelect T="int" Value="_projectId" ValueChanged="v => OnFilterAsync(() => _projectId = v)" Label="Project">
+                <MudSelectItem T="int" Value="0">All projects</MudSelectItem>
+                @foreach (var p in _projects)
+                {
+                    <MudSelectItem T="int" Value="@p.Id">@p.Label</MudSelectItem>
+                }
+            </MudSelect>
+        </MudItem>
+        <MudItem xs="6" sm="3" md="2">
+            <MudText Typo="Typo.caption">Spending from</MudText>
+            <InputDate TValue="DateOnly" Value="_from" ValueChanged="v => OnFilterAsync(() => _from = v)" ValueExpression="() => _from" class="date-input" />
+        </MudItem>
+        <MudItem xs="6" sm="3" md="2">
+            <MudText Typo="Typo.caption">to</MudText>
+            <InputDate TValue="DateOnly" Value="_to" ValueChanged="v => OnFilterAsync(() => _to = v)" ValueExpression="() => _to" class="date-input" />
+        </MudItem>
+        <MudItem xs="12" md="4" Class="d-flex align-center justify-end">
+            <MudButton Variant="Variant.Outlined" Href="@CsvUrl" data-enhance-nav="false"
+                       StartIcon="@Icons.Material.Filled.Download" IconColor="Color.Success" Class="mr-2">CSV</MudButton>
+            <MudButton Variant="Variant.Outlined" OnClick="PrintAsync" StartIcon="@Icons.Material.Filled.Print" IconColor="Color.Info">Print</MudButton>
+        </MudItem>
+    </MudGrid>
+</MudPaper>
+
+@if (_loading)
+{
+    <MudProgressLinear Indeterminate="true" Class="mb-4" />
+}
+
+@* The report is printed paper (PaperSheet, wwwroot/css/paper.css); the filters above stay on screen only. *@
+<PaperSheet Landscape="true" Title="Budget report" TitleAr="تقرير الموازنة" Period="@ReportPeriod" FooterText="Budget report">
+@* ------------------------------------------------------------------ headline figures *@
+<MudGrid Class="mb-4 paper-tiles">
+    @foreach (var (label, value, note) in Tiles)
+    {
+        <MudItem xs="6" md="2" Style="flex-grow:1; max-width:none;">
+            <MudPaper Class="pa-3" Style="height:100%;">
+                <MudText Typo="Typo.caption" Class="muted">@label</MudText>
+                <MudText Typo="Typo.h5" Style="font-weight:600;">@value</MudText>
+                @if (note is not null) { <MudText Typo="Typo.caption" Class="muted">@note</MudText> }
+            </MudPaper>
+        </MudItem>
+    }
+</MudGrid>
+
+@* ------------------------------------------------------------------ budget use by project *@
+<MudText Typo="Typo.h6" Class="mb-1 paper-section-title">Budget use by project</MudText>
+<div class="br-legend">
+    <span><i class="br-swatch" style="background:var(--series-1)"></i>Spent</span>
+    <span><i class="br-swatch" style="background:var(--series-2)"></i>Committed</span>
+    <span><i class="br-swatch" style="background:var(--track)"></i>Available</span>
+</div>
+<MudPaper Class="pa-3 mb-6">
+    @foreach (var p in ByProject)
+    {
+        var whole = Math.Max(p.Approved, p.Spent + p.Committed);
+        <div class="mb-4">
+            <div class="d-flex justify-space-between flex-wrap mb-1">
+                <MudText Typo="Typo.subtitle2">@p.Code - @p.Name @(p.Donor is null ? "" : $"({p.Donor})")</MudText>
+                <MudText Typo="Typo.body2" Class="muted">
+                    Approved @Money(p.Approved) · spent @Pct(p.Spent, p.Approved) · committed @Pct(p.Committed, p.Approved) · available @Money(p.Available)
+                    @if (p.Available < 0) { <span class="br-status ml-2"><MudIcon Icon="@Icons.Material.Filled.Error" Size="Size.Small" Style="color:var(--critical)" />Over budget</span> }
+                </MudText>
+            </div>
+            <div class="br-seg" role="img" aria-label="@($"{p.Code}: spent {Money(p.Spent)}, committed {Money(p.Committed)}, available {Money(p.Available)}")">
+                @if (whole > 0)
+                {
+                    @Segment(p.Spent, whole, "var(--series-1)", "", $"Spent {Money(p.Spent)}")
+                    @Segment(p.Committed, whole, "var(--series-2)", "", $"Committed {Money(p.Committed)}")
+                    @Segment(Math.Max(0, p.Available), whole, null, "track", $"Available {Money(p.Available)}")
+                }
+            </div>
+        </div>
+    }
+    @if (!ByProject.Any()) { <MudText>No budget lines.</MudText> }
+</MudPaper>
+
+@* ------------------------------------------------------------------ budget vs actual by line *@
+<MudText Typo="Typo.h6" Class="mb-2 paper-section-title">Budget vs actual by budget line</MudText>
+<MudPaper Class="pa-2 mb-6" Style="overflow-x:auto;">
+    <MudSimpleTable Dense="true" Hover="true" Style="min-width:1100px;">
+        <thead>
+            <tr>
+                <th>Budget group</th><th>Budget line</th><th>Sub-activity</th><th>Description</th><th>Cur.</th>
+                <th class="num">Approved</th><th class="num">Committed</th><th class="num">Spent</th><th class="num">Available</th>
+                <th class="num">Spent %</th><th>Use</th><th>Status</th>
+            </tr>
+        </thead>
+        <tbody>
+            @foreach (var g in _report.Lines.GroupBy(l => l.ProjectCode))
+            {
+                var first = g.First();
+                <tr style="background:#f9f9f9;"><td colspan="12"><b>@first.ProjectCode - @first.ProjectName</b> <span class="muted">@first.DonorName</span></td></tr>
+                @foreach (var l in g)
+                {
+                    <tr>
+                        <td>@l.BudgetGroup</td>
+                        <td>@l.BudgetCode</td>
+                        <td>@l.SubActivity</td>
+                        <td>@l.Description</td>
+                        <td>@l.Currency</td>
+                        <td class="num">@l.Approved.ToString("N2")</td>
+                        <td class="num">@l.Committed.ToString("N2")</td>
+                        <td class="num">@l.Spent.ToString("N2")</td>
+                        <td class="num">@l.Available.ToString("N2")</td>
+                        <td class="num">@l.SpentPercent.ToString("0.0")%</td>
+                        <td>
+                            @{ var whole = Math.Max(l.Approved, l.Spent + l.Committed); }
+                            <div class="br-thin" title="@($"Spent {l.SpentPercent:0.0}%, spent or committed {l.UsedPercent:0.0}%")">
+                                @if (whole > 0)
+                                {
+                                    @ThinPart(l.Spent, whole, "var(--series-1)", "")
+                                    @ThinPart(l.Committed, whole, "var(--series-2)", "")
+                                    @ThinPart(Math.Max(0, l.Available), whole, null, "track")
+                                }
+                            </div>
+                        </td>
+                        <td>
+                            @if (l.Available < 0)
+                            {
+                                <span class="br-status"><MudIcon Icon="@Icons.Material.Filled.Error" Size="Size.Small" Style="color:var(--critical)" />Over budget</span>
+                            }
+                            else if (l.UsedPercent >= 90)
+                            {
+                                <span class="br-status"><MudIcon Icon="@Icons.Material.Filled.Warning" Size="Size.Small" Style="color:var(--warning)" />@l.UsedPercent.ToString("0")% used</span>
+                            }
+                        </td>
+                    </tr>
+                }
+                <tr>
+                    <td colspan="5" style="text-align:right;"><b>Total @first.ProjectCode (@_report.BaseCurrency)</b></td>
+                    <td class="num"><b>@g.Sum(l => l.ApprovedBase).ToString("N2")</b></td>
+                    <td class="num"><b>@g.Sum(l => l.CommittedBase).ToString("N2")</b></td>
+                    <td class="num"><b>@g.Sum(l => l.SpentBase).ToString("N2")</b></td>
+                    <td class="num"><b>@g.Sum(l => l.AvailableBase).ToString("N2")</b></td>
+                    <td class="num"><b>@Pct(g.Sum(l => l.SpentBase), g.Sum(l => l.ApprovedBase))</b></td>
+                    <td colspan="2"></td>
+                </tr>
+            }
+        </tbody>
+        <tfoot>
+            <tr>
+                <td colspan="5" style="text-align:right;"><b>All projects (@_report.BaseCurrency)</b></td>
+                <td class="num"><b>@_report.Lines.Sum(l => l.ApprovedBase).ToString("N2")</b></td>
+                <td class="num"><b>@_report.Lines.Sum(l => l.CommittedBase).ToString("N2")</b></td>
+                <td class="num"><b>@_report.Lines.Sum(l => l.SpentBase).ToString("N2")</b></td>
+                <td class="num"><b>@_report.Lines.Sum(l => l.AvailableBase).ToString("N2")</b></td>
+                <td class="num"><b>@Pct(_report.Lines.Sum(l => l.SpentBase), _report.Lines.Sum(l => l.ApprovedBase))</b></td>
+                <td colspan="2"></td>
+            </tr>
+        </tfoot>
+    </MudSimpleTable>
+</MudPaper>
+
+@if (_report.OfficeOnly)
+{
+@* ------------------------------------------------------------------ a branch user: what the own office paid *@
+<MudText Typo="Typo.h6" Class="mb-1 paper-section-title">Paid by your office@(_report.OfficeName is null ? "" : $": {_report.OfficeName}")</MudText>
+<MudText Typo="Typo.body2" Class="mb-2 muted">
+    @_from.ToString("yyyy-MM-dd") to @_to.ToString("yyyy-MM-dd"). Payment vouchers for orders and direct purchases count on the payment date;
+    advance expenses count on the day the settlement is closed; salaries on their payment date. Advances not yet settled are not included.
+    The @_report.BaseCurrency column uses the rate saved on each payment.
+</MudText>
+<MudPaper Class="pa-2 mb-6" Style="overflow-x:auto;">
+    @if (_report.OfficeSpend.Count == 0)
+    {
+        <MudText Typo="Typo.body2" Class="pa-2">@(_loading ? "Loading..." : "No payments by your office in this period.")</MudText>
+    }
+    else
+    {
+        <MudSimpleTable Dense="true" Hover="true" Style="min-width:1100px;">
+            <thead>
+                <tr>
+                    <th>Budget group</th><th>Budget line</th><th>Description</th><th>Sub-budget</th><th>Cur.</th>
+                    <th class="num">Payment vouchers</th><th class="num">Advance settlements</th><th class="num">Salaries</th><th class="num">Total</th>
+                    <th class="num">Total (@_report.BaseCurrency)</th>
+                </tr>
+            </thead>
+            <tbody>
+                @foreach (var g in _report.OfficeSpend.GroupBy(r => r.ProjectCode))
+                {
+                    var first = g.First();
+                    <tr style="background:#f9f9f9;"><td colspan="9"><b>@first.ProjectCode - @first.ProjectName</b></td></tr>
+                    @foreach (var r in g)
+                    {
+                        <tr>
+                            <td>@r.BudgetGroup</td>
+                            <td>@r.BudgetCode</td>
+                            <td>@r.Description</td>
+                            <td>@r.SubBudget</td>
+                            <td>@r.Currency</td>
+                            <td class="num">@r.Vouchers.ToString("N2")</td>
+                            <td class="num">@r.Settlements.ToString("N2")</td>
+                            <td class="num">@r.Salaries.ToString("N2")</td>
+                            <td class="num">@r.Total.ToString("N2")</td>
+                            <td class="num">@r.TotalBase.ToString("N2")</td>
+                        </tr>
+                    }
+                    <tr>
+                        <td colspan="8" style="text-align:right;"><b>Total @first.ProjectCode (@_report.BaseCurrency)</b></td>
+                        <td class="num"><b>@g.Sum(r => r.TotalBase).ToString("N2")</b></td>
+                    </tr>
+                }
+            </tbody>
+            <tfoot>
+                <tr>
+                    <td colspan="8" style="text-align:right;"><b>All projects (@_report.BaseCurrency)</b></td>
+                    <td class="num"><b>@_report.OfficeSpend.Sum(r => r.TotalBase).ToString("N2")</b></td>
+                </tr>
+            </tfoot>
+        </MudSimpleTable>
+    }
+</MudPaper>
+}
+
+@* ------------------------------------------------------------------ spending by month (a branch user: own office) *@
+<MudText Typo="Typo.h6" Class="mb-1 paper-section-title">Posted spending by month (@_report.BaseCurrency)@OfficeSuffix</MudText>
+<div class="br-legend">
+    @foreach (var pc in ChartProjects)
+    {
+        <span><i class="br-swatch" style="background:@ColorOf(pc)"></i>@pc</span>
+    }
+</div>
+<MudPaper Class="pa-3 mb-2 br-chart">
+    @{ var chart = BuildChart(); }
+    <svg viewBox="0 0 @F(ChartW) @F(ChartH)" width="100%" role="img" aria-label="Posted spending by month, stacked by project">
+        @foreach (var t in chart.Ticks)
+        {
+            <line x1="@F(Ml)" x2="@F(ChartW - Mr)" y1="@F(t.Y)" y2="@F(t.Y)" stroke="@(t.Value == 0 ? "var(--axis)" : "var(--grid)")" stroke-width="1" />
+            @SvgText(Ml - 8, t.Y + 4, "end", t.Label)
+        }
+        @foreach (var c in chart.Columns)
+        {
+            <g class="col">
+                <title>@c.Tooltip</title>
+                <rect class="hit" x="@F(c.BandX)" y="@F(Mt)" width="@F(c.BandW)" height="@F(PlotH)" fill="transparent" />
+                @foreach (var s in c.Segments)
+                {
+                    @if (s.Top)
+                    {
+                        <path class="seg" d="@TopRounded(c.X, s.Y, c.W, s.H)" fill="@s.Color" />
+                    }
+                    else
+                    {
+                        <rect class="seg" x="@F(c.X)" y="@F(s.Y)" width="@F(c.W)" height="@F(s.H)" fill="@s.Color" />
+                    }
+                }
+                @SvgText(c.X + c.W / 2, ChartH - 10, "middle", c.Label)
+                @if (c.IsPeak && c.Total > 0)
+                {
+                    @SvgText(c.X + c.W / 2, c.TopY - 6, "middle", Compact(c.Total), "fill:var(--text-primary); font-weight:600;")
+                }
+            </g>
+        }
+    </svg>
+</MudPaper>
+<MudPaper Class="pa-2 mb-6" Style="overflow-x:auto;">
+    <MudSimpleTable Dense="true" Style="min-width:700px;">
+        <thead>
+            <tr>
+                <th>Month</th>
+                @foreach (var pc in ChartProjects) { <th class="num">@pc</th> }
+                <th class="num">Total</th><th class="num">Cumulative</th>
+            </tr>
+        </thead>
+        <tbody>
+            @{ decimal running = 0; }
+            @foreach (var m in _report.Months)
+            {
+                var total = MonthTotal(m);
+                running += total;
+                <tr>
+                    <td>@m.ToString("MMM yyyy", CultureInfo.InvariantCulture)</td>
+                    @foreach (var pc in ChartProjects) { <td class="num">@Amount(m, pc).ToString("N2")</td> }
+                    <td class="num"><b>@total.ToString("N2")</b></td>
+                    <td class="num">@running.ToString("N2")</td>
+                </tr>
+            }
+        </tbody>
+    </MudSimpleTable>
+</MudPaper>
+
+@* ------------------------------------------------------------------ spending by account and supplier *@
+<MudGrid Class="mb-6">
+    <MudItem xs="12" md="6">
+        <MudText Typo="Typo.h6" Class="mb-2 paper-section-title">Posted spending by expense account (@_report.BaseCurrency)@OfficeSuffix</MudText>
+        <MudPaper Class="pa-3">@HBars(_report.ByAccount)</MudPaper>
+    </MudItem>
+    <MudItem xs="12" md="6">
+        <MudText Typo="Typo.h6" Class="mb-2 paper-section-title">Posted spending by supplier (@_report.BaseCurrency)@OfficeSuffix</MudText>
+        <MudPaper Class="pa-3">@HBars(_report.BySupplier)</MudPaper>
+    </MudItem>
+</MudGrid>
+</PaperSheet>
+</div>
+
+@code {
+    private BudgetReportData _report = new();
+    private List<(int Id, string Label)> _projects = new();
+    private List<string> _allCodes = new();
+    private int _projectId;
+    private DateOnly _from = new(DateTime.Today.Year, 1, 1);
+    private DateOnly _to = DateOnly.FromDateTime(DateTime.Today);
+    private bool _loading = true;
+
+    // categorical slots in fixed order (dataviz reference palette); a project keeps its slot whatever the filter
+    private static readonly string[] Slots = ["#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac", "#008a17", "#6a4ce2", "#ec4647"];
+
+    protected override async Task OnPageInitializedAsync()
+    {
+        _projects = await Reports.GetProjectsAsync();
+        _allCodes = await Reports.GetProjectCodesAsync();
+        await LoadAsync();
+    }
+
+    private async Task OnFilterAsync(Action apply)
+    {
+        apply();
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        _loading = true;
+        if (_to < _from) (_from, _to) = (_to, _from);
+        _report = await Reports.GetAsync(new BudgetReportFilter(_projectId > 0 ? _projectId : null, _from, _to), CurrentUserId);
+        _loading = false;
+    }
+
+    private async Task PrintAsync() => await JS.InvokeVoidAsync("print");
+
+    private string ReportPeriod =>
+        $"{(_projectId > 0 ? _projects.FirstOrDefault(p => p.Id == _projectId).Label : "All projects")} · " +
+        $"budget position today · spending {_from:yyyy-MM-dd} to {_to:yyyy-MM-dd} · amounts in {_report.BaseCurrency}";
+
+    private string CsvUrl =>
+        $"/reports/budget.csv?fromDate={_from:yyyy-MM-dd}&toDate={_to:yyyy-MM-dd}" + (_projectId > 0 ? $"&projectId={_projectId}" : "");
+
+    // ---------------------------------------------------------------- figures
+
+    private string Money(decimal v) => $"{v:N0} {_report.BaseCurrency}";
+    private static string Pct(decimal part, decimal whole) => whole == 0 ? "-" : $"{100m * part / whole:0.0}%";
+
+    private string OfficeSuffix => _report.OfficeOnly ? $": {_report.OfficeName ?? "your office"}" : "";
+
+    private IEnumerable<(string Label, string Value, string? Note)> Tiles
+    {
+        get
+        {
+            var l = _report.Lines;
+            var approved = l.Sum(x => x.ApprovedBase);
+            var spent = l.Sum(x => x.SpentBase);
+            yield return ("Approved budget", Money(approved), $"{l.Count} budget lines");
+            yield return ("Committed", Money(l.Sum(x => x.CommittedBase)), Pct(l.Sum(x => x.CommittedBase), approved) + " of budget");
+            yield return ("Spent", Money(spent), Pct(spent, approved) + " of budget");
+            yield return ("Available", Money(l.Sum(x => x.AvailableBase)), Pct(l.Sum(x => x.AvailableBase), approved) + " of budget");
+            if (_report.OfficeOnly)
+                yield return ("Paid by your office in period", Money(_report.OfficeSpend.Sum(r => r.TotalBase)), $"{_from:yyyy-MM-dd} to {_to:yyyy-MM-dd}");
+            else
+                yield return ("Posted spending in period", Money(_report.PeriodSpendBase), $"{_from:yyyy-MM-dd} to {_to:yyyy-MM-dd}");
+        }
+    }
+
+    private sealed record ProjectTotal(string Code, string Name, string? Donor, decimal Approved, decimal Committed, decimal Spent)
+    {
+        public decimal Available => Approved - Committed - Spent;
+    }
+
+    private IEnumerable<ProjectTotal> ByProject => _report.Lines.GroupBy(l => l.ProjectCode).Select(g => new ProjectTotal(
+        g.Key, g.First().ProjectName, g.First().DonorName, g.Sum(l => l.ApprovedBase), g.Sum(l => l.CommittedBase), g.Sum(l => l.SpentBase)));
+
+    /// <summary>One block of the tall segmented bar; its amount is printed inside only when the block is wide enough.</summary>
+    private RenderFragment Segment(decimal value, decimal whole, string? color, string cls, string text) => __builder =>
+    {
+        if (value <= 0) return;
+        var share = (double)(value / whole) * 100;
+        <div class="@cls" style="flex: 0 0 calc(@F(share)% - 2px); @(color is null ? "" : $"background:{color};")" title="@text">
+            @if (share >= 12) { @text }
+        </div>
+    };
+
+    private RenderFragment ThinPart(decimal value, decimal whole, string? color, string cls) => __builder =>
+    {
+        if (value <= 0) return;
+        var share = (double)(value / whole) * 100;
+        <div class="@cls" style="flex: 0 0 calc(@F(share)% - 2px); @(color is null ? "" : $"background:{color};")"></div>
+    };
+
+    /// <summary>Horizontal bars, one series: the largest eight, the rest folded into "Other".</summary>
+    private RenderFragment HBars(List<SpendGroup> groups) => __builder =>
+    {
+        var shown = groups.Where(g => g.AmountBase > 0).Take(8).ToList();
+        var rest = groups.Skip(shown.Count).Sum(g => g.AmountBase);
+        if (rest > 0) shown.Add(new SpendGroup("Other", rest, groups.Skip(shown.Count).Sum(g => g.Entries)));
+        var max = shown.Count == 0 ? 1m : shown.Max(g => g.AmountBase);
+        if (shown.Count == 0)
+        {
+            <MudText Typo="Typo.body2">No posted spending in this period.</MudText>
+            return;
+        }
+        <div class="br-hbars">
+            @foreach (var g in shown)
+            {
+                <div class="label" title="@g.Name">@g.Name</div>
+                <div class="bar" title="@($"{g.Name}: {g.AmountBase:N2} {_report.BaseCurrency}, {g.Entries} entries")">
+                    <div style="width:@F((double)(g.AmountBase / max) * 78)%"></div>
+                    <span>@g.AmountBase.ToString("N0")</span>
+                </div>
+            }
+        </div>
+    };
+
+    // ---------------------------------------------------------------- monthly chart
+
+    private const double ChartW = 960, ChartH = 280, Ml = 64, Mr = 12, Mt = 20, Mb = 30;
+    private const double PlotW = ChartW - Ml - Mr, PlotH = ChartH - Mt - Mb;
+
+    private List<string> ChartProjects => _allCodes.Where(c => _report.Monthly.Any(m => m.ProjectCode == c)).ToList();
+    private string ColorOf(string code) { var i = _allCodes.IndexOf(code); return i >= 0 ? Slots[i % Slots.Length] : "#9c9c9c"; }
+    private decimal Amount(DateOnly month, string code) => _report.Monthly.Where(m => m.Month == month && m.ProjectCode == code).Sum(m => m.AmountBase);
+    private decimal MonthTotal(DateOnly month) => _report.Monthly.Where(m => m.Month == month).Sum(m => m.AmountBase);
+
+    private sealed record Tick(double Y, decimal Value, string Label);
+    private sealed record Seg(double Y, double H, string Color, bool Top);
+    private sealed record Column(double BandX, double BandW, double X, double W, double TopY, string Label, string Tooltip, decimal Total, bool IsPeak, List<Seg> Segments);
+    private sealed record Chart(List<Tick> Ticks, List<Column> Columns);
+
+    private Chart BuildChart()
+    {
+        var months = _report.Months;
+        var codes = ChartProjects;
+        var totals = months.Select(m => codes.Sum(c => Math.Max(0, Amount(m, c)))).ToList();
+        var niceMax = NiceCeiling(totals.DefaultIfEmpty(0).Max());
+        double Y(decimal v) => Mt + PlotH - (double)(v / niceMax) * PlotH;
+
+        var ticks = Enumerable.Range(0, 5).Select(i => niceMax * i / 4).Select(v => new Tick(Y(v), v, Compact(v))).ToList();
+        var columns = new List<Column>();
+        if (months.Count == 0) return new Chart(ticks, columns);
+
+        var band = PlotW / months.Count;
+        var w = Math.Min(24, band * 0.6);
+        var spansYears = months.First().Year != months.Last().Year;
+        var peak = totals.Max();
+        for (var i = 0; i < months.Count; i++)
+        {
+            var m = months[i];
+            var x = Ml + band * i + (band - w) / 2;
+            var parts = codes.Select(c => (Code: c, Value: Math.Max(0, Amount(m, c)))).Where(p => p.Value > 0).ToList();
+            var segs = new List<Seg>();
+            decimal below = 0;
+            for (var k = 0; k < parts.Count; k++)
+            {
+                var top = Y(below + parts[k].Value);
+                var bottom = Y(below);
+                var gap = k == 0 ? 0 : 2;   // surface gap between stacked segments
+                segs.Add(new Seg(top, Math.Max(0, bottom - top - gap), ColorOf(parts[k].Code), k == parts.Count - 1));
+                below += parts[k].Value;
+            }
+            var label = m.ToString(spansYears ? "MMM yy" : "MMM", CultureInfo.InvariantCulture);
+            var tip = $"{m.ToString("MMMM yyyy", CultureInfo.InvariantCulture)}: {totals[i]:N2} {_report.BaseCurrency}"
+                      + string.Concat(codes.Select(c => $"\n{c}: {Amount(m, c):N2}"));
+            columns.Add(new Column(Ml + band * i, band, x, w, Y(totals[i]), label, tip, totals[i], totals[i] == peak, segs));
+        }
+        return new Chart(ticks, columns);
+    }
+
+    private static decimal NiceCeiling(decimal max)
+    {
+        if (max <= 0) return 1000;
+        var exp = Math.Pow(10, Math.Floor(Math.Log10((double)max)));
+        foreach (var f in new[] { 1, 1.2, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10 })
+            if (f * exp >= (double)max) return (decimal)(f * exp);
+        return (decimal)(10 * exp);
+    }
+
+    private static string Compact(decimal v) =>
+        v >= 10000 ? (v / 1000m).ToString("0.#", CultureInfo.InvariantCulture) + "K" : v.ToString("N0", CultureInfo.InvariantCulture);
+
+    private static string F(double v) => v.ToString("0.##", CultureInfo.InvariantCulture);
+
+    /// <summary>An SVG text element. Razor reserves the &lt;text&gt; tag, so it is written as markup (the content is encoded).</summary>
+    private static MarkupString SvgText(double x, double y, string anchor, string content, string? style = null) =>
+        new($"<text x=\"{F(x)}\" y=\"{F(y)}\" text-anchor=\"{anchor}\"{(style is null ? "" : $" style=\"{style}\"")}>{System.Net.WebUtility.HtmlEncode(content)}</text>");
+
+    /// <summary>A column segment with 4px rounded data end and a square base.</summary>
+    private static string TopRounded(double x, double y, double w, double h)
+    {
+        var r = Math.Min(4, Math.Min(w / 2, h));
+        return $"M{F(x)},{F(y + h)} V{F(y + r)} Q{F(x)},{F(y)} {F(x + r)},{F(y)} H{F(x + w - r)} Q{F(x + w)},{F(y)} {F(x + w)},{F(y + r)} V{F(y + h)} Z";
+    }
+}

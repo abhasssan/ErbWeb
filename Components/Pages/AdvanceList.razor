@@ -1,0 +1,89 @@
+@page "/advances"
+@attribute [Authorize(Policy = AppPages.View + AppPages.Advances)]
+@inherits ErbPageBase
+@inject AdvanceService Advances
+@inject NavigationManager Nav
+
+<PageTitle>Advances</PageTitle>
+
+<PageHeading Icon="PageIcons.Advances" Class="mb-4">Advances</PageHeading>
+
+<MudTable Items="_rows" Dense="true" Hover="true" Loading="_loading" Breakpoint="Breakpoint.None"
+          OnRowClick="(TableRowClickEventArgs<AdvanceListRow> e) => Open(e.Item)"
+          Filter="new Func<AdvanceListRow, bool>(Matches)">
+    <ToolBarContent>
+        <MudSelect T="string" Value="_status" ValueChanged="OnStatusChangedAsync" Label="Status" Style="max-width:200px;" Class="mr-3">
+            <MudSelectItem T="string" Value="@("")">All</MudSelectItem>
+            @foreach (var s in Statuses)
+            {
+                <MudSelectItem T="string" Value="@s">@s</MudSelectItem>
+            }
+        </MudSelect>
+        <MudSwitch T="bool" Value="_mine" ValueChanged="OnMineChangedAsync" Label="Only mine" Color="Color.Primary" />
+        <MudSpacer />
+        <MudTextField @bind-Value="_search" Placeholder="Search" Immediate="true"
+                      Adornment="Adornment.Start" AdornmentIcon="@Icons.Material.Filled.Search" AdornmentColor="Color.Primary" Class="mt-0 mr-3" />
+        @if (MayEdit(AppPages.Advances))
+        {
+            <MudButton Variant="Variant.Filled" Color="Color.Primary" StartIcon="@Icons.Material.Filled.Add" Href="/advances/new">New advance</MudButton>
+        }
+    </ToolBarContent>
+    <HeaderContent>
+        <MudTh>Number</MudTh>
+        <MudTh>Date</MudTh>
+        <MudTh>Employee</MudTh>
+        <MudTh>Project</MudTh>
+        <MudTh Style="text-align:right;">Amount</MudTh>
+        <MudTh>Priority</MudTh>
+        <MudTh>With</MudTh>
+        <MudTh>Voucher</MudTh>
+        <MudTh>Status</MudTh>
+    </HeaderContent>
+    <RowTemplate Context="r">
+        <MudTd DataLabel="Number">@r.AdvanceNumber</MudTd>
+        <MudTd DataLabel="Date">@r.AdvanceDate.ToString("yyyy-MM-dd")</MudTd>
+        <MudTd DataLabel="Employee">@r.Requester</MudTd>
+        <MudTd DataLabel="Project">@r.Project</MudTd>
+        <MudTd DataLabel="Amount" Style="text-align:right;">@r.Amount.ToString("N2") @r.Currency</MudTd>
+        <MudTd DataLabel="Priority">@(r.Priority == "Urgent" ? "Urgent" : "")</MudTd>
+        <MudTd DataLabel="With">@r.Holder</MudTd>
+        <MudTd DataLabel="Voucher">@r.VoucherNumber @(r.VoucherStatus is null ? "" : $"({r.VoucherStatus})")</MudTd>
+        <MudTd DataLabel="Status"><StatusChip Status="@r.Status" /></MudTd>
+    </RowTemplate>
+    <NoRecordsContent><MudText>No advances found.</MudText></NoRecordsContent>
+    <PagerContent><MudTablePager /></PagerContent>
+</MudTable>
+
+@code {
+    private static readonly string[] Statuses = ["Draft", "Submitted", "Returned", "Approved", "Paid", "Closed", "Rejected", "Cancelled"];
+
+    private List<AdvanceListRow> _rows = new();
+    private string _status = "";
+    private string _search = "";
+    private bool _mine;
+    private bool _loading = true;
+
+    protected override async Task OnPageInitializedAsync() => await LoadAsync();
+
+    private async Task LoadAsync()
+    {
+        _loading = true;
+        _rows = await Advances.GetListAsync(string.IsNullOrEmpty(_status) ? null : _status, _mine, Actor);
+        _loading = false;
+    }
+
+    private async Task OnStatusChangedAsync(string status) { _status = status; await LoadAsync(); }
+    private async Task OnMineChangedAsync(bool mine) { _mine = mine; await LoadAsync(); }
+
+    private void Open(AdvanceListRow? row)
+    {
+        if (row is not null) Nav.NavigateTo($"/advances/{row.AdvanceId}");
+    }
+
+    private bool Matches(AdvanceListRow r) =>
+        string.IsNullOrWhiteSpace(_search)
+        || r.AdvanceNumber.Contains(_search, StringComparison.OrdinalIgnoreCase)
+        || r.Requester.Contains(_search, StringComparison.OrdinalIgnoreCase)
+        || (r.Project?.Contains(_search, StringComparison.OrdinalIgnoreCase) ?? false)
+        || (r.VoucherNumber?.Contains(_search, StringComparison.OrdinalIgnoreCase) ?? false);
+}

@@ -1,0 +1,127 @@
+@page "/locations"
+@attribute [Authorize(Policy = AppPages.View + AppPages.Locations)]
+@inherits ErbPageBase
+@inject MasterDataService Data
+@inject ISnackbar Snackbar
+
+<PageTitle>Locations</PageTitle>
+
+<PageHeading Icon="PageIcons.Locations" Class="mb-4">Locations</PageHeading>
+
+@if (_form is not null)
+{
+    <MudPaper Class="pa-4 mb-4">
+        <MudText Typo="Typo.h6" Class="mb-2">@(_form.LocationId == 0 ? "New location" : "Edit location")</MudText>
+        <EditForm Model="_form" OnValidSubmit="SaveAsync">
+            <MudGrid>
+                <MudItem xs="12" sm="6">
+                    <MudTextField @bind-Value="_form.LocationName" Label="Location name" />
+                </MudItem>
+                <MudItem xs="12" sm="6">
+                    <MudTextField @bind-Value="_form.Country" Label="Country" />
+                </MudItem>
+                @if (InAnyRole("Administrator"))
+                {
+                    <MudItem xs="12"><MudCheckBox @bind-Value="_form.IsMainOffice" Label="Main office (its users are not limited by location)" /></MudItem>
+                }
+                <MudItem xs="12">
+                    <MudButton ButtonType="ButtonType.Submit" Variant="Variant.Filled" Color="Color.Primary" Class="mr-2">Save</MudButton>
+                    <MudButton Variant="Variant.Text" OnClick="Cancel">Cancel</MudButton>
+                </MudItem>
+            </MudGrid>
+        </EditForm>
+    </MudPaper>
+}
+
+<MudTable Items="_items" Dense="true" Hover="true" Loading="_loading">
+    <ToolBarContent>
+        <MudText Typo="Typo.h6">All locations</MudText>
+        <MudSpacer />
+        @if (_canEdit)
+        {
+            <MudButton Variant="Variant.Filled" Color="Color.Primary" StartIcon="@Icons.Material.Filled.Add"
+                       OnClick="New">New location</MudButton>
+        }
+    </ToolBarContent>
+    <HeaderContent>
+        <MudTh>Location</MudTh>
+        <MudTh>Country</MudTh><MudTh>Main office</MudTh>
+        @if (_canEdit) { <MudTh></MudTh> }
+    </HeaderContent>
+    <RowTemplate Context="l">
+        <MudTd DataLabel="Location">@l.LocationName</MudTd>
+        <MudTd DataLabel="Country">@l.Country</MudTd><MudTd DataLabel="Main office">@(l.IsMainOffice ? "Yes" : "")</MudTd>
+        @if (_canEdit)
+        {
+            <MudTd Style="text-align:right; white-space:nowrap;">
+                @if (_confirmDeleteId == l.LocationId)
+                {
+                    <MudButton Size="Size.Small" Color="Color.Error" Variant="Variant.Filled"
+                               OnClick="() => DeleteAsync(l.LocationId)">Confirm delete</MudButton>
+                    <MudButton Size="Size.Small" OnClick="() => _confirmDeleteId = null">Keep</MudButton>
+                }
+                else
+                {
+                    <MudIconButton Icon="@Icons.Material.Filled.Edit" Color="Color.Warning" Size="Size.Small" OnClick="() => Edit(l)" />
+                    <MudIconButton Icon="@Icons.Material.Filled.Delete" Color="Color.Error" Size="Size.Small" OnClick="() => _confirmDeleteId = l.LocationId" />
+                }
+            </MudTd>
+        }
+    </RowTemplate>
+    <NoRecordsContent>
+        <MudText>No locations yet.</MudText>
+    </NoRecordsContent>
+</MudTable>
+
+@code {
+    private List<Location> _items = new();
+    private Location? _form;
+    private bool _loading = true;
+    private bool _canEdit;
+    private int? _confirmDeleteId;
+
+    protected override async Task OnPageInitializedAsync()
+    {
+        _canEdit = MayEdit(AppPages.Locations) && await InMainOfficeAsync();
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        _loading = true;
+        _items = await Data.GetLocationsAsync();
+        _loading = false;
+    }
+
+    private void New() => _form = new Location { LocationName = "" };
+
+    private void Edit(Location l) => _form = new Location
+    {
+        LocationId = l.LocationId,
+        LocationName = l.LocationName,
+        Country = l.Country,
+        IsMainOffice = l.IsMainOffice
+    };
+
+    private void Cancel() => _form = null;
+
+    private async Task SaveAsync()
+    {
+        if (!_canEdit || _form is null) return;
+        var result = await Data.SaveLocationAsync(_form, CurrentUserId);
+        if (!result.Ok) { Snackbar.Add(result.Error!, Severity.Error); return; }
+        Snackbar.Add("Location saved.", Severity.Success);
+        _form = null;
+        await LoadAsync();
+    }
+
+    private async Task DeleteAsync(int id)
+    {
+        if (!_canEdit) return;
+        _confirmDeleteId = null;
+        var result = await Data.DeleteLocationAsync(id, CurrentUserId);
+        if (!result.Ok) { Snackbar.Add(result.Error!, Severity.Error); return; }
+        Snackbar.Add("Location deleted.", Severity.Success);
+        await LoadAsync();
+    }
+}

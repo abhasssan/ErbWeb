@@ -1,0 +1,120 @@
+@page "/itt/{ProjectId:int}"
+@inject IDbContextFactory<ErbDbContext> DbFactory
+@inject SchemaStatus Schema
+
+<PageTitle>Indicators</PageTitle>
+
+@* alter_35: read only. Indicators are added and updated on the Activity tracker (the Indicators tab of a line or group). *@
+@if (!isLoaded)
+{
+    <p><em>Loading indicators...</em></p>
+}
+else if (noAccess)
+{
+    <div class="alert alert-warning">@ProjectScope.NoAccessText</div>
+    <a href="itt">Back to projects</a>
+}
+else if (project is null)
+{
+    <h1>Project not found</h1>
+    <a href="itt">Back to projects</a>
+}
+else
+{
+    <div class="d-flex justify-content-between align-items-center mb-3 flex-wrap gap-2">
+        <div>
+            <h1>@project.ProjectCode: @project.ProjectName</h1>
+            <small class="text-muted">Donor: @project.DonorName | @Month(project.StartDate) – @Month(project.EndDate)</small>
+        </div>
+        <a class="btn btn-primary" href="@($"activity-tracker?project={ProjectId}")">Open the tracker to add or update</a>
+    </div>
+
+    @if (!Schema.TrackedLinesReady)
+    {
+        <div class="alert alert-warning">The database needs ngo_procurement_alter_35_tracked_lines.sql before indicators can be shown here.</div>
+    }
+    else if (indicators.Count == 0)
+    {
+        <div class="alert alert-info">This project has no indicator yet. On the Activity tracker, open a line or a group and use <strong>Add indicator</strong> in its Indicators tab.</div>
+    }
+    else
+    {
+        <div class="table-responsive">
+            <table class="table table-bordered table-hover align-middle">
+                <thead class="table-dark">
+                    <tr>
+                        <th style="width: 22%">Line or group</th>
+                        <th style="width: 30%">Indicator</th>
+                        <th class="text-end">Baseline</th>
+                        <th class="text-end">Target</th>
+                        <th class="text-end">Actual</th>
+                        <th style="width: 18%">Progress</th>
+                        <th>Latest</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @foreach (var g in indicators.GroupBy(i => i.Place.Label))
+                    {
+                        var first = g.First();
+                        <tr class="table-light fw-semibold">
+                            <td colspan="7">@first.PlaceCode@(first.PlaceTitle.Length > 0 ? ": " + first.PlaceTitle : "")</td>
+                        </tr>
+                        @foreach (var ind in g)
+                        {
+                            <tr @key="ind.IndicatorId">
+                                <td></td>
+                                <td>
+                                    <span class="text-primary">↳ @ind.Name</span> <small class="text-muted">(@ind.Unit@(ind.Frequency is { } f ? ", " + f.ToLowerInvariant() : ""))</small>
+                                </td>
+                                <td class="text-end">@ind.Baseline.ToString("#,##0.##", CultureInfo.InvariantCulture)</td>
+                                <td class="text-end">@ind.Target.ToString("#,##0.##", CultureInfo.InvariantCulture)</td>
+                                <td class="text-end fw-bold">@ind.Actual.ToString("#,##0.##", CultureInfo.InvariantCulture)</td>
+                                <td>
+                                    <div class="d-flex align-items-center gap-2">
+                                        <div class="progress flex-grow-1" style="height: 20px;">
+                                            <div class="progress-bar @GetProgressColor(ind.Percent)" role="progressbar"
+                                                 aria-valuenow="@ind.Percent.ToString(CultureInfo.InvariantCulture)" aria-valuemin="0" aria-valuemax="100"
+                                                 style="width: @(Math.Clamp(ind.Percent, 0m, 100m).ToString(CultureInfo.InvariantCulture))%"></div>
+                                        </div>
+                                        <small class="text-nowrap">@ind.Percent.ToString(CultureInfo.InvariantCulture)%</small>
+                                    </div>
+                                </td>
+                                <td>@(ind.LatestPeriod ?? "no entry yet")</td>
+                            </tr>
+                        }
+                    }
+                </tbody>
+            </table>
+        </div>
+    }
+}
+
+@code {
+    [Parameter] public int ProjectId { get; set; }
+
+    /// <summary>The user is not on the project's team and may not see all projects (ProjectScope).</summary>
+    private bool noAccess;
+    private bool isLoaded;
+    private Project? project;
+    private List<LinkedIndicator> indicators = [];
+
+    protected override async Task OnParametersSetAsync()
+    {
+        await using var db = await DbFactory.CreateDbContextAsync();
+        noAccess = !await Scope.CanSeeAsync(CurrentUserId, ProjectId);
+        if (noAccess) { project = null; indicators = []; isLoaded = true; return; }
+        project = await db.Projects.AsNoTracking().FirstOrDefaultAsync(p => p.ProjectId == ProjectId);
+        indicators = (await IndicatorLinkService.LoadIndicatorsAsync(db, Schema, ProjectId))
+            .OrderBy(i => i.Place.IsProject).ThenBy(i => i.PlaceCode, NaturalCodeComparer.Instance).ThenBy(i => i.IndicatorId).ToList();
+        isLoaded = true;
+    }
+
+    private static string Month(DateOnly? date) => date?.ToString("MMM yyyy", CultureInfo.InvariantCulture) ?? "?";
+
+    private static string GetProgressColor(decimal pct) => pct switch
+    {
+        >= 80 => "bg-success",
+        >= 40 => "bg-warning text-dark",
+        _ => "bg-danger"
+    };
+}

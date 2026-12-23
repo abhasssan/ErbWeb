@@ -1,0 +1,212 @@
+@page "/inbox/{TaskId:int}"
+@attribute [Authorize]
+@inherits ErbPageBase
+@inject WorkflowService Workflow
+@inject NavigationManager Nav
+@inject ISnackbar Snackbar
+
+<PageTitle>Approval</PageTitle>
+
+<MudButton Variant="Variant.Text" Href="/inbox" StartIcon="@Icons.Material.Filled.ArrowBack" IconColor="Color.Primary" Class="mb-2 no-print">Inbox</MudButton>
+
+@if (_loading)
+{
+    <MudProgressLinear Indeterminate="true" />
+}
+else if (_ctx is null)
+{
+    <MudAlert Severity="Severity.Warning">This task does not exist, or you cannot see it.</MudAlert>
+}
+else
+{
+    <PageHeading Icon="@PageIcons.ForKind(_ctx.Kind)" Class="mb-1">@KindName @_ctx.DocNumber</PageHeading>
+    <MudText Typo="Typo.body2" Class="mb-3">
+        Step: <b>@_ctx.StepName</b> · prepared by @_ctx.CreatorName · task for @_ctx.AssignedToName
+        · <StatusChip Status="@_ctx.TaskStatus" />
+    </MudText>
+
+    @if (_ctx.TaskStatus != "Pending")
+    {
+        <MudAlert Severity="Severity.Info" Class="mb-3">This task is no longer waiting for a decision.</MudAlert>
+    }
+    else if (_ctx.AssignedToId != CurrentUserId)
+    {
+        <MudAlert Severity="Severity.Info" Class="mb-3">This task is waiting for @_ctx.AssignedToName. You can read the document below.</MudAlert>
+    }
+    else if (_ctx.IsReturnedToCreator)
+    {
+        <MudAlert Severity="Severity.Warning" Class="mb-3">
+            This document was returned to you for changes.
+            @if (!string.IsNullOrWhiteSpace(_ctx.ReturnNote)) { <div><b>Reason:</b> @_ctx.ReturnNote</div> }
+            <MudButton Href="@DocumentUrl" Variant="Variant.Filled" Color="Color.Primary" Class="mt-2">Open the document to edit and resubmit</MudButton>
+        </MudAlert>
+    }
+    else
+    {
+        <MudPaper Class="pa-4 mb-4 no-print">
+            <MudText Typo="Typo.h6" Class="mb-2">Your decision</MudText>
+            @if (_ctx.MethodLimitWarning is not null)
+            {
+                <MudAlert Severity="Severity.Warning" Class="mb-3">
+                    <b>Procurement method limit.</b> @_ctx.MethodLimitWarning
+                    <div>You can still approve; your approval will record that you saw this warning.</div>
+                </MudAlert>
+            }
+            <MudTextField @bind-Value="_comment" Label="Comment (required to reject or return)" Lines="3" Class="mb-3" />
+
+            @if (_ctx.NextCandidates.Count > 0)
+            {
+                <MudSelect T="int?" @bind-Value="_nextUserId" Label="@($"If you approve, send to ({_ctx.NextStepName})")" Style="max-width:420px;" Class="mb-3">
+                    @foreach (var c in _ctx.NextCandidates)
+                    {
+                        <MudSelectItem T="int?" Value="@((int?)c.UserId)">@c.FullName (@c.RoleName)</MudSelectItem>
+                    }
+                </MudSelect>
+            }
+            else if (!_ctx.IsFinal)
+            {
+                <MudAlert Severity="Severity.Warning" Class="mb-3">Nobody is available to receive the next step (@_ctx.NextStepName). Ask an administrator.</MudAlert>
+            }
+            @if (_ctx.IsFinal)
+            {
+                <MudText Typo="Typo.body2" Class="mb-3">
+                    This is the last step. Approving completes the route@(_ctx.Kind switch
+                    {
+                        "PR" => " and commits the estimated value on the budget.",
+                        "PO" => ": the purchase order is issued and its agreed value is committed on the budget.",
+                        "PV" => ": the voucher is ready to be paid.",
+                        "AD" => ": the advance is approved and finance can prepare its payment voucher. The budget is not changed.",
+                        "SE" => ": the settlement is approved. Finance then closes it, which adds the expenses to the budget lines.",
+                        "SI" => ": the request is approved and the store keeper can hand out the items.",
+                        _ => "."
+                    })
+                </MudText>
+            }
+            @if (_ctx.RequiresSignature)
+            {
+                <MudText Typo="Typo.caption" Class="d-block mb-3">Approving signs with the signature image saved on your user record.</MudText>
+            }
+
+            <MudButton Variant="Variant.Filled" Color="Color.Success" OnClick="@(() => ActAsync("approve"))" Disabled="_busy" Class="mr-2">
+                @(_ctx.RequiresSignature ? "Approve and sign" : "Approve")
+            </MudButton>
+            <MudButton Variant="Variant.Outlined" Color="Color.Warning" OnClick="@(() => ActAsync("return"))" Disabled="_busy" Class="mr-2">Return for changes</MudButton>
+            @if (_confirmReject)
+            {
+                <MudButton Variant="Variant.Filled" Color="Color.Error" OnClick="@(() => ActAsync("reject"))" Disabled="_busy" Class="mr-2">Confirm: reject</MudButton>
+                <MudButton OnClick="() => _confirmReject = false">Keep</MudButton>
+            }
+            else
+            {
+                <MudButton Variant="Variant.Outlined" Color="Color.Error" OnClick="() => _confirmReject = true" Class="mr-2">Reject</MudButton>
+            }
+
+            @if (_ctx.ReassignCandidates.Count > 0)
+            {
+                <MudDivider Class="my-3" />
+                <MudText Typo="Typo.subtitle2" Class="mb-1">Not the right person? Pass it on</MudText>
+                <div class="d-flex align-center" style="gap:12px; flex-wrap:wrap;">
+                    <MudSelect T="int?" @bind-Value="_reassignUserId" Label="Reassign to" Style="max-width:320px;">
+                        @foreach (var c in _ctx.ReassignCandidates)
+                        {
+                            <MudSelectItem T="int?" Value="@((int?)c.UserId)">@c.FullName (@c.RoleName)</MudSelectItem>
+                        }
+                    </MudSelect>
+                    <MudButton Variant="Variant.Outlined" OnClick="@(() => ActAsync("reassign"))" Disabled="_busy || _reassignUserId is null">Reassign</MudButton>
+                </div>
+            }
+        </MudPaper>
+    }
+
+    @if (_ctx.Kind is "PR" or "PO")
+    {
+        <DocumentEditor Kind="@_ctx.Kind" Id="_ctx.DocumentId" Embedded="true" />
+    }
+    else if (_ctx.Kind == "AD")
+    {
+        <AdvanceForm Id="_ctx.DocumentId" Embedded="true" />
+    }
+    else if (_ctx.Kind == "SE")
+    {
+        <SettlementForm Id="_ctx.DocumentId" Embedded="true" />
+    }
+    else if (_ctx.Kind == "SI")
+    {
+        <StockIssueForm Id="_ctx.DocumentId" Embedded="true" />
+    }
+    else
+    {
+        <PaymentVoucherEditor Id="_ctx.DocumentId" Embedded="true" />
+    }
+}
+
+@code {
+    [Parameter] public int TaskId { get; set; }
+
+    private TaskContext? _ctx;
+    private string? _comment;
+    private int? _nextUserId;
+    private int? _reassignUserId;
+    private bool _loading = true;
+    private bool _busy;
+    private bool _confirmReject;
+
+    private string KindName => _ctx?.Kind switch
+    {
+        "PR" => "Purchase request",
+        "PO" => "Purchase order",
+        "PV" => "Payment voucher",
+        "AD" => "Advance",
+        "SE" => "Advance settlement",
+        "SI" => "Stock issue",
+        _ => "Document"
+    };
+
+    private string DocumentUrl => _ctx is null ? "/" : _ctx.Kind switch
+    {
+        "PR" => $"/pr/{_ctx.DocumentId}",
+        "PO" => $"/po/{_ctx.DocumentId}",
+        "PV" => $"/pv/{_ctx.DocumentId}",
+        "AD" => $"/advances/{_ctx.DocumentId}",
+        "SE" => $"/settlements/{_ctx.DocumentId}",
+        "SI" => $"/stock/issues/{_ctx.DocumentId}",
+        _ => "/"
+    };
+
+    protected override async Task OnParametersSetAsync()
+    {
+        _loading = true;
+        _comment = null;
+        _reassignUserId = null;
+        _confirmReject = false;
+        _ctx = await Workflow.GetTaskContextAsync(TaskId, CurrentUserId);
+        if (_ctx is not null)
+        {
+            if (_ctx.AssignedToId == CurrentUserId && _ctx.TaskStatus == "Pending")
+                await Workflow.OpenTaskAsync(TaskId, CurrentUserId);
+            _nextUserId = _ctx.NextCandidates.Count == 1 ? _ctx.NextCandidates[0].UserId : null;
+        }
+        _loading = false;
+    }
+
+    private async Task ActAsync(string decision)
+    {
+        if (_ctx is null) return;
+        if (decision is "reject" or "return" && string.IsNullOrWhiteSpace(_comment))
+        {
+            Snackbar.Add(decision == "reject" ? "Write the reason for rejecting." : "Tell the creator what to change.", Severity.Warning);
+            _confirmReject = false;
+            return;
+        }
+        _busy = true;
+        try
+        {
+            var result = await Workflow.ActAsync(TaskId, decision, _comment,
+                decision == "reassign" ? _reassignUserId : _nextUserId, CurrentUserId);
+            if (!result.Ok) { Snackbar.Add(result.Message, Severity.Error); return; }
+            Snackbar.Add(result.Message, Severity.Success);
+            Nav.NavigateTo("/inbox");
+        }
+        finally { _busy = false; }
+    }
+}

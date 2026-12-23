@@ -1,0 +1,23 @@
+@* The tracking tools' project access (ProjectScope, alter_34): the user is on no project team, or opened a project whose team they
+   are not on. Shows nothing otherwise. *@
+@if (NoTeam)
+{
+    <MudAlert Severity="Severity.Info" Class="mb-2">
+        @ProjectScope.NoTeamText
+        <span lang="ar" dir="rtl" style="display:block;">أنت لست عضواً في فريق أي مشروع. اطلب من مدير مشروعك إضافتك.</span>
+    </MudAlert>
+}
+else if (NoAccess)
+{
+    <MudAlert Severity="Severity.Warning" Class="mb-2">
+        @ProjectScope.NoAccessText
+        <span lang="ar" dir="rtl" style="display:block;">لا صلاحية: لست عضواً في فريق هذا المشروع. اطلب من مدير المشروع إضافتك.</span>
+    </MudAlert>
+}
+
+@code {
+    /// <summary>The user is on no project team and may not see all projects.</summary>
+    [Parameter] public bool NoTeam { get; set; }
+    /// <summary>The project asked for (by its address) is not one the user may see.</summary>
+    [Parameter] public bool NoAccess { get; set; }
+}

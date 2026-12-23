@@ -1,0 +1,166 @@
+﻿@* Procurement method, quotations/bids, contract and compliance of a purchase order, as numbered sections. *@
+
+<div class="mb-4">
+    <PoSection Number="StartNumber" Title="Procurement method and quotations" TitleAr="طريقة الشراء وعروض الأسعار" Tone="teal">
+        <MudGrid>
+            <MudItem xs="12" sm="4">
+                <MudSelect T="int?" @bind-Value="Proc.MethodId" Label="Procurement method / طريقة الشراء" Disabled="ReadOnly">
+                    @foreach (var m in Methods)
+                    {
+                        <MudSelectItem T="int?" Value="@((int?)m.MethodId)">@m.MethodName@(m.MinQuotations > 0 ? $" (min. {m.MinQuotations} quotations)" : "")</MudSelectItem>
+                    }
+                </MudSelect>
+            </MudItem>
+            <MudItem xs="12" sm="4">
+                <MudTextField @bind-Value="Proc.TenderReference" Label="RFQ or tender reference / مرجع طلب الأسعار أو المناقصة" ReadOnly="ReadOnly" />
+            </MudItem>
+            <MudItem xs="6" sm="2">
+                <MudText Typo="Typo.caption">Issue date / تاريخ الإصدار</MudText>
+                <InputDate TValue="DateOnly?" @bind-Value="Proc.IssueDate" class="date-input" disabled="@ReadOnly" />
+            </MudItem>
+            <MudItem xs="6" sm="2">
+                <MudText Typo="Typo.caption">Closing date / تاريخ الإغلاق</MudText>
+                <InputDate TValue="DateOnly?" @bind-Value="Proc.ClosingDate" class="date-input" disabled="@ReadOnly" />
+            </MudItem>
+            @if (SelectedMethod is { } chosen && BaseCurrency != "" && ProcurementLimits.RangeText(chosen, BaseCurrency) is { } range)
+            {
+                <MudItem xs="12" Class="pt-0">
+                    <MudText Typo="Typo.caption">Amount limit of this method: @range (order total with tax, in the base currency).</MudText>
+                </MudItem>
+            }
+            @if (!ReadOnly && LimitWarning is { } warning)
+            {
+                <MudItem xs="12">
+                    <MudAlert Severity="Severity.Warning" Dense="true">
+                        <b>Procurement method limit.</b> @warning
+                        You can still save and submit; the approvers will see this warning.
+                    </MudAlert>
+                </MudItem>
+            }
+            <MudItem xs="12">
+                <MudTextField @bind-Value="Proc.MethodJustification" Label="Justification of the method (required) / مبرر الطريقة (مطلوب)" Required="!ReadOnly"
+                              Lines="2" ReadOnly="ReadOnly" />
+            </MudItem>
+        </MudGrid>
+
+        <MudText Typo="Typo.subtitle2" Class="mt-4 mb-1">Quotations received</MudText>
+        <MudSimpleTable Dense="true" Style="min-width:760px;">
+            <thead>
+                <tr><th>Supplier</th><th>Amount</th><th>Score</th><th>Winner</th><th>Remarks</th><th></th></tr>
+            </thead>
+            <tbody>
+                @for (var n = 0; n < Bids.Count; n++)
+                {
+                    var bid = Bids[n];
+                    var index = n;
+                    <tr>
+                        <td style="min-width:220px;">
+                            <MudSelect T="int?" @bind-Value="bid.SupplierId" Dense="true" Margin="Margin.Dense" Disabled="ReadOnly">
+                                @foreach (var s in Suppliers)
+                                {
+                                    <MudSelectItem T="int?" Value="@((int?)s.SupplierId)">@s.DisplayName</MudSelectItem>
+                                }
+                            </MudSelect>
+                        </td>
+                        <td style="width:150px;"><MudNumericField T="decimal" @bind-Value="bid.BidAmount" Min="0m" HideSpinButtons="true" Margin="Margin.Dense" ReadOnly="ReadOnly" /></td>
+                        <td style="width:100px;"><MudNumericField T="decimal?" @bind-Value="bid.Score" Min="0m" HideSpinButtons="true" Margin="Margin.Dense" ReadOnly="ReadOnly" /></td>
+                        <td><MudCheckBox T="bool" Value="bid.IsSelected" ValueChanged="(bool v) => SelectWinner(bid, v)" Disabled="ReadOnly" /></td>
+                        <td style="min-width:200px;"><MudTextField @bind-Value="bid.Remarks" Margin="Margin.Dense" ReadOnly="ReadOnly" /></td>
+                        <td>
+                            @if (!ReadOnly)
+                            {
+                                <MudIconButton Icon="@Icons.Material.Filled.Delete" Color="Color.Error" Size="Size.Small" OnClick="() => Bids.RemoveAt(index)" />
+                            }
+                        </td>
+                    </tr>
+                }
+                @if (Bids.Count == 0)
+                {
+                    <tr><td colspan="6"><MudText Typo="Typo.body2">No quotations entered.</MudText></td></tr>
+                }
+            </tbody>
+        </MudSimpleTable>
+        @if (!ReadOnly)
+        {
+            <MudButton Size="Size.Small" Class="mt-2" StartIcon="@Icons.Material.Filled.Add" OnClick="() => Bids.Add(new BidEdit())">Add quotation</MudButton>
+        }
+    </PoSection>
+
+    <PoSection Number="StartNumber + 1" Title="Evaluation and award" TitleAr="التقييم والترسية" Tone="amber">
+        <MudGrid>
+            <MudItem xs="12" sm="3">
+                <MudText Typo="Typo.caption">Evaluation date / تاريخ التقييم</MudText>
+                <InputDate TValue="DateOnly?" @bind-Value="Proc.EvaluationDate" class="date-input" disabled="@ReadOnly" />
+            </MudItem>
+            <MudItem xs="12" sm="9">
+                <MudTextField @bind-Value="Proc.EvaluationSummary" Label="Evaluation summary / ملخص التقييم" Lines="2" ReadOnly="ReadOnly" />
+            </MudItem>
+            <MudItem xs="12" sm="3">
+                <MudText Typo="Typo.caption">Award date / تاريخ الترسية</MudText>
+                <InputDate TValue="DateOnly?" @bind-Value="Proc.AwardDate" class="date-input" disabled="@ReadOnly" />
+            </MudItem>
+            <MudItem xs="12" sm="9">
+                <MudTextField @bind-Value="Proc.AwardJustification" Label="Why this supplier was chosen (required when quotations are entered) / سبب اختيار هذا المورد" Lines="2" ReadOnly="ReadOnly"
+                              Required="@(!ReadOnly && Bids.Count > 0)" />
+            </MudItem>
+        </MudGrid>
+    </PoSection>
+
+    <PoSection Number="StartNumber + 2" Title="Contract and terms" TitleAr="العقد والشروط" Tone="purple">
+        <MudGrid>
+            <MudItem xs="12" sm="4"><MudTextField @bind-Value="Proc.ContractNumber" Label="Contract number / رقم العقد" ReadOnly="ReadOnly" /></MudItem>
+            <MudItem xs="6" sm="2">
+                <MudText Typo="Typo.caption">Contract start / بداية العقد</MudText>
+                <InputDate TValue="DateOnly?" @bind-Value="Proc.ContractStartDate" class="date-input" disabled="@ReadOnly" />
+            </MudItem>
+            <MudItem xs="6" sm="2">
+                <MudText Typo="Typo.caption">Contract end / نهاية العقد</MudText>
+                <InputDate TValue="DateOnly?" @bind-Value="Proc.ContractEndDate" class="date-input" disabled="@ReadOnly" />
+            </MudItem>
+            <MudItem xs="12" sm="4"><MudNumericField T="decimal?" @bind-Value="Proc.ContractValue" Label="Contract value / قيمة العقد" HideSpinButtons="true" ReadOnly="ReadOnly" /></MudItem>
+            <MudItem xs="12" sm="3"><MudTextField @bind-Value="Proc.WarrantyPeriod" Label="Warranty period / فترة الضمان" ReadOnly="ReadOnly" /></MudItem>
+            <MudItem xs="4" sm="3"><MudNumericField T="decimal?" @bind-Value="Proc.LatePenaltyPercent" Label="Late penalty % / غرامة التأخير %" Min="0m" Max="100m" HideSpinButtons="true" ReadOnly="ReadOnly" /></MudItem>
+            <MudItem xs="4" sm="3"><MudNumericField T="decimal?" @bind-Value="Proc.AdvancePaymentPercent" Label="Advance payment % / نسبة الدفعة المقدمة %" Min="0m" Max="100m" HideSpinButtons="true" ReadOnly="ReadOnly" /></MudItem>
+            <MudItem xs="4" sm="3"><MudNumericField T="decimal?" @bind-Value="Proc.RetentionPercent" Label="Retention % / نسبة المحتجز %" Min="0m" Max="100m" HideSpinButtons="true" ReadOnly="ReadOnly" /></MudItem>
+            <MudItem xs="12"><MudCheckBox T="bool" @bind-Value="Proc.PerformanceGuaranteeRequired" Label="Performance guarantee required / مطلوب ضمان حسن التنفيذ" Disabled="ReadOnly" /></MudItem>
+            <MudItem xs="12"><MudTextField @bind-Value="Proc.SpecialConditions" Label="Special conditions / شروط خاصة" Lines="2" ReadOnly="ReadOnly" /></MudItem>
+        </MudGrid>
+    </PoSection>
+
+    <PoSection Number="StartNumber + 3" Title="Donor compliance" TitleAr="الامتثال لشروط المانح" Tone="slate">
+        <MudGrid>
+            <MudItem xs="12" sm="6"><MudTextField @bind-Value="Proc.DonorRulesApplied" Label="Donor procurement rules applied / تم تطبيق قواعد شراء المانح" ReadOnly="ReadOnly" /></MudItem>
+            <MudItem xs="12" sm="3"><MudCheckBox T="bool" @bind-Value="Proc.WaiverRequired" Label="Donor waiver required / مطلوب استثناء من المانح" Disabled="ReadOnly" /></MudItem>
+            <MudItem xs="12" sm="3"><MudTextField @bind-Value="Proc.WaiverReference" Label="Waiver reference / مرجع الاستثناء" ReadOnly="ReadOnly" /></MudItem>
+            <MudItem xs="12"><MudCheckBox T="bool" @bind-Value="Proc.ConflictOfInterestDeclared" Label="Conflict-of-interest declarations collected / تم جمع إقرارات تضارب المصالح" Disabled="ReadOnly" /></MudItem>
+        </MudGrid>
+    </PoSection>
+</div>
+
+@code {
+    /// <summary>The number of the first section; the rest follow it.</summary>
+    [Parameter] public int StartNumber { get; set; } = 1;
+    [Parameter, EditorRequired] public ProcEdit Proc { get; set; } = new();
+    [Parameter, EditorRequired] public List<BidEdit> Bids { get; set; } = new();
+    [Parameter, EditorRequired] public List<ProcurementMethod> Methods { get; set; } = new();
+    [Parameter, EditorRequired] public List<Supplier> Suppliers { get; set; } = new();
+    [Parameter] public bool ReadOnly { get; set; }
+    /// <summary>The order total in the form (with tax) and its currency, for the method's amount limits.</summary>
+    [Parameter] public decimal Total { get; set; }
+    [Parameter] public string Currency { get; set; } = "";
+    /// <summary>Base-currency units for 1 unit of <see cref="Currency"/>, from the order's budget lines.</summary>
+    [Parameter] public decimal? RateToBase { get; set; }
+    /// <summary>The currency of the method limits; empty = limits are not shown.</summary>
+    [Parameter] public string BaseCurrency { get; set; } = "";
+
+    private ProcurementMethod? SelectedMethod => Methods.FirstOrDefault(m => m.MethodId == Proc.MethodId);
+
+    private string? LimitWarning => BaseCurrency == "" ? null : ProcurementLimits.Check(SelectedMethod, Total, Currency, RateToBase, BaseCurrency);
+
+    /// <summary>Only one bid can win.</summary>
+    private void SelectWinner(BidEdit bid, bool selected)
+    {
+        if (selected) foreach (var other in Bids) other.IsSelected = false;
+        bid.IsSelected = selected;
+    }
+}

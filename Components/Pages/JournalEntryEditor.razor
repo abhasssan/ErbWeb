@@ -1,0 +1,520 @@
+@page "/journal/new"
+@page "/journal/{Id:int}"
+@attribute [Authorize(Policy = AppPages.View + AppPages.JournalEntries)]
+@attribute [Authorize(Policy = LocationRules.MainOfficePolicy)]
+@inherits ErbPageBase
+@using System.Globalization
+@inject AccountingService Accounting
+@inject MasterDataService Master
+@inject OfficeReportService OfficeReports
+@inject NavigationManager Nav
+@inject ISnackbar Snackbar
+@inject IJSRuntime JS
+
+<PageTitle>Journal entry</PageTitle>
+
+<MudButton Variant="Variant.Text" Href="/journal" StartIcon="@Icons.Material.Filled.ArrowBack" IconColor="Color.Primary" Class="mb-2 no-print">Journal entries</MudButton>
+
+@if (_loading)
+{
+    <MudProgressLinear Indeterminate="true" />
+}
+else if (Id != 0 && _detail is null)
+{
+    <MudAlert Severity="Severity.Warning">This journal entry does not exist.</MudAlert>
+}
+else
+{
+    @* Editing: a classic ledger sheet (.ledger-sheet in wwwroot/css/erb-theme.css). Read-only: the printed A4 sheet (PaperSheet, wwwroot/css/paper.css). *@
+    <div class="@(_edit is not null ? "ledger-sheet" : "")">
+    @if (_edit is not null)
+    {
+        <header class="ledger-header">
+            <div class="ledger-title">
+                <h1>@(_detail is null ? "New journal entry" : "Journal entry")</h1>
+                <p>General journal &middot; <span dir="rtl">قيد يومية</span></p>
+            </div>
+            <div class="ledger-meta">
+                <div class="meta-field"><span class="meta-label">Entry No.:</span><strong>@(_detail?.Entry.JENumber ?? "(new)")</strong></div>
+                <div class="meta-field">
+                    <span class="meta-label">Date:</span>
+                    <InputDate @bind-Value="_edit.EntryDate" aria-label="Entry date" />
+                </div>
+                <div class="meta-field">
+                    <span class="meta-label">Type:</span>
+                    <select @bind="_edit.JEType" aria-label="Entry type">
+                        @foreach (var t in AccountingService.ManualTypes) { <option value="@t">@t</option> }
+                    </select>
+                </div>
+                <div class="meta-field" title="Optional: a reversal draft is made on this date">
+                    <span class="meta-label">Auto-reverse:</span>
+                    <InputDate TValue="DateOnly?" @bind-Value="_edit.AutoReverseDate" aria-label="Reverse automatically on" />
+                </div>
+            </div>
+        </header>
+    }
+    else
+    {
+        <PageHeading Icon="PageIcons.JournalEntries">
+            @(_detail is null ? "New journal entry" : $"Journal entry {_detail.Entry.JENumber}")
+        </PageHeading>
+    }
+
+    @if (_detail is not null)
+    {
+        <MudText Typo="Typo.body2" Class="mb-3">
+            @_detail.Entry.Status, @_detail.Entry.JEType
+            · prepared by @_detail.CreatedBy
+            @if (_detail.PostedBy is not null) { <text> · posted by @_detail.PostedBy on @_detail.Entry.PostedAt?.ToString("yyyy-MM-dd HH:mm")</text> }
+            @if (_detail.VoucherNumber is not null) { <text> · voucher @_detail.VoucherNumber</text> }
+            @if (_detail.SettlementNumber is not null) { <text> · settlement <MudLink Href="@($"/settlements/{_detail.SettlementId}")">@_detail.SettlementNumber</MudLink></text> }
+        </MudText>
+        @if (_detail.ReversalOfId is int originalId)
+        {
+            <MudAlert Severity="Severity.Info" Class="mb-3">
+                This entry reverses <MudLink Href="@($"/journal/{originalId}")">@_detail.ReversalOfNumber</MudLink>.
+                When it is posted, the original entry becomes Reversed.
+            </MudAlert>
+        }
+        @if (_detail.ReversedById is int reversedId)
+        {
+            <MudAlert Severity="@(_detail.Entry.Status == "Reversed" ? Severity.Warning : Severity.Info)" Class="mb-3">
+                Reversal entry: <MudLink Href="@($"/journal/{reversedId}")">@_detail.ReversedByNumber</MudLink>.
+            </MudAlert>
+        }
+    }
+
+    @if (_edit is not null)
+    {
+        @* ---------------------------------------------------------- editable draft *@
+        <div class="ledger-narration">
+            <label for="je-description" class="meta-label">Particulars / Description:</label>
+            <textarea id="je-description" rows="2" @bind="_edit.Description" placeholder="What this entry records"></textarea>
+        </div>
+
+        <div class="ledger-wrap">
+            <table class="ledger-table">
+                <thead>
+                    <tr>
+                        <th class="col-no divider-red">#</th>
+                        <th class="col-acct">Account</th>
+                        <th class="col-office">Office</th>
+                        <th class="col-proj">Project</th>
+                        <th class="col-bl divider-red">Budget line</th>
+                        <th class="col-desc">Particulars</th>
+                        <th class="col-cur">Cur.</th>
+                        <th class="col-rate divider-red">Rate</th>
+                        <th class="col-num">Debit</th>
+                        <th class="col-num divider-red">Credit</th>
+                        <th class="col-del no-print"></th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @for (var n = 0; n < _edit.Lines.Count; n++)
+                    {
+                        var l = _edit.Lines[n];
+                        var row = n + 1;
+                        <tr>
+                            <td class="col-no divider-red">@row</td>
+                            <td class="col-acct">
+                                <select value="@l.AccountId" @onchange="e => OnLineAccount(l, ParseId(e.Value))" aria-label="@($"Account of line {row}")">
+                                    @if (l.AccountId == 0) { <option value="0">(choose the account)</option> }
+                                    else if (!_accounts.Any(a => a.AccountId == l.AccountId)) { <option value="@l.AccountId">@AccountText(l.AccountId) (not postable)</option> }
+                                    @foreach (var a in _accounts) { <option value="@a.AccountId">@a.AccountCode - @a.AccountName</option> }
+                                </select>
+                            </td>
+                            <td class="col-office">
+                                @if (BoxOffice(l.AccountId) is int boxOffice)
+                                {
+                                    <span class="ledger-fixed" title="A branch cash box always has its branch.">@OfficeName(boxOffice)</span>
+                                }
+                                else
+                                {
+                                    <select value="@(l.LocationId ?? 0)" @onchange="e => l.LocationId = OptionalId(e.Value)" aria-label="@($"Office of line {row}")">
+                                        <option value="0">@Offices.MainName</option>
+                                        @foreach (var o in _branches) { <option value="@o.Id">@o.Name</option> }
+                                    </select>
+                                }
+                            </td>
+                            <td class="col-proj">
+                                <select value="@(l.ProjectId ?? 0)" @onchange="e => OnLineProject(l, OptionalId(e.Value))" aria-label="@($"Project of line {row}")">
+                                    <option value="0">(none)</option>
+                                    @foreach (var p in _projects) { <option value="@p.ProjectId">@p.ProjectCode</option> }
+                                </select>
+                            </td>
+                            <td class="col-bl divider-red">
+                                <select value="@(l.BudgetLineId ?? 0)" @onchange="e => l.BudgetLineId = OptionalId(e.Value)"
+                                        disabled="@(l.ProjectId is null)" aria-label="@($"Budget line of line {row}")">
+                                    <option value="0">(none)</option>
+                                    @foreach (var b in BudgetLinesFor(l.ProjectId)) { <option value="@b.BudgetLineId">@b.BudgetCode</option> }
+                                </select>
+                            </td>
+                            <td class="col-desc"><input @bind="l.Description" aria-label="@($"Particulars of line {row}")" /></td>
+                            <td class="col-cur"><input @bind="l.Currency" maxlength="3" aria-label="@($"Currency of line {row}")" /></td>
+                            <td class="col-rate divider-red"><input type="number" min="0" step="any" class="num" @bind="l.ExchangeRate" aria-label="@($"Exchange rate of line {row}")" /></td>
+                            <td class="col-num debit">
+                                <input type="number" min="0" step="any" class="num" value="@AmountText(l.Debit)"
+                                       @onchange="e => l.Debit = ParseAmount(e.Value)" aria-label="@($"Debit of line {row}")" />
+                            </td>
+                            <td class="col-num credit divider-red">
+                                <input type="number" min="0" step="any" class="num" value="@AmountText(l.Credit)"
+                                       @onchange="e => l.Credit = ParseAmount(e.Value)" aria-label="@($"Credit of line {row}")" />
+                            </td>
+                            <td class="col-del no-print">
+                                <button type="button" class="ledger-del" title="Remove this line" aria-label="@($"Remove line {row}")" @onclick="() => RemoveLine(l)">&times;</button>
+                            </td>
+                        </tr>
+                    }
+                    @* an empty ruled line: clicking it adds a line *@
+                    <tr class="ledger-blank no-print" @onclick="AddLine" title="Add a line">
+                        <td class="col-no divider-red">+</td>
+                        <td colspan="4" class="divider-red ledger-add">Add line</td>
+                        <td></td><td></td><td class="divider-red"></td><td></td><td class="divider-red"></td><td></td>
+                    </tr>
+                </tbody>
+                <tfoot>
+                    <tr>
+                        <td colspan="8" class="total-label divider-red">Totals (@_baseCurrency)</td>
+                        <td class="col-num">@EditDebitBase.ToString("N2")</td>
+                        <td class="col-num credit divider-red">@EditCreditBase.ToString("N2")</td>
+                        <td class="no-print"></td>
+                    </tr>
+                    <tr>
+                        <td colspan="8" class="total-label divider-red">Difference</td>
+                        <td colspan="2" class="col-num divider-red @(EditDifference == 0 ? "ledger-ok" : "ledger-bad")">
+                            @(EditDifference == 0 ? "Balanced" : EditDifference.ToString("N2"))
+                        </td>
+                        <td class="no-print"></td>
+                    </tr>
+                </tfoot>
+            </table>
+        </div>
+
+        <MudButton Variant="Variant.Outlined" StartIcon="@Icons.Material.Filled.Add" OnClick="AddLine" Class="mr-2">Add line</MudButton>
+        <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="SaveAsync" Disabled="_busy" Class="mr-2">Save draft</MudButton>
+        @if (_detail is not null)
+        {
+            <MudButton Variant="Variant.Filled" Color="Color.Success" OnClick="PostAsync" Disabled="_busy" Class="mr-2">Save and post</MudButton>
+            @if (_confirmDelete)
+            {
+                <MudButton Color="Color.Error" Variant="Variant.Filled" OnClick="DeleteAsync">Confirm delete</MudButton>
+                <MudButton OnClick="() => _confirmDelete = false">Keep</MudButton>
+            }
+            else
+            {
+                <MudButton Color="Color.Error" OnClick="() => _confirmDelete = true">Delete draft</MudButton>
+            }
+        }
+    }
+    else if (_detail is not null)
+    {
+        @* ---------------------------------------------------------- read-only view *@
+        var je = _detail.Entry;
+        <PaperSheet Landscape="true" FooterText="@($"Journal entry {je.JENumber}")"
+                    Signers="@(new[] { new PaperSigner("Prepared by", _detail.CreatedBy), new PaperSigner("Posted by", _detail.PostedBy, je.PostedAt), new PaperSigner("Approved by") })">
+        <DocSheetHeader Title="Journal entry" TitleAr="قيد يومية" Number="@je.JENumber" Status="@je.Status">
+            <Start><DocMeta Label="Date" LabelAr="تاريخ القيد" Value="@je.EntryDate.ToString("yyyy-MM-dd")" /></Start>
+        </DocSheetHeader>
+        <DocFields>
+            <Left>
+                <DocField Label="Type" LabelAr="النوع" Value="@je.JEType" />
+                @if (je.AutoReverseDate is DateOnly auto) { <DocField Label="Reverses on" LabelAr="يعكس في" Value="@auto.ToString("yyyy-MM-dd")" /> }
+            </Left>
+            <Right>
+                <DocField Label="Prepared by" LabelAr="أعدّه" Value="@_detail.CreatedBy" />
+                <DocField Label="Posted by" LabelAr="رحّله" Value="@(_detail.PostedBy is null ? null : $"{_detail.PostedBy}, {je.PostedAt:yyyy-MM-dd HH:mm}")" />
+                @if (_detail.VoucherNumber is not null) { <DocField Label="Payment voucher" LabelAr="سند الصرف" Value="@_detail.VoucherNumber" /> }
+                @if (_detail.SettlementNumber is not null) { <DocField Label="Settlement" LabelAr="التسوية" Value="@_detail.SettlementNumber" /> }
+                @if (_detail.ReversalOfNumber is not null) { <DocField Label="Reverses" LabelAr="يعكس القيد" Value="@_detail.ReversalOfNumber" /> }
+            </Right>
+            <Wide>
+                <DocField Label="Description" LabelAr="البيان" Value="@je.Description" />
+            </Wide>
+        </DocFields>
+        <div class="xdoc-section mb-2">Lines<span class="ar">بنود القيد</span></div>
+
+        <MudPaper Class="pa-0 mb-2" Style="overflow-x:auto;">
+            <MudSimpleTable Dense="true" Style="min-width:1120px;">
+                <thead>
+                    <tr>
+                        <th>#</th><th>Account</th><th>Office</th><th>Project</th><th>Budget line</th><th>Description</th>
+                        <th>Cur.</th><th>Rate</th>
+                        <th style="text-align:right;">Debit</th><th style="text-align:right;">Credit</th>
+                        <th style="text-align:right;">Debit (@_baseCurrency)</th><th style="text-align:right;">Credit (@_baseCurrency)</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @foreach (var l in _detail.Lines)
+                    {
+                        <tr>
+                            <td>@l.LineNumber</td>
+                            <td>@AccountText(l.AccountId)</td>
+                            <td>@OfficeName(l.LocationId)</td>
+                            <td>@ProjectCode(l.ProjectId)</td>
+                            <td>@BudgetCode(l.BudgetLineId)</td>
+                            <td>@l.Description</td>
+                            <td>@l.Currency</td>
+                            <td>@l.ExchangeRate.ToString("0.######")</td>
+                            <td style="text-align:right;">@(l.DebitAmount == 0 ? "" : l.DebitAmount.ToString("N2"))</td>
+                            <td style="text-align:right;">@(l.CreditAmount == 0 ? "" : l.CreditAmount.ToString("N2"))</td>
+                            <td style="text-align:right;">@(l.DebitBase == 0 ? "" : l.DebitBase.ToString("N2"))</td>
+                            <td style="text-align:right;">@(l.CreditBase == 0 ? "" : l.CreditBase.ToString("N2"))</td>
+                        </tr>
+                    }
+                </tbody>
+                <tfoot>
+                    <tr>
+                        <td colspan="10" style="text-align:right;">Total</td>
+                        <td style="text-align:right;">@_detail.Lines.Sum(l => l.DebitBase).ToString("N2")</td>
+                        <td style="text-align:right;">@_detail.Lines.Sum(l => l.CreditBase).ToString("N2")</td>
+                    </tr>
+                </tfoot>
+            </MudSimpleTable>
+        </MudPaper>
+        </PaperSheet>
+        <div class="no-print mb-3">
+            <MudButton Variant="Variant.Outlined" StartIcon="@Icons.Material.Filled.Print" IconColor="Color.Info" OnClick="@(() => JS.InvokeVoidAsync("print").AsTask())">Print</MudButton>
+        </div>
+
+        @* view-only users (no Edit tick on Journal entries) see the entry without its buttons *@
+        @if (_detail.Entry.Status == "Draft" && MayEdit(AppPages.JournalEntries))
+        {
+            <MudButton Variant="Variant.Filled" Color="Color.Success" OnClick="PostAsync" Disabled="_busy" Class="mr-2">Post</MudButton>
+            @if (_confirmDelete)
+            {
+                <MudButton Color="Color.Error" Variant="Variant.Filled" OnClick="DeleteAsync">Confirm delete</MudButton>
+                <MudButton OnClick="() => _confirmDelete = false">Keep</MudButton>
+            }
+            else
+            {
+                <MudButton Color="Color.Error" OnClick="() => _confirmDelete = true">Delete draft</MudButton>
+            }
+            @if (_salaries)
+            {
+                <MudText Typo="Typo.caption" Class="d-block mt-2">
+                    The amounts come from the charged salaries and cannot be edited. To change them, delete this draft and create it again on Project salary costs.
+                </MudText>
+            }
+            @if (_detail.Entry.JEType is "Payment" or "Settlement")
+            {
+                <MudText Typo="Typo.caption" Class="d-block mt-2">
+                    The amounts come from the @(_detail.Entry.JEType == "Payment" ? "voucher" : "settlement") and cannot be edited. To change them, delete this draft and create it again.
+                </MudText>
+            }
+        }
+        else if (_detail.Entry.Status == "Posted" && _detail.Entry.JEType != "Reversal" && _detail.ReversedById is null && MayEdit(AppPages.JournalEntries))
+        {
+            <MudPaper Class="pa-3 no-print">
+                <MudText Typo="Typo.h6" Class="mb-2">Reverse this entry</MudText>
+                <MudText Typo="Typo.body2" Class="mb-2">
+                    A posted entry is never edited. This creates a draft with debit and credit swapped; once it is posted,
+                    this entry becomes Reversed. Then make the corrected entry.
+                </MudText>
+                <MudGrid>
+                    <MudItem xs="12" sm="3">
+                        <MudText Typo="Typo.caption">Reversal date</MudText>
+                        <InputDate @bind-Value="_reverseDate" class="date-input" />
+                    </MudItem>
+                    <MudItem xs="12" sm="6">
+                        <MudTextField @bind-Value="_reverseReason" Label="Reason" />
+                    </MudItem>
+                    <MudItem xs="12" sm="3" Class="d-flex align-center">
+                        <MudButton Variant="Variant.Filled" Color="Color.Warning" OnClick="ReverseAsync" Disabled="_busy">Create reversal draft</MudButton>
+                    </MudItem>
+                </MudGrid>
+            </MudPaper>
+        }
+    }
+    </div>
+}
+
+@code {
+    [Parameter] public int Id { get; set; }
+
+    private JeDetail? _detail;
+    private JeEdit? _edit;
+    private List<ChartOfAccount> _accounts = new();
+    private List<ChartOfAccount> _allAccounts = new();
+    private List<Project> _projects = new();
+    private List<BudgetLine> _budgetLines = new();
+    private List<OfficeOption> _branches = new();
+    private List<PaymentAccount> _cashBoxes = new();
+    private string _baseCurrency = "USD";
+    private bool _loading = true;
+    private bool _busy;
+    private bool _confirmDelete;
+    private bool _salaries;   // made from charged salaries (HR): read only, like a voucher's entry
+    private DateOnly _reverseDate = DateOnly.FromDateTime(DateTime.Today);
+    private string? _reverseReason;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        _loading = true;
+        _confirmDelete = false;
+        _allAccounts = await Accounting.GetAccountsAsync();
+        _accounts = _allAccounts.Where(a => a.IsPostable && a.IsActive).ToList();
+        _projects = await Master.GetProjectsAsync();
+        _budgetLines = await Master.GetBudgetLinesAsync(null);
+        _baseCurrency = (await Accounting.GetSettingsAsync())?.BaseCurrency.Trim() ?? "USD";
+        _branches = await OfficeReports.GetBranchesAsync();
+        _cashBoxes = (await Accounting.GetPaymentAccountsAsync()).Where(a => a.LocationId != null).ToList();
+
+        _detail = null;
+        _edit = null;
+        if (Id == 0)
+        {
+            _edit = new JeEdit { EntryDate = DateOnly.FromDateTime(DateTime.Today), JEType = "Manual" };
+            AddLine();
+            AddLine();
+        }
+        else
+        {
+            _detail = await Accounting.GetEntryAsync(Id);
+            _salaries = _detail?.Entry.Status == "Draft" && await Accounting.IsSalaryEntryAsync(Id);
+            if (_detail is { } d && d.Entry.Status == "Draft" && !_salaries && d.Entry.JEType is not ("Payment" or "Settlement" or "Reversal") && MayEdit(AppPages.JournalEntries))
+            {
+                _edit = new JeEdit
+                {
+                    JEId = d.Entry.JEId,
+                    EntryDate = d.Entry.EntryDate,
+                    JEType = d.Entry.JEType,
+                    Description = d.Entry.Description,
+                    AutoReverseDate = d.Entry.AutoReverseDate,
+                    RowVersion = d.Entry.RowVersion,
+                    Lines = d.Lines.Select(l => new JeLineEdit
+                    {
+                        AccountId = l.AccountId,
+                        LocationId = _branches.Any(o => o.Id == l.LocationId) ? l.LocationId : null,
+                        ProjectId = l.ProjectId,
+                        BudgetLineId = l.BudgetLineId,
+                        Description = l.Description,
+                        Currency = l.Currency.Trim(),
+                        ExchangeRate = l.ExchangeRate,
+                        Debit = l.DebitAmount,
+                        Credit = l.CreditAmount
+                    }).ToList()
+                };
+            }
+            if (_detail is { } e) _reverseDate = DateOnly.FromDateTime(DateTime.Today) < e.Entry.EntryDate ? e.Entry.EntryDate : DateOnly.FromDateTime(DateTime.Today);
+        }
+        _loading = false;
+    }
+
+    // ---------------------------------------------------------------- lines
+
+    private void AddLine() => _edit?.Lines.Add(new JeLineEdit { Currency = _baseCurrency, ExchangeRate = 1m });
+
+    private void RemoveLine(JeLineEdit line) => _edit?.Lines.Remove(line);
+
+    private static int ParseId(object? value) =>
+        int.TryParse(value?.ToString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var id) ? id : 0;
+
+    /// <summary>An id chosen in a list, or null for the "(none)" choice (value 0).</summary>
+    private static int? OptionalId(object? value) => ParseId(value) is var id && id > 0 ? id : null;
+
+    /// <summary>A ledger leaves the other column blank, so zero shows as an empty cell.</summary>
+    private static string AmountText(decimal amount) => amount == 0 ? "" : amount.ToString(CultureInfo.InvariantCulture);
+
+    private static decimal ParseAmount(object? value) =>
+        decimal.TryParse(value?.ToString(), NumberStyles.Number, CultureInfo.InvariantCulture, out var amount) && amount > 0 ? amount : 0m;
+
+    /// <summary>The branch of a cash box account, or null for every other account.</summary>
+    private int? BoxOffice(int accountId) => _cashBoxes.FirstOrDefault(b => b.AccountId == accountId)?.LocationId;
+
+    private void OnLineAccount(JeLineEdit line, int accountId)
+    {
+        var wasBox = BoxOffice(line.AccountId) is not null;
+        line.AccountId = accountId;
+        if (BoxOffice(accountId) is int branch) line.LocationId = branch;
+        else if (wasBox) line.LocationId = null;   // leaving a cash box starts again at the main office
+    }
+
+    private string OfficeName(int? id) => _branches.FirstOrDefault(o => o.Id == id)?.Name ?? Offices.MainName;
+
+    private IEnumerable<BudgetLine> BudgetLinesFor(int? projectId) =>
+        projectId is int p ? _budgetLines.Where(b => b.ProjectId == p) : Enumerable.Empty<BudgetLine>();
+
+    private void OnLineProject(JeLineEdit line, int? projectId)
+    {
+        line.ProjectId = projectId;
+        line.BudgetLineId = null;
+    }
+
+    private static decimal BaseOf(decimal amount, decimal rate) =>
+        amount > 0 ? Math.Round(amount * Math.Round(rate, 6), 2, MidpointRounding.AwayFromZero) : 0m;
+
+    private decimal EditDebitBase => _edit?.Lines.Sum(l => BaseOf(l.Debit, l.ExchangeRate)) ?? 0m;
+    private decimal EditCreditBase => _edit?.Lines.Sum(l => BaseOf(l.Credit, l.ExchangeRate)) ?? 0m;
+    private decimal EditDifference => EditDebitBase - EditCreditBase;
+
+    // ---------------------------------------------------------------- names for the read-only view
+
+    private string AccountText(int id) =>
+        _allAccounts.FirstOrDefault(a => a.AccountId == id) is { } a ? $"{a.AccountCode} - {a.AccountName}" : id.ToString();
+
+    private string ProjectCode(int? id) =>
+        _projects.FirstOrDefault(p => p.ProjectId == id)?.ProjectCode ?? "";
+
+    private string BudgetCode(int? id) =>
+        _budgetLines.FirstOrDefault(b => b.BudgetLineId == id)?.BudgetCode ?? "";
+
+    // ---------------------------------------------------------------- actions
+
+    private async Task<bool> SaveCoreAsync()
+    {
+        if (_edit is null) return false;
+        var (result, jeId) = await Accounting.SaveDraftAsync(_edit, CurrentUserId);
+        if (!result.Ok) { Snackbar.Add(result.Error!, Severity.Error); return false; }
+        if (Id == 0) { Nav.NavigateTo($"/journal/{jeId}"); return false; }   // the new draft opens in its own page
+        return true;
+    }
+
+    private async Task SaveAsync()
+    {
+        _busy = true;
+        try
+        {
+            var staysHere = await SaveCoreAsync();
+            if (staysHere)
+            {
+                Snackbar.Add("Draft saved.", Severity.Success);
+                await OnParametersSetAsync();
+            }
+        }
+        finally { _busy = false; }
+    }
+
+    private async Task PostAsync()
+    {
+        _busy = true;
+        try
+        {
+            if (_edit is not null && !await SaveCoreAsync()) return;
+            var result = await Accounting.PostAsync(Id, CurrentUserId, _edit is null ? _detail?.Entry.RowVersion : null);
+            if (!result.Ok) { Snackbar.Add(result.Error!, Severity.Error); await OnParametersSetAsync(); return; }
+            Snackbar.Add("Entry posted.", Severity.Success);
+            await OnParametersSetAsync();
+        }
+        finally { _busy = false; }
+    }
+
+    private async Task DeleteAsync()
+    {
+        var result = await Accounting.DeleteDraftAsync(Id, CurrentUserId);
+        if (!result.Ok) { Snackbar.Add(result.Error!, Severity.Error); return; }
+        Snackbar.Add("Draft deleted.", Severity.Success);
+        Nav.NavigateTo("/journal");
+    }
+
+    private async Task ReverseAsync()
+    {
+        _busy = true;
+        try
+        {
+            var (result, newId) = await Accounting.ReverseAsync(Id, CurrentUserId, _reverseDate, _reverseReason);
+            if (!result.Ok) { Snackbar.Add(result.Error!, Severity.Error); return; }
+            Nav.NavigateTo($"/journal/{newId}");
+        }
+        finally { _busy = false; }
+    }
+}

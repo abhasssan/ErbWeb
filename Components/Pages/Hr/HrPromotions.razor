@@ -1,0 +1,185 @@
+@page "/hr/promotions"
+@attribute [Authorize(Policy = AppPages.View + AppPages.HrPromotions)]
+@inherits ErbPageBase
+@inject HrService Hr
+@inject SchemaStatus Schema
+@inject ISnackbar Snackbar
+
+<PageTitle>Promotions</PageTitle>
+
+<PageHeading Icon="PageIcons.HrPromotions" Class="mb-1">Promotions <span class="trk-ar" lang="ar" dir="rtl">الترقيات</span></PageHeading>
+<MudText Typo="Typo.body2" Class="mb-3">
+    A new job title or salary from a date. It changes the employee's record on that date. A timesheet uses the salary valid on the last day of its month.
+</MudText>
+
+@if (!_ready)
+{
+    <MudAlert Severity="Severity.Error">@HrSchema.Message</MudAlert>
+    return;
+}
+
+@if (!_canEdit)
+{
+    <MudAlert Severity="Severity.Info" Class="mb-3">You can only view promotions. To add one, a role needs Edit on both "Promotions" and "See salaries" on the Roles page. An administrator can give it.</MudAlert>
+}
+else if (!_open)
+{
+    <MudButton Variant="Variant.Filled" Color="Color.Primary" StartIcon="@Icons.Material.Filled.Add" OnClick="New" Disabled="_loading" Class="mb-3">New promotion</MudButton>
+}
+
+@if (_open && _employees.Count == 0)
+{
+    <MudAlert Severity="Severity.Info" Class="mb-3">
+        There is no employee to promote yet. Add the people on the <MudLink Href="/hr/employees">Employees</MudLink> page first. You cannot record your own promotion.
+    </MudAlert>
+}
+else if (_open)
+{
+    <MudPaper Class="pa-4 mb-3">
+        <MudText Typo="Typo.h6" Class="mb-2">New promotion</MudText>
+        <MudGrid>
+            <MudItem xs="12" sm="4">
+                <MudSelect T="int" Value="_employeeId" ValueChanged="Choose" Label="Employee">
+                    @foreach (var e in _employees)
+                    {
+                        <MudSelectItem T="int" Value="@e.UserId">@e.Name (@e.Code)</MudSelectItem>
+                    }
+                </MudSelect>
+            </MudItem>
+            <MudItem xs="6" sm="2"><MudText Typo="Typo.caption">Starts on</MudText><InputDate @bind-Value="_date" class="date-input" /></MudItem>
+            <MudItem xs="12" sm="3"><MudTextField @bind-Value="_title" Label="New job title" MaxLength="150" HelperText="@(Chosen?.JobTitle is { } t ? $"Now: {t}" : null)" /></MudItem>
+            <MudItem xs="6" sm="3">
+                <MudNumericField T="decimal" @bind-Value="_salary" Min="0m" HideSpinButtons="true" Format="N2" Label="@($"New monthly salary {Chosen?.Currency}")"
+                                 HelperText="@(Chosen?.Salary is decimal s ? $"Now: {s:N2}" : null)" />
+            </MudItem>
+            <MudItem xs="12"><MudTextField @bind-Value="_reason" Label="Reason" MaxLength="500" /></MudItem>
+            <MudItem xs="12">
+                <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="SaveAsync" Disabled="@(_busy || _employeeId == 0)" Class="mr-2">Save</MudButton>
+                <MudButton OnClick="() => _open = false">Cancel</MudButton>
+            </MudItem>
+        </MudGrid>
+    </MudPaper>
+}
+
+<MudTable Items="_rows" Dense="true" Hover="true" Loading="_loading" Breakpoint="Breakpoint.None">
+    <ToolBarContent>
+        <MudText Typo="Typo.h6">History</MudText>
+    </ToolBarContent>
+    <HeaderContent>
+        <MudTh>Employee</MudTh>
+        <MudTh>Starts on</MudTh>
+        <MudTh>Old title</MudTh>
+        <MudTh>New title</MudTh>
+        @if (_seesSalaries) { <MudTh Style="text-align:right;">Old salary</MudTh><MudTh Style="text-align:right;">New salary</MudTh> }
+        <MudTh>Reason</MudTh>
+        <MudTh>Recorded by</MudTh>
+        <MudTh>State</MudTh>
+        <MudTh></MudTh>
+    </HeaderContent>
+    <RowTemplate Context="r">
+        <MudTd>@r.Name</MudTd>
+        <MudTd Style="white-space:nowrap;">@r.Promotion.EffectiveDate.ToString("yyyy-MM-dd")</MudTd>
+        <MudTd>@r.Promotion.OldJobTitle</MudTd>
+        <MudTd>@(r.Promotion.NewJobTitle ?? "(no change)")</MudTd>
+        @if (_seesSalaries)
+        {
+            <MudTd Style="text-align:right;">@(r.ShowSalary ? r.Promotion.OldSalary.ToString("N2") : "")</MudTd>
+            <MudTd Style="text-align:right;">@(r.ShowSalary ? $"{r.Promotion.NewSalary:N2} {r.Currency}" : "")</MudTd>
+        }
+        <MudTd>@r.Promotion.Reason</MudTd>
+        <MudTd>@r.CreatedBy</MudTd>
+        <MudTd>@(r.Promotion.AppliedAt is null ? "Waiting for its date" : "In effect")</MudTd>
+        <MudTd Style="text-align:right; white-space:nowrap;">
+            @if (_canEdit && r.Promotion.AppliedAt is null && r.Promotion.UserId != CurrentUserId)
+            {
+                @if (_confirmId == r.Promotion.PromotionId)
+                {
+                    <MudButton Size="Size.Small" Color="Color.Error" Variant="Variant.Filled" OnClick="() => DeleteAsync(r.Promotion.PromotionId)">Delete</MudButton>
+                    <MudButton Size="Size.Small" OnClick="() => _confirmId = null">Keep</MudButton>
+                }
+                else
+                {
+                    <MudIconButton Icon="@Icons.Material.Filled.Delete" Color="Color.Error" Size="Size.Small" OnClick="() => _confirmId = r.Promotion.PromotionId" />
+                }
+            }
+        </MudTd>
+    </RowTemplate>
+    <NoRecordsContent><MudText>No promotions recorded.</MudText></NoRecordsContent>
+    <PagerContent><MudTablePager PageSizeOptions="new[] { 25, 50, 100 }" /></PagerContent>
+</MudTable>
+
+@code {
+    private List<PromotionRow> _rows = new();
+    private List<EmployeeRow> _employees = new();
+    private int _employeeId;
+    private DateOnly _date;
+    private string? _title;
+    private decimal _salary;
+    private string? _reason;
+    private int? _confirmId;
+    private bool _open;
+    private bool _ready;
+    private bool _canEdit;
+    private bool _seesSalaries;
+    private bool _busy;
+    private bool _loading = true;
+
+    /// <summary>Opens the form for this employee (the button in the employee file).</summary>
+    [SupplyParameterFromQuery(Name = "employee")] public int? EmployeeFromQuery { get; set; }
+
+    private EmployeeRow? Chosen => _employees.FirstOrDefault(e => e.UserId == _employeeId);
+
+    protected override async Task OnPageInitializedAsync()
+    {
+        _ready = Schema.HrReady();
+        if (!_ready) return;
+        _canEdit = MayEdit(AppPages.HrPromotions) && MayEdit(AppPages.HrSalaries);
+        _seesSalaries = Rights.CanView(AppPages.HrSalaries);
+        await LoadAsync();
+        if (_canEdit && EmployeeFromQuery is int id && _employees.Any(e => e.UserId == id)) { New(); Choose(id); }
+    }
+
+    private async Task LoadAsync()
+    {
+        _loading = true;
+        _rows = await Hr.GetPromotionsAsync(CurrentUserId);
+        if (_canEdit) _employees = (await Hr.GetEmployeesAsync(CurrentUserId)).Where(e => e.IsActive && e.UserId != CurrentUserId).ToList();
+        _loading = false;
+    }
+
+    private void New()
+    {
+        (_open, _employeeId, _title, _salary, _reason) = (true, 0, null, 0m, null);
+        _date = new DateOnly(DateTime.Today.Year, DateTime.Today.Month, 1);
+    }
+
+    private void Choose(int id)
+    {
+        _employeeId = id;
+        _title = Chosen?.JobTitle;
+        _salary = Chosen?.Salary ?? 0m;
+    }
+
+    private async Task SaveAsync()
+    {
+        if (_busy) return;
+        _busy = true;
+        try
+        {
+            var result = await Hr.AddPromotionAsync(_employeeId, _date, _title, _salary, _reason, CurrentUserId);
+            if (!result.Ok) { Snackbar.Add(result.Error!, Severity.Error); return; }
+            Snackbar.Add(_date > DateOnly.FromDateTime(DateTime.Today) ? $"Saved. It starts on {_date:yyyy-MM-dd}." : "Promotion saved.", Severity.Success);
+            _open = false;
+            await LoadAsync();
+        }
+        finally { _busy = false; }
+    }
+
+    private async Task DeleteAsync(int id)
+    {
+        _confirmId = null;
+        var result = await Hr.DeletePromotionAsync(id, CurrentUserId);
+        if (!result.Ok) Snackbar.Add(result.Error!, Severity.Error);
+        await LoadAsync();
+    }
+}

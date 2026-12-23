@@ -1,0 +1,184 @@
+﻿@page "/reports/branch-cash"
+@attribute [Authorize(Policy = AppPages.View + AppPages.BranchCash)]
+@inherits ErbPageBase
+@inject OfficeReportService Reports
+@inject IJSRuntime JS
+
+<PageTitle>Branch cash</PageTitle>
+
+<PageHeading Icon="PageIcons.BranchCash" Class="mb-1">Branch cash</PageHeading>
+<MudText Typo="Typo.body2" Class="mb-3">
+    Each branch cash box in its own currency, from posted journal entries. A reversed entry and its reversal are both listed.
+    Cash payments and refunds that are not posted yet are listed separately.
+</MudText>
+
+<MudPaper Class="pa-3 mb-3 no-print">
+    <MudGrid>
+        <MudItem xs="12" sm="4">
+            @if (_view is { Fixed: true })
+            {
+                <MudTextField T="string" Value="@_view.Name" Label="Branch" ReadOnly="true" />
+            }
+            else
+            {
+                <MudSelect T="int" Value="_office" ValueChanged="v => OnFilterAsync(() => _office = v)" Label="Branch">
+                    <MudSelectItem T="int" Value="@Offices.AllOffices">All branches</MudSelectItem>
+                    @foreach (var o in _branches)
+                    {
+                        <MudSelectItem T="int" Value="@o.Id">@o.Name</MudSelectItem>
+                    }
+                </MudSelect>
+            }
+        </MudItem>
+        <MudItem xs="6" sm="3">
+            <MudText Typo="Typo.caption">From</MudText>
+            <InputDate TValue="DateOnly" Value="_from" ValueChanged="v => OnFilterAsync(() => _from = v)" ValueExpression="() => _from" class="date-input" />
+        </MudItem>
+        <MudItem xs="6" sm="3">
+            <MudText Typo="Typo.caption">To</MudText>
+            <InputDate TValue="DateOnly" Value="_to" ValueChanged="v => OnFilterAsync(() => _to = v)" ValueExpression="() => _to" class="date-input" />
+        </MudItem>
+        <MudItem xs="12" sm="2" Class="d-flex align-center justify-end">
+            <MudButton Variant="Variant.Outlined" Href="@CsvUrl" data-enhance-nav="false" StartIcon="@Icons.Material.Filled.Download" Class="mr-2">CSV</MudButton>
+            <MudButton Variant="Variant.Outlined" OnClick="PrintAsync" StartIcon="@Icons.Material.Filled.Print">Print</MudButton>
+        </MudItem>
+    </MudGrid>
+</MudPaper>
+
+@if (_loading || _report is null)
+{
+    <MudProgressLinear Indeterminate="true" />
+}
+else if (!_report.Allowed)
+{
+    <MudAlert Severity="Severity.Warning">Only finance officers and administrators can read this report.</MudAlert>
+}
+else if (_report.Boxes.Count == 0)
+{
+    <MudAlert Severity="Severity.Info">
+        No cash box is set up for this choice. The main office adds each branch cash account under Accounting settings.
+        The main office's own cash is in the cash and bank book under Finance reports.
+    </MudAlert>
+}
+else
+{
+    <PaperSheet Title="Branch cash" TitleAr="صناديق الفروع" FooterText="Branch cash"
+                Period="@($"{(_view is { Fixed: true } ? _view.Name : _office == Offices.AllOffices ? "All branches" : _branches.FirstOrDefault(o => o.Id == _office)?.Name)} · {_from:yyyy-MM-dd} to {_to:yyyy-MM-dd}")"
+                Signatures="@(new[] { "Prepared by", "Cash counted by", "Reviewed by" })">
+    @foreach (var box in _report.Boxes)
+    {
+        <MudPaper Class="pa-0 mb-4">
+            <MudText Typo="Typo.h6" Class="paper-section-title">@box.Office · @box.Currency</MudText>
+            <MudText Typo="Typo.caption" Class="d-block mb-2">@box.Account</MudText>
+            <div class="d-flex flex-wrap mb-2" style="gap:28px;">
+                <div><MudText Typo="Typo.caption">Opening</MudText><MudText><b>@box.Opening.ToString("N2")</b></MudText></div>
+                <div><MudText Typo="Typo.caption">Received</MudText><MudText><b>@box.Received.ToString("N2")</b></MudText></div>
+                <div><MudText Typo="Typo.caption">Paid out</MudText><MudText><b>@box.PaidOut.ToString("N2")</b></MudText></div>
+                <div>
+                    <MudText Typo="Typo.caption">Remaining on @_to.ToString("yyyy-MM-dd") (posted)</MudText>
+                    <MudText Color="@(box.Remaining < 0 ? Color.Error : Color.Default)"><b>@box.Remaining.ToString("N2")</b></MudText>
+                </div>
+            </div>
+
+            <div style="overflow-x:auto;">
+                <MudSimpleTable Dense="true" Style="min-width:1000px;">
+                    <thead>
+                        <tr>
+                            <th>Date</th><th>Entry</th><th>Type</th><th>Description</th><th>Payee</th><th>Source</th>
+                            <th style="text-align:right;">In</th><th style="text-align:right;">Out</th><th style="text-align:right;">Balance</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var m in box.Movements)
+                        {
+                            <tr>
+                                <td style="white-space:nowrap;">@m.Date.ToString("yyyy-MM-dd")</td>
+                                <td style="white-space:nowrap;">@m.JENumber</td>
+                                <td>@m.JEType</td>
+                                <td>@m.Description</td>
+                                <td>@m.Payee</td>
+                                <td style="white-space:nowrap;">@m.Source</td>
+                                <td style="text-align:right;">@(m.In == 0 ? "" : m.In.ToString("N2"))</td>
+                                <td style="text-align:right;">@(m.Out == 0 ? "" : m.Out.ToString("N2"))</td>
+                                <td style="text-align:right;">@m.Balance.ToString("N2")</td>
+                            </tr>
+                        }
+                        @if (box.Movements.Count == 0)
+                        {
+                            <tr><td colspan="9">No posted movements in this period.</td></tr>
+                        }
+                    </tbody>
+                </MudSimpleTable>
+            </div>
+
+            <MudText Typo="Typo.subtitle1" Class="mt-4">Waiting to be posted (all dates)</MudText>
+            @if (box.Pending.Count == 0)
+            {
+                <MudText Typo="Typo.body2">Nothing is waiting.</MudText>
+            }
+            else
+            {
+                <div style="overflow-x:auto;">
+                    <MudSimpleTable Dense="true" Style="min-width:700px;">
+                        <thead>
+                            <tr><th>Date</th><th>Document</th><th>What</th><th>Payee</th><th style="text-align:right;">In</th><th style="text-align:right;">Out</th></tr>
+                        </thead>
+                        <tbody>
+                            @foreach (var p in box.Pending)
+                            {
+                                <tr>
+                                    <td style="white-space:nowrap;">@p.Date.ToString("yyyy-MM-dd")</td>
+                                    <td style="white-space:nowrap;">@p.Number</td>
+                                    <td>@p.What</td>
+                                    <td>@p.Payee</td>
+                                    <td style="text-align:right;">@(p.In == 0 ? "" : p.In.ToString("N2"))</td>
+                                    <td style="text-align:right;">@(p.Out == 0 ? "" : p.Out.ToString("N2"))</td>
+                                </tr>
+                            }
+                        </tbody>
+                    </MudSimpleTable>
+                </div>
+            }
+            <MudText Class="mt-2">
+                Posted balance, all dates: <b>@box.PostedBalance.ToString("N2")</b> ·
+                Expected cash in the box now: <b>@box.ExpectedNow.ToString("N2") @box.Currency</b>
+            </MudText>
+            <MudText Typo="Typo.caption">Expected = posted balance, less payments and plus refunds that are waiting. Money sent to the branch shows only after it is posted.</MudText>
+        </MudPaper>
+    }
+    </PaperSheet>
+}
+
+@code {
+    private CashReport? _report;
+    private OfficeView? _view;
+    private List<OfficeOption> _branches = new();
+    private int _office = Offices.AllOffices;
+    private DateOnly _from = new(DateTime.Today.Year, 1, 1);
+    private DateOnly _to = DateOnly.FromDateTime(DateTime.Today);
+    private bool _loading = true;
+
+    protected override async Task OnPageInitializedAsync()
+    {
+        _view = await Reports.GetViewAsync(CurrentUserId, _office);
+        if (!_view.Fixed) _branches = await Reports.GetBranchesAsync();
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        _loading = true;
+        _report = await Reports.GetCashAsync(new CashReportFilter(_from, _to, _office), CurrentUserId);
+        _loading = false;
+    }
+
+    private async Task OnFilterAsync(Action apply)
+    {
+        apply();
+        await LoadAsync();
+    }
+
+    private string CsvUrl => $"/reports/branch-cash.csv?fromDate={_from:yyyy-MM-dd}&toDate={_to:yyyy-MM-dd}&office={_office}";
+
+    private async Task PrintAsync() => await JS.InvokeVoidAsync("print");
+}

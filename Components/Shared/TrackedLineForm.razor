@@ -1,0 +1,107 @@
+@* alter_35: add or change a tracked line (a line of the tracker without a budget line of its own). Reporting only. *@
+@inject ActivityTrackingService Tracking
+@inject ISnackbar Snackbar
+
+<MudPaper Class="pa-3 mb-2 trk-line-form" Elevation="2">
+    <div class="d-flex align-center flex-wrap" style="gap:8px;">
+        <b>@(Existing is null ? "Add tracked line" : "Change tracked line " + Existing.Code)</b>
+        <span class="cap">A line to follow without a budget line of its own: no money, no procurement stage. Plan, status, progress, followers, notes,
+            reports, issues and indicators work as for budget lines.</span>
+        <span class="cap" lang="ar" dir="rtl">بند متابعة بدون بند موازنة: بدون مبالغ أو مراحل شراء.</span>
+    </div>
+    <div class="trk-form-grid mt-2">
+        <label class="cap">Code *
+            <input class="act-in" id="tl-code" maxlength="@ActivityTrackingService.MaxTrackedCodeLength" value="@_in.Code" @onchange="e => _in.Code = e.Value?.ToString() ?? string.Empty" />
+        </label>
+        <label class="cap wide">Description *
+            <input class="act-in wide" id="tl-desc" maxlength="@ActivityTrackingService.MaxTrackedDescriptionLength" value="@_in.Description" @onchange="e => _in.Description = e.Value?.ToString() ?? string.Empty" />
+        </label>
+        <label class="cap">Output (group 1)
+            <input class="act-in" id="tl-g1" list="tl-groups-1" maxlength="150" value="@_in.G1" @onchange="e => _in.G1 = e.Value?.ToString() ?? string.Empty" placeholder="existing or new" />
+        </label>
+        <label class="cap">Activity (group 2)
+            <input class="act-in" id="tl-g2" list="tl-groups-2" maxlength="150" value="@_in.G2" @onchange="e => _in.G2 = e.Value?.ToString() ?? string.Empty" />
+        </label>
+        <label class="cap">Sub-activity (group 3)
+            <input class="act-in" id="tl-g3" list="tl-groups-3" maxlength="150" value="@_in.G3" @onchange="e => _in.G3 = e.Value?.ToString() ?? string.Empty" />
+        </label>
+        <datalist id="tl-groups-1">@foreach (var g in Groups.Select(g => g.G1).Distinct()) { <option value="@g"></option> }</datalist>
+        <datalist id="tl-groups-2">@foreach (var g in Groups.Where(g => Same(g.G1, _in.G1) && g.G2.Length > 0).Select(g => g.G2).Distinct()) { <option value="@g"></option> }</datalist>
+        <datalist id="tl-groups-3">@foreach (var g in Groups.Where(g => Same(g.G1, _in.G1) && Same(g.G2, _in.G2) && g.G3.Length > 0).Select(g => g.G3).Distinct()) { <option value="@g"></option> }</datalist>
+        <label class="cap">Budget line (optional, for reference)
+            <select class="act-in" id="tl-budget" value="@(_in.BudgetLineId?.ToString() ?? "")" @onchange="e => _in.BudgetLineId = int.TryParse(e.Value?.ToString(), out var v) ? v : null">
+                <option value="">(none)</option>
+                @foreach (var b in BudgetLines)
+                {
+                    <option value="@b.LineKey">@b.Code - @b.Title</option>
+                }
+            </select>
+        </label>
+        <label class="cap">Target (optional)
+            <input type="number" min="0" step="0.01" class="act-in num" id="tl-target" value="@(_in.TargetQuantity?.ToString(System.Globalization.CultureInfo.InvariantCulture))"
+                   @onchange="e => _in.TargetQuantity = decimal.TryParse(e.Value?.ToString(), System.Globalization.NumberStyles.Number, System.Globalization.CultureInfo.InvariantCulture, out var v) ? v : null" />
+        </label>
+        <label class="cap">Unit
+            <select class="act-in" id="tl-unit" value="@(_in.UnitId?.ToString() ?? "")" @onchange="e => _in.UnitId = int.TryParse(e.Value?.ToString(), out var v) ? v : null">
+                <option value="">(none)</option>
+                @foreach (var u in Units)
+                {
+                    <option value="@u.UnitId">@u.UnitName</option>
+                }
+            </select>
+        </label>
+        <label class="cap wide">Note
+            <input class="act-in wide" id="tl-note" maxlength="@ActivityTrackingService.MaxTrackedNoteLength" value="@_in.Note" @onchange="e => _in.Note = e.Value?.ToString()" />
+        </label>
+    </div>
+    @if (_in.BudgetLineId is not null)
+    {
+        <div class="cap mt-1">The budget line's money is shown on this line for reference only: it is never added up again, and nothing on the budget line changes.</div>
+    }
+    <div class="d-flex align-center flex-wrap mt-2" style="gap:8px;">
+        <MudButton Size="Size.Small" Variant="Variant.Filled" Color="Color.Primary" Disabled="_busy" OnClick="SaveAsync">@(Existing is null ? "Add line" : "Save")</MudButton>
+        <MudButton Size="Size.Small" Variant="Variant.Text" OnClick="OnCancel">Cancel</MudButton>
+    </div>
+</MudPaper>
+
+@code {
+    [Parameter, EditorRequired] public int ProjectId { get; set; }
+    [Parameter, EditorRequired] public int UserId { get; set; }
+    /// <summary>The tracked line to change; null to add one.</summary>
+    [Parameter] public ProjectTrackedLine? Existing { get; set; }
+    /// <summary>The project's budget lines, to link one.</summary>
+    [Parameter] public List<TrackerLine> BudgetLines { get; set; } = new();
+    [Parameter] public List<GroupPath> Groups { get; set; } = new();
+    [Parameter] public List<UnitOfMeasure> Units { get; set; } = new();
+    /// <summary>The new or changed line's key.</summary>
+    [Parameter] public EventCallback<int> OnSaved { get; set; }
+    [Parameter] public EventCallback OnCancel { get; set; }
+
+    private TrackedLineInput _in = new();
+    private int? _for;
+    private bool _busy;
+
+    protected override void OnParametersSet()
+    {
+        var key = Existing?.TrackedLineId ?? 0;
+        if (_for == key) return;
+        _for = key;
+        _in = Existing is null ? new TrackedLineInput() : TrackedLineInput.From(Existing);
+    }
+
+    private static bool Same(string a, string b) => string.Equals(a.Trim(), (b ?? "").Trim(), StringComparison.OrdinalIgnoreCase);
+
+    private async Task SaveAsync()
+    {
+        if (_busy) return;
+        _busy = true;
+        try
+        {
+            var (result, key) = await Tracking.SaveTrackedLineAsync(ProjectId, _in, UserId);
+            if (!result.Ok) { Snackbar.Add(result.Error!, Severity.Error); return; }
+            Snackbar.Add(Existing is null ? $"Tracked line {_in.Code.Trim()} added." : $"Tracked line {_in.Code.Trim()} saved.", Severity.Success);
+            await OnSaved.InvokeAsync(key);
+        }
+        finally { _busy = false; }
+    }
+}

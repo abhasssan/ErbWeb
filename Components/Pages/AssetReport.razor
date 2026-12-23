@@ -1,0 +1,193 @@
+﻿@page "/reports/assets"
+@attribute [Authorize(Policy = AppPages.View + AppPages.AssetReport)]
+@inherits ErbPageBase
+@inject AssetService AssetSvc
+@inject MasterDataService Master
+@inject IJSRuntime JS
+
+<PageTitle>Asset report</PageTitle>
+
+<PageHeading Icon="PageIcons.AssetReport" Class="mb-1">Asset report</PageHeading>
+<MudText Typo="Typo.body2" Class="mb-4">
+    Amounts in @_baseCurrency use the exchange rate saved on each asset. Depreciation is an estimate
+    (straight line by month from the purchase date); it is for information and creates no journal entry.
+</MudText>
+
+<MudPaper Class="pa-3 mb-4 no-print">
+    <MudGrid>
+        <MudItem xs="12" sm="6" md="2">
+            <MudSelect T="string" Value="_status" ValueChanged="v => OnFilterAsync(() => _status = v)" Label="Status">
+                <MudSelectItem T="string" Value="@("InUse")">In use (active or in repair)</MudSelectItem>
+                <MudSelectItem T="string" Value="@("")">All, including disposed</MudSelectItem>
+                @foreach (var s in AssetService.Statuses)
+                {
+                    <MudSelectItem T="string" Value="@s">@s</MudSelectItem>
+                }
+            </MudSelect>
+        </MudItem>
+        <MudItem xs="12" sm="6" md="3">
+            <MudSelect T="int" Value="_categoryId" ValueChanged="v => OnFilterAsync(() => _categoryId = v)" Label="Category">
+                <MudSelectItem T="int" Value="0">All categories</MudSelectItem>
+                @foreach (var c in _categories)
+                {
+                    <MudSelectItem T="int" Value="@c.CategoryId">@c.CategoryName</MudSelectItem>
+                }
+            </MudSelect>
+        </MudItem>
+        <MudItem xs="12" sm="6" md="3">
+            <MudSelect T="int" Value="_projectId" ValueChanged="v => OnFilterAsync(() => _projectId = v)" Label="Project">
+                <MudSelectItem T="int" Value="0">All projects</MudSelectItem>
+                @foreach (var p in _projects)
+                {
+                    <MudSelectItem T="int" Value="@p.ProjectId">@p.ProjectCode - @p.ProjectName</MudSelectItem>
+                }
+            </MudSelect>
+        </MudItem>
+        <MudItem xs="12" sm="6" md="2">
+            <MudSelect T="int" Value="_locationId" ValueChanged="v => OnFilterAsync(() => _locationId = v)" Label="Location">
+                <MudSelectItem T="int" Value="0">All locations</MudSelectItem>
+                @foreach (var l in _locations)
+                {
+                    <MudSelectItem T="int" Value="@l.LocationId">@l.LocationName</MudSelectItem>
+                }
+            </MudSelect>
+        </MudItem>
+        <MudItem xs="12" md="2" Class="d-flex align-center justify-end">
+            <MudButton Variant="Variant.Outlined" Href="@CsvUrl" data-enhance-nav="false"
+                       StartIcon="@Icons.Material.Filled.Download" IconColor="Color.Success" Class="mr-2">CSV</MudButton>
+            <MudButton Variant="Variant.Outlined" OnClick="PrintAsync"
+                       StartIcon="@Icons.Material.Filled.Print" IconColor="Color.Info">Print</MudButton>
+        </MudItem>
+    </MudGrid>
+</MudPaper>
+
+<PaperSheet Landscape="true" Title="Asset report" TitleAr="تقرير الأصول" FooterText="Asset register" Period="@($"Status: {(string.IsNullOrEmpty(_status) ? "all" : _status)} · amounts in {_baseCurrency} · depreciation is an estimate")">
+<MudGrid Class="mb-4 paper-tiles">
+    <MudItem xs="6" md="3">
+        <MudPaper Class="pa-3"><MudText Typo="Typo.caption">Assets</MudText><MudText Typo="Typo.h5">@_items.Count</MudText></MudPaper>
+    </MudItem>
+    <MudItem xs="6" md="3">
+        <MudPaper Class="pa-3"><MudText Typo="Typo.caption">Total cost (@_baseCurrency)</MudText><MudText Typo="Typo.h5">@_items.Sum(a => a.CostBase).ToString("N2")</MudText></MudPaper>
+    </MudItem>
+    <MudItem xs="6" md="3">
+        <MudPaper Class="pa-3"><MudText Typo="Typo.caption">Accumulated depreciation, estimate (@_baseCurrency)</MudText><MudText Typo="Typo.h5">@_items.Sum(a => a.CostBase - a.NetBookValueBase).ToString("N2")</MudText></MudPaper>
+    </MudItem>
+    <MudItem xs="6" md="3">
+        <MudPaper Class="pa-3"><MudText Typo="Typo.caption">Net book value, estimate (@_baseCurrency)</MudText><MudText Typo="Typo.h5">@_items.Sum(a => a.NetBookValueBase).ToString("N2")</MudText></MudPaper>
+    </MudItem>
+</MudGrid>
+
+<MudText Typo="Typo.h6" Class="mb-2 paper-section-title">By category</MudText>
+<MudTable Items="ByCategory" Dense="true" Hover="true" Class="mb-6" Loading="_loading">
+    <HeaderContent>
+        <MudTh>Category</MudTh>
+        <MudTh Style="text-align:right;">Assets</MudTh>
+        <MudTh Style="text-align:right;">Cost (@_baseCurrency)</MudTh>
+        <MudTh Style="text-align:right;">Net book value (@_baseCurrency)</MudTh>
+    </HeaderContent>
+    <RowTemplate Context="g">
+        <MudTd DataLabel="Category">@g.Category</MudTd>
+        <MudTd DataLabel="Assets" Style="text-align:right;">@g.Count</MudTd>
+        <MudTd DataLabel="Cost" Style="text-align:right;">@g.Cost.ToString("N2")</MudTd>
+        <MudTd DataLabel="Net book value" Style="text-align:right;">@g.Nbv.ToString("N2")</MudTd>
+    </RowTemplate>
+    <NoRecordsContent><MudText>No assets match these filters.</MudText></NoRecordsContent>
+</MudTable>
+
+<MudText Typo="Typo.h6" Class="mb-2 paper-section-title">All assets</MudText>
+<MudTable Items="_items" Dense="true" Hover="true" Loading="_loading" Breakpoint="Breakpoint.None">
+    <HeaderContent>
+        <MudTh>Tag</MudTh>
+        <MudTh>Name</MudTh>
+        <MudTh>Category</MudTh>
+        <MudTh>Location</MudTh>
+        <MudTh>Custodian</MudTh>
+        <MudTh>Project</MudTh>
+        <MudTh>Status</MudTh>
+        <MudTh>Purchased</MudTh>
+        <MudTh>Cur.</MudTh>
+        <MudTh Style="text-align:right;">Cost</MudTh>
+        <MudTh Style="text-align:right;">Cost (@_baseCurrency)</MudTh>
+        <MudTh Style="text-align:right;">Life (months)</MudTh>
+        <MudTh Style="text-align:right;">Net book value (@_baseCurrency)</MudTh>
+    </HeaderContent>
+    <RowTemplate Context="a">
+        <MudTd DataLabel="Tag">@a.AssetTag</MudTd>
+        <MudTd DataLabel="Name">@a.AssetName</MudTd>
+        <MudTd DataLabel="Category">@a.CategoryName</MudTd>
+        <MudTd DataLabel="Location">@a.LocationName</MudTd>
+        <MudTd DataLabel="Custodian">@a.CustodianName</MudTd>
+        <MudTd DataLabel="Project">@a.ProjectCode</MudTd>
+        <MudTd DataLabel="Status">@a.Status</MudTd>
+        <MudTd DataLabel="Purchased">@a.PurchaseDate.ToString("yyyy-MM-dd")</MudTd>
+        <MudTd DataLabel="Currency">@a.Currency</MudTd>
+        <MudTd DataLabel="Cost" Style="text-align:right;">@a.Cost.ToString("N2")</MudTd>
+        <MudTd DataLabel="Cost base" Style="text-align:right;">@a.CostBase.ToString("N2")</MudTd>
+        <MudTd DataLabel="Life" Style="text-align:right;">@(a.UsefulLifeMonths?.ToString() ?? "-")</MudTd>
+        <MudTd DataLabel="Net book value" Style="text-align:right;">@a.NetBookValueBase.ToString("N2")</MudTd>
+    </RowTemplate>
+    <NoRecordsContent><MudText>No assets match these filters.</MudText></NoRecordsContent>
+    <PagerContent><MudTablePager Class="no-print" /></PagerContent>
+</MudTable>
+</PaperSheet>
+
+@code {
+    private List<AssetReportRow> _items = new();
+    private List<AssetCategory> _categories = new();
+    private List<Project> _projects = new();
+    private List<Location> _locations = new();
+    private string _baseCurrency = "USD";
+    private string _status = "InUse";
+    private int _categoryId;
+    private int _projectId;
+    private int _locationId;
+    private bool _loading = true;
+
+    private sealed record CategoryTotal(string Category, int Count, decimal Cost, decimal Nbv);
+
+    private IEnumerable<CategoryTotal> ByCategory => _items
+        .GroupBy(a => a.CategoryName)
+        .OrderBy(g => g.Key)
+        .Select(g => new CategoryTotal(g.Key, g.Count(), g.Sum(a => a.CostBase), g.Sum(a => a.NetBookValueBase)));
+
+    private string CsvUrl
+    {
+        get
+        {
+            var query = new List<string>();
+            if (!string.IsNullOrEmpty(_status)) query.Add("status=" + Uri.EscapeDataString(_status));
+            if (_categoryId > 0) query.Add($"categoryId={_categoryId}");
+            if (_projectId > 0) query.Add($"projectId={_projectId}");
+            if (_locationId > 0) query.Add($"locationId={_locationId}");
+            return "/reports/assets.csv" + (query.Count > 0 ? "?" + string.Join("&", query) : "");
+        }
+    }
+
+    protected override async Task OnPageInitializedAsync()
+    {
+        _categories = await AssetSvc.GetCategoriesAsync();
+        _projects = await Master.GetProjectsAsync();
+        _locations = await MyLocationsAsync(await Master.GetLocationsAsync());
+        _baseCurrency = await AssetSvc.GetBaseCurrencyAsync();
+        await LoadAsync();
+    }
+
+    private async Task OnFilterAsync(Action apply)
+    {
+        apply();
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        _loading = true;
+        _items = await AssetSvc.GetAssetsAsync(new AssetFilter(
+            string.IsNullOrEmpty(_status) ? null : _status,
+            _categoryId > 0 ? _categoryId : null,
+            _projectId > 0 ? _projectId : null,
+            _locationId > 0 ? _locationId : null), CurrentUserId);
+        _loading = false;
+    }
+
+    private async Task PrintAsync() => await JS.InvokeVoidAsync("print");
+}

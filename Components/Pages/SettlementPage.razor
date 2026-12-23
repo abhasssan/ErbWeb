@@ -1,0 +1,12 @@
+@page "/settlements/new"
+@page "/settlements/{Id:int}"
+@attribute [Authorize]
+
+<SettlementForm Id="Id" AdvanceId="AdvanceQuery" />
+
+@code {
+    [Parameter] public int Id { get; set; }
+
+    [SupplyParameterFromQuery(Name = "advance")]
+    public int? AdvanceQuery { get; set; }
+}

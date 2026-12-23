@@ -1,0 +1,90 @@
+@* Signature boxes at the foot of a printed document (inside PaperSheet).
+   One box per step of the latest approval route, with the signer's name, signature image and date;
+   steps not signed yet show an empty line. Extra boxes (e.g. "Paid by", "Received by") are signed by hand. *@
+@inject WorkflowService Workflow
+
+<section class="paper-signatures" aria-label="Signatures">
+    @foreach (var b in _boxes)
+    {
+        <div class="paper-sig">
+            <div class="paper-sig-role">@b.Role</div>
+            <div class="paper-sig-ink">
+                @if (b.Image is { Length: > 0 })
+                {
+                    <img alt="@($"Signature of {b.Name}")" src="data:image/png;base64,@Convert.ToBase64String(b.Image)" />
+                }
+                else if (b.Note is not null)
+                {
+                    <span class="paper-sig-note">@b.Note</span>
+                }
+            </div>
+            <div class="paper-sig-line"><span>Name</span><b>@b.Name</b></div>
+            <div class="paper-sig-line"><span>Date</span><b>@b.Date?.ToString("yyyy-MM-dd")</b></div>
+        </div>
+    }
+</section>
+
+@code {
+    [Parameter] public string? Kind { get; set; }
+    [Parameter] public int DocumentId { get; set; }
+    [Parameter] public int Version { get; set; }
+    /// <summary>Used for the first box when the document has no approval route yet.</summary>
+    [Parameter] public string? PreparedBy { get; set; }
+    [Parameter] public DateTime? PreparedOn { get; set; }
+    [Parameter] public string[]? Extra { get; set; }
+    /// <summary>Signers known without an approval route (e.g. a journal entry's preparer and poster); replaces the default first box.</summary>
+    [Parameter] public IEnumerable<PaperSigner>? Signers { get; set; }
+
+    private sealed record Box(string Role, string? Name, DateTime? Date, byte[]? Image, string? Note);
+    private List<Box> _boxes = new();
+    private (string?, int, int)? _loaded;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        var key = (Kind, DocumentId, Version);
+        if (_loaded == key && _boxes.Count > 0) { Rebuild(_lastSteps); return; }
+        _loaded = key;
+        _lastSteps = new();
+        if (!string.IsNullOrWhiteSpace(Kind) && DocumentId > 0)
+        {
+            var trail = await Workflow.GetTrailAsync(Kind, DocumentId);
+            if (trail.Tasks.Count > 0)
+            {
+                var lastInstance = trail.Tasks.Max(t => t.InstanceId);
+                // the latest task of each step of the latest route (a step returned for changes is asked again)
+                _lastSteps = trail.Tasks.Where(t => t.InstanceId == lastInstance)
+                    .GroupBy(t => t.StepOrder).OrderBy(g => g.Key).Select(g => g.Last()).ToList();
+            }
+        }
+        Rebuild(_lastSteps);
+    }
+
+    private List<TrailTask> _lastSteps = new();
+
+    private void Rebuild(List<TrailTask> steps)
+    {
+        var boxes = new List<Box>();
+        if (Signers is not null)
+        {
+            boxes.AddRange(Signers.Select(s => new Box(s.Role, s.Name, s.Date, s.Image, s.Note)));
+        }
+        else if (steps.Count == 0)
+        {
+            boxes.Add(new Box("Prepared by", PreparedBy, PreparedOn, null, null));
+            if (!string.IsNullOrWhiteSpace(Kind)) boxes.Add(new Box("Approved by", null, null, null, null));
+        }
+        foreach (var t in steps)
+        {
+            var signed = t.Status == "Approved";
+            var note = t.Status switch
+            {
+                "Approved" => null,
+                "Pending" => "Waiting",
+                _ => t.Status
+            };
+            boxes.Add(new Box(t.StepName, t.AssignedTo, signed ? t.SignedAt ?? t.CompletedAt : null, signed ? t.SignatureImage : null, note));
+        }
+        foreach (var e in Extra ?? []) boxes.Add(new Box(e, null, null, null, null));
+        _boxes = boxes;
+    }
+}

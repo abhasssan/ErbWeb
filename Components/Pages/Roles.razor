@@ -1,0 +1,277 @@
+@page "/roles"
+@attribute [Authorize(Roles = "Administrator")]
+@inherits ErbPageBase
+@inject MasterDataService Data
+@inject ISnackbar Snackbar
+@inject SchemaStatus Schema
+
+<PageTitle>Roles</PageTitle>
+
+<PageHeading Icon="PageIcons.Roles" Class="mb-4">Roles</PageHeading>
+
+<MudAlert Severity="Severity.Info" Class="mb-4">
+    Roles decide who can act on each approval step. Administrator, Finance Officer and Procurement Officer
+    are built in and cannot be renamed or deleted. Administrator is for running the system only and must not
+    be used as an approval step; a person who both administers and approves needs two accounts.
+</MudAlert>
+
+@if (_form is not null)
+{
+    <MudPaper Class="pa-4 mb-4">
+        <MudText Typo="Typo.h6" Class="mb-2">@(_form.RoleId == 0 ? "New role" : "Edit role")</MudText>
+        <EditForm Model="_form" OnValidSubmit="SaveAsync">
+            <MudGrid>
+                <MudItem xs="12" sm="6">
+                    <MudTextField @bind-Value="_form.RoleName" Label="Role name"
+                                  ReadOnly="@(_form.RoleId != 0 && MasterDataService.IsProtectedRole(_form.RoleName))" />
+                </MudItem>
+                <MudItem xs="12">
+                    <MudButton ButtonType="ButtonType.Submit" Variant="Variant.Filled" Color="Color.Primary" Class="mr-2">Save</MudButton>
+                    <MudButton Variant="Variant.Text" OnClick="Cancel">Cancel</MudButton>
+                </MudItem>
+            </MudGrid>
+        </EditForm>
+    </MudPaper>
+}
+
+<MudTable Items="_items" Dense="true" Hover="true" Loading="_loading">
+    <ToolBarContent>
+        <MudText Typo="Typo.h6">All roles</MudText>
+        <MudSpacer />
+        <MudButton Variant="Variant.Filled" Color="Color.Primary" StartIcon="@Icons.Material.Filled.Add"
+                   OnClick="New">New role</MudButton>
+    </ToolBarContent>
+    <HeaderContent>
+        <MudTh>Role</MudTh>
+        <MudTh>Type</MudTh>
+        <MudTh></MudTh>
+    </HeaderContent>
+    <RowTemplate Context="r">
+        <MudTd DataLabel="Role">@r.RoleName</MudTd>
+        <MudTd DataLabel="Type">@(MasterDataService.IsProtectedRole(r.RoleName) ? "Built in" : "Custom")</MudTd>
+        <MudTd Style="text-align:right; white-space:nowrap;">
+            @if (_confirmDeleteId == r.RoleId)
+            {
+                <MudButton Size="Size.Small" Color="Color.Error" Variant="Variant.Filled"
+                           OnClick="() => DeleteAsync(r.RoleId)">Confirm delete</MudButton>
+                <MudButton Size="Size.Small" OnClick="() => _confirmDeleteId = null">Keep</MudButton>
+            }
+            else
+            {
+                <MudButton Size="Size.Small" Variant="@(_accessRole?.RoleId == r.RoleId ? Variant.Filled : Variant.Outlined)" Color="Color.Primary"
+                           StartIcon="@Icons.Material.Filled.Checklist" Class="mr-1" OnClick="() => OpenAccessAsync(r)">Pages</MudButton>
+                <MudIconButton Icon="@Icons.Material.Filled.Edit" Color="Color.Warning" Size="Size.Small" OnClick="() => Edit(r)" />
+                @if (!MasterDataService.IsProtectedRole(r.RoleName))
+                {
+                    <MudIconButton Icon="@Icons.Material.Filled.Delete" Color="Color.Error" Size="Size.Small" OnClick="() => _confirmDeleteId = r.RoleId" />
+                }
+            }
+        </MudTd>
+    </RowTemplate>
+</MudTable>
+
+@* ------------------------------------------------------------ page access of one role (table RolePageAccess, alter_26) *@
+@if (_accessRole is not null)
+{
+    <MudPaper Class="pa-4 mt-4">
+        <div class="d-flex align-center flex-wrap" style="gap:8px;">
+            <MudText Typo="Typo.h6">Pages of @_accessRole.RoleName</MudText>
+            <MudSpacer />
+            @if (!_accessIsAdmin && !_accessMissing)
+            {
+                <MudButton Size="Size.Small" Variant="Variant.Text" OnClick="() => SetAll(PageLevel.View)">View all</MudButton>
+                <MudButton Size="Size.Small" Variant="Variant.Text" OnClick="() => SetAll(PageLevel.None)">Clear all</MudButton>
+                <MudButton Size="Size.Small" Variant="Variant.Text" OnClick="ResetDefaults" Disabled="@(!AppPages.All.Any(p => p.DefaultEdit.Contains(_accessRole.RoleName) || p.DefaultView.Contains(_accessRole.RoleName)))">Built-in ticks</MudButton>
+                <MudButton Variant="Variant.Filled" Color="Color.Primary" StartIcon="@Icons.Material.Filled.Save" OnClick="SaveAccessAsync"
+                           Disabled="@(_savingAccess || !_accessChanged)">Save ticks</MudButton>
+            }
+            <MudButton Variant="Variant.Text" OnClick="CloseAccess">Close</MudButton>
+        </div>
+
+        @if (_accessIsAdmin)
+        {
+            <MudAlert Severity="Severity.Info" Class="mt-3">The Administrator role always has every page, including the Administration pages. Its ticks cannot be changed.</MudAlert>
+        }
+        else if (_accessMissing)
+        {
+            <MudAlert Severity="Severity.Warning" Class="mt-3">
+                The ticks are kept in the table RolePageAccess, which this database does not have yet. Take a backup, run
+                Database\upgrade_scripts\ngo_procurement_alter_26_role_page_access.sql, then restart the app.
+                Until then every role has the built-in ticks.
+            </MudAlert>
+        }
+        else
+        {
+            <MudText Typo="Typo.body2" Class="mt-2 mb-2">
+                <b>View</b>: the page is in the menu and opens, without its New, Edit and Delete buttons.
+                <b>Edit</b>: also the buttons; on a document list it means the person may start new documents.
+                No tick: the page is hidden from the menu and refused when its address is typed.
+                A document sent to someone for approval always opens for them from the Inbox, and the approval routes still decide who signs.
+                A user sees the change at the next page they open (within a minute).
+            </MudText>
+            <MudSimpleTable Dense="true" Hover="true" Style="max-width:760px;">
+                <thead>
+                    <tr><th>Section</th><th>Page</th><th style="text-align:center; width:90px;">View</th><th style="text-align:center; width:90px;">Edit</th></tr>
+                </thead>
+                <tbody>
+                    @foreach (var group in AppPages.All.GroupBy(p => p.Section))
+                    {
+                        var first = true;
+                        foreach (var pg in group)
+                        {
+                            var level = _ticks.GetValueOrDefault(pg.Key, PageLevel.None);
+                            <tr>
+                                <td>@(first ? group.Key : "")</td>
+                                <td>@pg.Title <span class="nav-ar muted" lang="ar" dir="rtl" style="display:inline; margin-inline-start:6px;">@pg.TitleAr</span></td>
+                                <td style="text-align:center;">
+                                    <MudCheckBox T="bool" Value="@(level >= PageLevel.View)" ValueChanged="@(v => SetLevel(pg, v ? PageLevel.View : PageLevel.None))"
+                                                 Dense="true" Color="Color.Primary" />
+                                </td>
+                                <td style="text-align:center;">
+                                    @if (pg.HasEdit)
+                                    {
+                                        <MudCheckBox T="bool" Value="@(level == PageLevel.Edit)" ValueChanged="@(v => SetLevel(pg, v ? PageLevel.Edit : PageLevel.View))"
+                                                     Dense="true" Color="Color.Success" />
+                                    }
+                                    else if (pg.Key == AppPages.AllProjects)
+                                    {
+                                        <span class="muted" title="Not a page: a permission of the tracking tools">-</span>
+                                    }
+                                    else
+                                    {
+                                        <span class="muted" title="A report: view only">-</span>
+                                    }
+                                </td>
+                            </tr>
+                            first = false;
+                        }
+                    }
+                </tbody>
+            </MudSimpleTable>
+            <MudText Typo="Typo.caption" Class="d-block mt-2">
+                A tick shows a page; it does not give a role's powers. Only a finance officer pays and posts vouchers, the approval routes decide
+                who approves, and the location rule still limits branch users.
+            </MudText>
+        }
+    </MudPaper>
+}
+
+@code {
+    private List<Role> _items = new();
+    private Role? _form;
+    private bool _loading = true;
+    private int? _confirmDeleteId;
+
+    protected override async Task OnPageInitializedAsync() => await LoadAsync();
+
+    private async Task LoadAsync()
+    {
+        _loading = true;
+        _items = await Data.GetRolesAsync();
+        _loading = false;
+    }
+
+    private void New() => _form = new Role { RoleName = "" };
+
+    private void Edit(Role r) => _form = new Role { RoleId = r.RoleId, RoleName = r.RoleName };
+
+    private void Cancel() => _form = null;
+
+    private async Task SaveAsync()
+    {
+        if (_form is null) return;
+        var result = await Data.SaveRoleAsync(_form);
+        if (!result.Ok) { Snackbar.Add(result.Error!, Severity.Error); return; }
+        Snackbar.Add("Role saved.", Severity.Success);
+        _form = null;
+        await LoadAsync();
+    }
+
+    private async Task DeleteAsync(int id)
+    {
+        _confirmDeleteId = null;
+        var result = await Data.DeleteRoleAsync(id);
+        if (!result.Ok) { Snackbar.Add(result.Error!, Severity.Error); return; }
+        Snackbar.Add("Role deleted.", Severity.Success);
+        if (_accessRole?.RoleId == id) CloseAccess();
+        PageAccess.Forget();
+        await LoadAsync();
+    }
+
+    // ------------------------------------------------------------ page ticks
+
+    private Role? _accessRole;
+    private bool _accessIsAdmin;
+    /// <summary>alter_26 has not run: no RolePageAccess table.</summary>
+    private bool _accessMissing;
+    private Dictionary<string, PageLevel> _ticks = new(StringComparer.OrdinalIgnoreCase);
+    private bool _accessChanged;
+    private bool _savingAccess;
+
+    private async Task OpenAccessAsync(Role role)
+    {
+        if (_accessChanged && _accessRole is not null && _accessRole.RoleId != role.RoleId)
+            Snackbar.Add($"The ticks of {_accessRole.RoleName} were not saved.", Severity.Warning);
+        _accessRole = role;
+        _accessIsAdmin = string.Equals(role.RoleName, AppPages.AdminRole, StringComparison.OrdinalIgnoreCase);
+        _accessChanged = false;
+        _ticks = new(StringComparer.OrdinalIgnoreCase);
+        _accessMissing = Schema.Missing.Any(s => s.Contains("alter_26", StringComparison.OrdinalIgnoreCase));
+        if (_accessIsAdmin || _accessMissing) return;
+        try
+        {
+            _ticks = await PageAccess.GetRoleAsync(role.RoleId);
+        }
+        catch (Exception)
+        {
+            _accessMissing = true;   // the table is not there (the script was not run since the app started)
+        }
+    }
+
+    private void CloseAccess()
+    {
+        _accessRole = null;
+        _accessChanged = false;
+    }
+
+    private void SetLevel(AppPages.PageInfo page, PageLevel level)
+    {
+        if (!page.HasEdit && level == PageLevel.Edit) level = PageLevel.View;
+        if (level == PageLevel.None) _ticks.Remove(page.Key); else _ticks[page.Key] = level;
+        _accessChanged = true;
+    }
+
+    private void SetAll(PageLevel level)
+    {
+        // "View all" opens every page but does not give "See all projects": that one is ticked on its own
+        foreach (var page in AppPages.All.Where(p => level == PageLevel.None || p.Key != AppPages.AllProjects)) SetLevel(page, level);
+    }
+
+    /// <summary>The ticks the built-in role starts with (as alter_26 inserts them).</summary>
+    private void ResetDefaults()
+    {
+        if (_accessRole is null) return;
+        _ticks = PageAccess.Defaults().GetValueOrDefault(_accessRole.RoleName) is { } d
+            ? new Dictionary<string, PageLevel>(d, StringComparer.OrdinalIgnoreCase)
+            : new(StringComparer.OrdinalIgnoreCase);
+        _accessChanged = true;
+    }
+
+    private async Task SaveAccessAsync()
+    {
+        if (_accessRole is null) return;
+        _savingAccess = true;
+        try
+        {
+            var result = await PageAccess.SaveRoleAsync(_accessRole.RoleId, _ticks);
+            if (!result.Ok) { Snackbar.Add(result.Error!, Severity.Error); return; }
+            Snackbar.Add($"Pages of {_accessRole.RoleName} saved.", Severity.Success);
+            _accessChanged = false;
+            _ticks = await PageAccess.GetRoleAsync(_accessRole.RoleId);
+        }
+        finally
+        {
+            _savingAccess = false;
+        }
+    }
+}

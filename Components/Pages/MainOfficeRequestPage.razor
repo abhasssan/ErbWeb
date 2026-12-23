@@ -1,0 +1,194 @@
+@page "/main-office-requests/{RequestId:int}"
+@* One request to main office (alter_40). Opens for its people only: the sender, the project managers of the project, the administrator
+   and the receiver. The issue it came from is shown only to the project managers and the administrator. *@
+@attribute [Authorize]
+@inherits ErbPageBase
+@inject MainOfficeRequestService Requests
+@inject SchemaStatus Schema
+@inject ISnackbar Snackbar
+@inject IJSRuntime JS
+
+<PageTitle>Main office request</PageTitle>
+
+@if (_schemaMissing)
+{
+    <MudAlert Severity="Severity.Error">The database needs ngo_procurement_alter_40_main_office_requests.sql (Database\upgrade_scripts) before this page can open.</MudAlert>
+    return;
+}
+@if (_loading)
+{
+    <MudProgressLinear Indeterminate="true" />
+    return;
+}
+@if (_d is null)
+{
+    <MudAlert Severity="Severity.Warning">No access: this request does not exist, or it is not one you may open.</MudAlert>
+    <MudLink Href="/main-office-requests">Back to the requests</MudLink>
+    return;
+}
+
+@{ var r = _d.Request; }
+<PageHeading Icon="PageIcons.MainOfficeRequests" Class="mb-1">@r.RequestNumber · @r.Title</PageHeading>
+<div class="d-flex align-center flex-wrap mb-2" style="gap:8px;">
+    <span class="@RequestTexts.StatusCss(r.Status)">@r.Status</span>
+    @if (r.Priority == "Urgent") { <span class="iss-sev high">Urgent</span> }
+    @if (_d.Overdue) { <span class="iss-sev critical">Past needed-by</span> }
+    @if (r.SentByAdmin) { <span class="iss-st">Sent by administrator</span> }
+    <MudSpacer />
+    <MudLink Href="/main-office-requests">All requests</MudLink>
+</div>
+
+<div class="iss-detail">
+    <MudPaper Class="pa-3 iss-info">
+        <table class="act-kv">
+            <tr><th>Project</th><td>@_d.Project.ProjectCode - @_d.Project.ProjectName</td></tr>
+            <tr><th>From</th><td>@_d.SentByName, @r.SentAt.ToString("dd MMM yyyy HH:mm")</td></tr>
+            <tr><th>To</th><td>@_d.RecipientName</td></tr>
+            <tr><th>Needed by</th><td class="@(_d.Overdue ? "iss-red" : "")">@(r.NeededBy?.ToString("dd MMM yyyy") ?? "—")</td></tr>
+            @if (_d.SourceIssueId is int sid)
+            {
+                <tr><th>Issue</th><td><MudLink Href="@($"/issues/{sid}")">From issue @(_d.SourceIssueNumber ?? $"#{sid}")</MudLink> <span class="cap">(project managers only)</span></td></tr>
+            }
+            @if (r.ClosedAt is { } closed)
+            {
+                <tr><th>Closed</th><td>@_d.ClosedByName, @closed.ToString("dd MMM yyyy")</td></tr>
+            }
+        </table>
+        <div class="cap mt-2"><b>The problem</b></div>
+        <div style="white-space:pre-wrap;">@r.Problem</div>
+        <div class="cap mt-2"><b>What is needed</b></div>
+        <div style="white-space:pre-wrap;">@r.Needed</div>
+        <div class="cap mt-3 mb-1"><b>Files</b></div>
+        @foreach (var f in _d.Documents(null))
+        {
+            <div><MudLink Href="@($"/main-office-requests/files/{f.FileId}")" Target="_blank">@f.FileName</MudLink> <span class="cap">@f.UploadedAt.ToString("dd MMM yyyy")</span></div>
+        }
+        @if (!_d.Documents(null).Any()) { <div class="cap">No file.</div> }
+        @if (_d.MayReply)
+        {
+            <InputFile OnChange="UploadAsync" multiple class="mt-1" disabled="@_busy" accept="@FileStore.Accept" />
+        }
+    </MudPaper>
+
+    <MudPaper Class="pa-3 iss-talk">
+        @if (_d.MayAnswer || _d.MayReply)
+        {
+            <div class="act-box mb-2">
+                <b>@(_d.MayAnswer ? "Answer or reply" : "Reply")</b>
+                <textarea class="act-in wide mt-1" id="mor-reply" rows="3" maxlength="@MainOfficeRequestService.MaxTextLength" placeholder="Write here" value="@_reply"
+                          @oninput="e => _reply = e.Value?.ToString() ?? string.Empty"></textarea>
+                <InputFile OnChange="e => _replyFiles = e.GetMultipleFiles(MainOfficeRequestService.MaxFiles).ToList()" multiple accept="@FileStore.Accept" />
+                <div class="mt-1 d-flex flex-wrap" style="gap:8px;">
+                    @if (_d.MayAnswer)
+                    {
+                        <MudButton Variant="Variant.Filled" Color="Color.Primary" Size="Size.Small" Disabled="_busy" OnClick="() => ReplyAsync(true)">Send the answer</MudButton>
+                    }
+                    <MudButton Variant="Variant.Outlined" Size="Size.Small" Disabled="_busy" OnClick="() => ReplyAsync(false)">Reply</MudButton>
+                </div>
+                <div class="cap mt-2">Or a voice note</div>
+                <VoiceRecorder IssueId="@(-RequestId)" PostUrl="/main-office-requests/{id}/voice" Sent="LoadAsync" />
+            </div>
+        }
+        @if (_d.MayClose || _d.MayReopen)
+        {
+            <div class="act-box mb-2">
+                <b>@(_d.MayClose && _d.MayReopen ? "Close or reopen" : _d.MayClose ? "Close" : "Reopen")</b>
+                <textarea class="act-in wide mt-1" rows="2" placeholder="@(_d.MayReopen ? "Why it is reopened (required to reopen)" : "Note (optional)")" value="@_closeNote"
+                          @oninput="e => _closeNote = e.Value?.ToString() ?? string.Empty"></textarea>
+                @if (_d.MayClose)
+                {
+                    <MudButton Variant="Variant.Filled" Size="Size.Small" Disabled="_busy" Class="mr-2" OnClick="CloseAsync">Close</MudButton>
+                }
+                @if (_d.MayReopen)
+                {
+                    <MudButton Variant="Variant.Outlined" Size="Size.Small" Disabled="_busy" OnClick="ReopenAsync">Reopen</MudButton>
+                }
+            </div>
+        }
+        @if (_d.MayReassign)
+        {
+            <div class="act-box mb-2">
+                <b>Give to someone else in main office</b>
+                <div class="mt-1">
+                    <select class="act-in" id="mor-reassign" aria-label="New receiver" @onchange="e => _reassignTo = int.TryParse(e.Value?.ToString(), out var v) ? v : 0">
+                        <option value="0">Choose</option>
+                        @foreach (var p in _d.Receivers)
+                        {
+                            <option value="@p.UserId">@p.Name (@p.Role)</option>
+                        }
+                    </select>
+                </div>
+                <textarea class="act-in wide mt-1" rows="2" placeholder="Why (required)" value="@_reassignNote" @oninput="e => _reassignNote = e.Value?.ToString() ?? string.Empty"></textarea>
+                <MudButton Variant="Variant.Outlined" Size="Size.Small" Disabled="@(_busy || _reassignTo == 0)" OnClick="ReassignAsync">Give the request</MudButton>
+            </div>
+        }
+
+        <div class="cap mt-2 mb-1"><b>History</b></div>
+        @if (_d.Messages.Count == 0) { <div class="cap">No reply yet.</div> }
+        @foreach (var m in _d.Messages)
+        {
+            <div class="iss-event mb-2">
+                <div class="cap"><b>@m.Who</b> · @m.Message.CreatedAt.ToString("dd MMM yyyy HH:mm") · @RequestTexts.KindLabel(m.Message.Kind)</div>
+                <div style="white-space:pre-wrap;">@m.Message.Body</div>
+                @foreach (var v in _d.Voices(m.Message.MessageId))
+                {
+                    <audio controls preload="metadata" src="@($"/main-office-requests/files/{v.FileId}")" aria-label="Voice note"></audio>
+                    <span class="cap">@IssueVoiceService.Length(v.DurationSeconds ?? 0)</span>
+                }
+                @foreach (var f in _d.Documents(m.Message.MessageId))
+                {
+                    <div><MudLink Href="@($"/main-office-requests/files/{f.FileId}")" Target="_blank">@f.FileName</MudLink></div>
+                }
+            </div>
+        }
+    </MudPaper>
+</div>
+
+@code {
+    [Parameter] public int RequestId { get; set; }
+
+    private bool _schemaMissing, _loading = true, _busy;
+    private RequestDetail? _d;
+    private string _reply = "", _closeNote = "", _reassignNote = "";
+    private int _reassignTo;
+    private List<IBrowserFile> _replyFiles = new();
+
+    protected override async Task OnPageInitializedAsync()
+    {
+        _schemaMissing = Schema.Missing.Any(s => s.Contains("alter_40", StringComparison.OrdinalIgnoreCase));
+        if (_schemaMissing) return;
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        _d = await Requests.GetAsync(RequestId, CurrentUserId);
+        _loading = false;
+        _reply = _closeNote = _reassignNote = "";
+        _reassignTo = 0;
+        _replyFiles = new();
+        StateHasChanged();
+    }
+
+    private async Task RunAsync(Func<Task<Result>> action, string done)
+    {
+        if (_busy) return;
+        _busy = true;
+        try
+        {
+            var r = await action();
+            if (!r.Ok) { Snackbar.Add(r.Error!, Severity.Error); return; }
+            Snackbar.Add(done, Severity.Success);
+            await LoadAsync();
+        }
+        finally { _busy = false; }
+    }
+
+    private Task ReplyAsync(bool answer) => RunAsync(async () => (await Requests.ReplyAsync(RequestId, _reply, answer, _replyFiles, _d!.Request.RowVersion, CurrentUserId)).Result,
+        answer ? "Answer sent." : "Reply sent.");
+    private Task CloseAsync() => RunAsync(() => Requests.CloseAsync(RequestId, _closeNote, _d!.Request.RowVersion, CurrentUserId), "Closed.");
+    private Task ReopenAsync() => RunAsync(() => Requests.ReopenAsync(RequestId, _closeNote, _d!.Request.RowVersion, CurrentUserId), "Reopened.");
+    private Task ReassignAsync() => RunAsync(() => Requests.ReassignAsync(RequestId, _reassignTo, _reassignNote, _d!.Request.RowVersion, CurrentUserId), "The request was given to someone else.");
+    private Task UploadAsync(InputFileChangeEventArgs e) =>
+        RunAsync(() => Requests.AddFilesAsync(RequestId, e.GetMultipleFiles(MainOfficeRequestService.MaxFiles).ToList(), CurrentUserId), "File added.");
+}

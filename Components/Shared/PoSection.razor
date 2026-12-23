@@ -1,0 +1,28 @@
+@* A numbered, framed section of a purchase order: a coloured title bar and a ruled box.
+   With Enabled="false" only the content is shown, so shared forms (PR and PO) can use it for the PO alone. *@
+
+@if (Enabled)
+{
+    <section class="po-sec po-sec-@Tone">
+        <div class="po-sec-head">
+            @if (Number is int n) { <span class="po-sec-num">@n</span> }
+            <span class="po-sec-title">@Title</span>
+            @if (TitleAr is not null) { <span class="po-sec-ar" dir="rtl">@TitleAr</span> }
+        </div>
+        <div class="po-sec-body">@ChildContent</div>
+    </section>
+}
+else
+{
+    @ChildContent
+}
+
+@code {
+    [Parameter] public bool Enabled { get; set; } = true;
+    [Parameter] public int? Number { get; set; }
+    [Parameter, EditorRequired] public string Title { get; set; } = "";
+    [Parameter] public string? TitleAr { get; set; }
+    /// <summary>blue, teal, amber, purple, green or slate: the colour of the bar and the left rule.</summary>
+    [Parameter] public string Tone { get; set; } = "blue";
+    [Parameter] public RenderFragment? ChildContent { get; set; }
+}

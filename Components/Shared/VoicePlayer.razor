@@ -1,0 +1,29 @@
+@* A voice note of an issue (alter_33): the player streams /issue-voice/{id} (Range requests, so an iPhone can seek),
+   speed buttons, and who listened. Listening past half of it is reported by wwwroot/js/voice-notes.js. *@
+<div class="vn-player">
+    <audio controls preload="metadata" src="@($"/issue-voice/{Note.AttachmentId}")" data-voice-id="@Note.AttachmentId"
+           data-seconds="@Note.DurationSeconds" data-mine="@(Note.UploadedById == CurrentUserId ? "1" : "0")"
+           aria-label="@($"Voice note, {IssueVoiceService.Length(Note.DurationSeconds ?? 0)}")"></audio>
+    <div class="vn-speed" role="group" aria-label="Playback speed">
+        <span class="cap">@IssueVoiceService.Length(Note.DurationSeconds ?? 0)</span>
+        <button type="button" class="vn-rate on" data-voice-rate="1">1×</button>
+        <button type="button" class="vn-rate" data-voice-rate="1.5">1.5×</button>
+        <button type="button" class="vn-rate" data-voice-rate="2">2×</button>
+        @if (MayDelete)
+        {
+            <button type="button" class="vn-rate" @onclick="() => Delete.InvokeAsync(Note.AttachmentId)" aria-label="Delete the voice note">Delete</button>
+        }
+    </div>
+    @if (Listeners.Count > 0)
+    {
+        <div class="cap vn-heard">Listened by @string.Join(", ", Listeners)</div>
+    }
+</div>
+
+@code {
+    [Parameter, EditorRequired] public IssueAttachment Note { get; set; } = null!;
+    [Parameter] public int CurrentUserId { get; set; }
+    [Parameter] public List<string> Listeners { get; set; } = new();
+    [Parameter] public bool MayDelete { get; set; }
+    [Parameter] public EventCallback<int> Delete { get; set; }
+}

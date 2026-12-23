@@ -1,0 +1,481 @@
+@page "/sub-budgets/new"
+@page "/sub-budgets/{Id:int}"
+@attribute [Authorize]
+@inherits ErbPageBase
+@inject SubBudgetService SubBudgetData
+@inject MasterDataService Data
+@inject NavigationManager Nav
+@inject ISnackbar Snackbar
+
+<PageTitle>@(Id == 0 ? "New sub-budget" : "Sub-budget")</PageTitle>
+
+<MudButton Variant="Variant.Text" Href="/sub-budgets" StartIcon="@Icons.Material.Filled.ArrowBack" IconColor="Color.Primary" Class="mb-2 no-print">Sub-budgets</MudButton>
+
+@if (_loading)
+{
+    <MudProgressLinear Indeterminate="true" />
+}
+else if (_edit is null)
+{
+    <MudAlert Severity="Severity.Warning">@(Id == 0 ? "Only an administrator or the finance officer can create sub-budgets." : "This sub-budget does not exist.")</MudAlert>
+}
+else
+{
+    <PageHeading Icon="PageIcons.SubBudgets" Class="mb-3">
+        @(Id == 0 ? "New sub-budget" : _savedName)
+        @if (Id != 0) { <StatusChip Status="@_edit.Status" Class="ml-2" /> }
+    </PageHeading>
+
+    <MudPaper Class="pa-4 mb-4">
+        <MudGrid>
+            <MudItem xs="12" sm="6">
+                <MudSelect T="int" Value="_edit.ProjectId" ValueChanged="OnProjectChanged" Label="Project (its master budget)"
+                           Disabled="@(Id != 0 || !CanChange)">
+                    @foreach (var p in _projects)
+                    {
+                        <MudSelectItem T="int" Value="@p.ProjectId">@p.ProjectCode - @p.ProjectName</MudSelectItem>
+                    }
+                </MudSelect>
+            </MudItem>
+            <MudItem xs="12" sm="6">
+                <MudTextField @bind-Value="_edit.Name" Label="Sub-budget name" MaxLength="150" ReadOnly="!CanChange" />
+            </MudItem>
+            <MudItem xs="6" sm="3">
+                <MudNumericField T="int" @bind-Value="_edit.Year" Label="Year" Min="2000" Max="2100" HideSpinButtons="true" ReadOnly="!CanChange" />
+            </MudItem>
+            <MudItem xs="6" sm="3">
+                <MudSelect T="int" @bind-Value="_edit.Quarter" Label="Quarter" ReadOnly="!CanChange">
+                    @for (var q = 1; q <= 4; q++)
+                    {
+                        var quarter = q;
+                        <MudSelectItem T="int" Value="@quarter">Q@(quarter)</MudSelectItem>
+                    }
+                </MudSelect>
+            </MudItem>
+            <MudItem xs="12" sm="6">
+                <MudSelect T="int?" @bind-Value="_edit.LocationId" Label="Office / location" ReadOnly="!CanChange"
+                           HelperText="Branch staff see only their office's sub-budgets (and those for all offices) when they choose a budget line.">
+                    <MudSelectItem T="int?" Value="@((int?)null)">All offices</MudSelectItem>
+                    @foreach (var l in _locations)
+                    {
+                        <MudSelectItem T="int?" Value="@((int?)l.LocationId)">@l.LocationName</MudSelectItem>
+                    }
+                </MudSelect>
+            </MudItem>
+            <MudItem xs="12">
+                <MudTextField @bind-Value="_edit.Notes" Label="Notes" MaxLength="1000" ReadOnly="!CanChange" />
+            </MudItem>
+        </MudGrid>
+    </MudPaper>
+
+    <div class="d-flex align-center flex-wrap mb-2" style="gap:12px;">
+        <MudText Typo="Typo.h6">Lines</MudText>
+        <MudSpacer />
+        @if (CanChange && _edit.ProjectId > 0)
+        {
+            <MudButton Variant="Variant.Outlined" Color="Color.Primary" StartIcon="@Icons.Material.Filled.PlaylistAdd"
+                       OnClick="TogglePull" Class="no-print">Pull lines from the master budget</MudButton>
+        }
+    </div>
+
+    @if (_showPull && CanChange)
+    {
+        <MudPaper Class="pa-3 mb-3 no-print" Outlined="true">
+            <div class="d-flex align-center flex-wrap" style="gap:12px;">
+                <MudSelect T="string" @bind-Value="_groupFilter" Label="Budget group" Style="max-width:320px;">
+                    <MudSelectItem T="string" Value="@("")">All groups</MudSelectItem>
+                    @foreach (var g in Groups)
+                    {
+                        <MudSelectItem T="string" Value="@g">@g</MudSelectItem>
+                    }
+                </MudSelect>
+                <MudButton Size="Size.Small" OnClick="SelectShown">Select all shown</MudButton>
+                <MudButton Size="Size.Small" OnClick="() => _picked.Clear()">Clear selection</MudButton>
+                <MudSpacer />
+                <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="AddPicked" Disabled="@(_picked.Count == 0)">Add selected (@_picked.Count)</MudButton>
+            </div>
+            @if (!Pullable.Any())
+            {
+                <MudText Class="mt-2">No more lines to pull. Master budget lines are entered on the <MudLink Href="@($"/budget-lines?project={_edit!.ProjectId}")">Master budget</MudLink> page.</MudText>
+            }
+            else
+            {
+                <div class="sheet-wrap mt-2" style="max-height:360px;">
+                    <table class="sheet">
+                        <thead>
+                            <tr>
+                                <th></th>
+                                <th style="min-width:160px;">Budget group</th>
+                                <th style="min-width:100px;">Code</th>
+                                <th style="min-width:180px;">Sub-activity</th>
+                                <th style="min-width:200px;">Description</th>
+                                <th>Unit</th>
+                                <th>Unit qty</th>
+                                <th>Duration</th>
+                                <th>Unit cost</th>
+                                <th style="min-width:120px;">Location</th>
+                                <th>Fund code</th>
+                                <th style="min-width:64px;">Cur.</th>
+                                <th>Master approved</th>
+                                <th>Can still allocate</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            @foreach (var m in Pullable)
+                            {
+                                var master = m;
+                                <tr @key="master.BudgetLineId" class="@(_picked.Contains(master.BudgetLineId) ? "changed" : null)">
+                                    <td class="txt" style="text-align:center;">
+                                        <input type="checkbox" checked="@_picked.Contains(master.BudgetLineId)" disabled="@(master.CanAllocate <= 0)"
+                                               @onchange="e => Pick(master.BudgetLineId, e.Value is true)" aria-label="Pick this line" style="width:auto;" />
+                                    </td>
+                                    <td class="txt">@master.BudgetGroup</td>
+                                    <td class="txt">@master.BudgetCode</td>
+                                    <td class="txt">@master.Detail</td>
+                                    <td class="txt">@master.Description</td>
+                                    <td class="txt">@master.Unit</td>
+                                    <td class="ro">@master.UnitQuantity?.ToString("0.###")</td>
+                                    <td class="ro">@master.Duration?.ToString("0.##")</td>
+                                    <td class="ro">@master.UnitCost?.ToString("N2")</td>
+                                    <td class="txt">@master.Location</td>
+                                    <td class="txt">@master.FundCode</td>
+                                    <td class="txt">@master.Currency</td>
+                                    <td class="ro">@master.MasterApproved.ToString("N2")</td>
+                                    <td class="ro">@master.CanAllocate.ToString("N2")</td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                </div>
+            }
+        </MudPaper>
+    }
+
+    <MudPaper Class="sheet-wrap mb-3">
+        <table class="sheet">
+            <thead>
+                <tr>
+                    <th>#</th>
+                    <th style="min-width:160px;">Budget group</th>
+                    <th style="min-width:100px;">Code</th>
+                    <th style="min-width:180px;">Sub-activity</th>
+                    <th style="min-width:200px;">Description</th>
+                    <th>Unit</th>
+                    <th>Unit qty</th>
+                    <th>Duration</th>
+                    <th>Unit cost</th>
+                    <th style="min-width:120px;">Location</th>
+                    <th>Fund code</th>
+                    <th style="min-width:64px;">Cur.</th>
+                    <th>Master approved</th>
+                    @if (!IsClosed) { <th>Most it can be</th> }
+                    <th style="min-width:140px;">Sub-budget amount</th>
+                    <th>Committed</th>
+                    <th>Spent</th>
+                    <th>@(IsClosed ? "Given back" : "Remaining")</th>
+                    @if (CanChange) { <th></th> }
+                </tr>
+            </thead>
+            <tbody>
+                @{ var number = 0; }
+                @foreach (var l in _edit.Lines)
+                {
+                    number++;
+                    var line = l;
+                    var tooMuch = CanChange && line.Amount > line.CanAllocate;
+                    <tr @key="line" class="@(tooMuch ? "bad" : null)">
+                        <td class="ro">@number</td>
+                        <td class="txt">@line.BudgetGroup</td>
+                        <td class="txt">@line.BudgetCode</td>
+                        <td class="txt">@line.Detail</td>
+                        <td class="txt">@line.Description</td>
+                        <td class="txt">@line.Unit</td>
+                        <td class="ro">@line.UnitQuantity?.ToString("0.###")</td>
+                        <td class="ro">@line.Duration?.ToString("0.##")</td>
+                        <td class="ro">@line.UnitCost?.ToString("N2")</td>
+                        <td class="txt">@line.Location</td>
+                        <td class="txt">@line.FundCode</td>
+                        <td class="txt">@line.Currency</td>
+                        <td class="ro">@line.MasterApproved.ToString("N2")</td>
+                        @if (!IsClosed) { <td class="ro">@line.CanAllocate.ToString("N2")</td> }
+                        @if (CanChange)
+                        {
+                            <td><input class="num" type="number" min="0" step="0.01" @bind="line.Amount" aria-label="Sub-budget amount" /></td>
+                        }
+                        else
+                        {
+                            <td class="ro">@line.Amount.ToString("N2")</td>
+                        }
+                        <td class="ro">@line.Committed.ToString("N2")</td>
+                        <td class="ro">@line.Spent.ToString("N2")</td>
+                        <td class="ro">@((line.Amount - line.Committed - line.Spent).ToString("N2"))</td>
+                        @if (CanChange)
+                        {
+                            <td style="white-space:nowrap;">
+                                <MudIconButton Icon="@Icons.Material.Filled.Delete" Color="Color.Error" Size="Size.Small"
+                                               Disabled="@(line.Committed + line.Spent > 0)" OnClick="() => _edit.Lines.Remove(line)" />
+                            </td>
+                        }
+                    </tr>
+                    @if (tooMuch)
+                    {
+                        <tr class="bad">
+                            <td></td>
+                            <td class="sheet-error" colspan="@(LineColumns - 1)">More than the master budget has left on this line.</td>
+                        </tr>
+                    }
+                }
+                @if (_edit.Lines.Count == 0)
+                {
+                    <tr><td class="txt" colspan="@LineColumns">No lines yet. Pull them from the master budget, then enter a partial amount for each.</td></tr>
+                }
+            </tbody>
+            <tfoot>
+                @foreach (var g in _edit.Lines.GroupBy(x => x.Currency))
+                {
+                    <tr class="total">
+                        <td class="txt" colspan="@(IsClosed ? 13 : 14)" style="text-align:right;"><b>Total (@g.Key)</b></td>
+                        <td class="ro"><b>@g.Sum(x => x.Amount).ToString("N2")</b></td>
+                        <td class="ro"><b>@g.Sum(x => x.Committed).ToString("N2")</b></td>
+                        <td class="ro"><b>@g.Sum(x => x.Spent).ToString("N2")</b></td>
+                        <td class="ro"><b>@g.Sum(x => x.Amount - x.Committed - x.Spent).ToString("N2")</b></td>
+                        @if (CanChange) { <td></td> }
+                    </tr>
+                }
+            </tfoot>
+        </table>
+    </MudPaper>
+
+    <MudText Typo="Typo.caption" Class="d-block mb-3">
+        @if (_edit.Status == SubBudgetStatus.Draft)
+        {
+            <text>A draft already reserves its amounts on the master budget. Documents can use it after you open it.</text>
+        }
+        else if (_edit.Status == SubBudgetStatus.Open)
+        {
+            <text>Documents can use this sub-budget. Closing it stops new use and frees what was not committed or spent.</text>
+        }
+        else
+        {
+            <text>Closed: no new money can be taken. What was already committed can still be paid.</text>
+        }
+    </MudText>
+
+    @if (_canEdit)
+    {
+        <div class="no-print">
+            @if (CanChange)
+            {
+                <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="SaveAsync" Disabled="_busy" Class="mr-2">Save</MudButton>
+            }
+            @if (Id != 0 && _edit.Status == SubBudgetStatus.Draft)
+            {
+                <MudButton Variant="Variant.Filled" Color="Color.Success" OnClick="OpenAsync" Disabled="_busy" Class="mr-2">Save and open for use</MudButton>
+                @if (_confirmDelete)
+                {
+                    <MudButton Color="Color.Error" Variant="Variant.Filled" OnClick="DeleteAsync">Confirm delete</MudButton>
+                    <MudButton OnClick="() => _confirmDelete = false">Keep</MudButton>
+                }
+                else
+                {
+                    <MudButton Color="Color.Error" OnClick="() => _confirmDelete = true">Delete draft</MudButton>
+                }
+            }
+            @if (_edit.Status == SubBudgetStatus.Open)
+            {
+                @if (_confirmClose)
+                {
+                    <MudButton Color="Color.Warning" Variant="Variant.Filled" OnClick="CloseAsync" Disabled="_busy">Confirm: close this sub-budget</MudButton>
+                    <MudButton OnClick="() => _confirmClose = false">Keep open</MudButton>
+                }
+                else
+                {
+                    <MudButton Color="Color.Warning" Variant="Variant.Outlined" OnClick="() => _confirmClose = true">Close sub-budget</MudButton>
+                }
+            }
+            @if (_edit.Status == SubBudgetStatus.Closed)
+            {
+                <MudButton Variant="Variant.Outlined" Color="Color.Primary" OnClick="ReopenAsync" Disabled="_busy">Reopen</MudButton>
+            }
+        </div>
+        @if (_edit.Status == SubBudgetStatus.Open)
+        {
+            <MudText Typo="Typo.caption" Class="d-block mt-2">Closing uses the saved figures; save your changes first.</MudText>
+        }
+    }
+}
+
+@code {
+    [Parameter] public int Id { get; set; }
+
+    private SubBudgetEdit? _edit;
+    private List<Project> _projects = new();
+    private List<Location> _locations = new();
+    private List<SubBudgetLineEdit> _master = new();
+    private readonly HashSet<int> _picked = new();
+    private string _groupFilter = "";
+    private string _savedName = "";
+    private bool _loading = true;
+    private bool _busy;
+    private bool _canEdit;
+    private bool _showPull;
+    private bool _confirmDelete;
+    private bool _confirmClose;
+    private int? _loadedId;
+
+    private bool CanChange => _canEdit && _edit is not null && _edit.Status != SubBudgetStatus.Closed;
+    private bool IsClosed => _edit?.Status == SubBudgetStatus.Closed;
+    /// <summary>The number of columns of the lines sheet, for the rows that span all of it.</summary>
+    private int LineColumns => 17 +(IsClosed ? 0 : 1) + (CanChange ? 1 : 0);
+
+    private IEnumerable<SubBudgetLineEdit> NotPulled =>
+        _master.Where(m => _edit!.Lines.All(l => l.BudgetLineId != m.BudgetLineId));
+
+    private IEnumerable<SubBudgetLineEdit> Pullable =>
+        NotPulled.Where(m => _groupFilter == "" || m.BudgetGroup == _groupFilter)
+                 .OrderBy(m => m.BudgetGroup).ThenBy(m => m.BudgetCode);
+
+    private IEnumerable<string> Groups =>
+        _master.Where(m => !string.IsNullOrWhiteSpace(m.BudgetGroup)).Select(m => m.BudgetGroup!).Distinct().OrderBy(g => g);
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (_loadedId == Id) return;      // keep what the user has typed when the page is only drawn again
+        _loadedId = Id;
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        _loading = true;
+        _showPull = _confirmDelete = _confirmClose = false;
+        _edit = null;
+        _master = new();
+        _picked.Clear();
+        _groupFilter = "";
+        _canEdit = MayEdit(AppPages.SubBudgets) && await InMainOfficeAsync();
+        _projects = await Data.GetProjectsAsync();
+        _locations = await Data.GetLocationsAsync();
+
+        if (Id == 0)
+        {
+            if (_canEdit)
+            {
+                var today = DateTime.Today;
+                _edit = new SubBudgetEdit { Year = today.Year, Quarter = (today.Month - 1) / 3 + 1 };
+            }
+        }
+        else _edit = await SubBudgetData.GetEditAsync(Id);
+
+        if (_edit is not null)
+        {
+            _savedName = _edit.Name;
+            if (_edit.ProjectId > 0) _master = await SubBudgetData.GetMasterLinesAsync(_edit.ProjectId, Id);
+        }
+        _loading = false;
+    }
+
+    private async Task OnProjectChanged(int projectId)
+    {
+        if (_edit is null || _edit.ProjectId == projectId) return;
+        _edit.ProjectId = projectId;
+        _edit.Lines.Clear();      // lines belong to one project's master budget
+        _picked.Clear();
+        _groupFilter = "";
+        _master = await SubBudgetData.GetMasterLinesAsync(projectId, Id);
+    }
+
+    private async Task TogglePull()
+    {
+        _showPull = !_showPull;
+        // the master budget may have changed in another window
+        if (_showPull) _master = await SubBudgetData.GetMasterLinesAsync(_edit!.ProjectId, Id);
+    }
+
+    private void Pick(int budgetLineId, bool on)
+    {
+        if (on) _picked.Add(budgetLineId); else _picked.Remove(budgetLineId);
+    }
+
+    private void SelectShown()
+    {
+        foreach (var m in Pullable.Where(m => m.CanAllocate > 0)) _picked.Add(m.BudgetLineId);
+    }
+
+    private void AddPicked()
+    {
+        var chosen = NotPulled.Where(m => _picked.Contains(m.BudgetLineId)).OrderBy(m => m.BudgetCode).ToList();
+        _edit!.Lines.AddRange(chosen);
+        _picked.Clear();
+        _showPull = false;
+    }
+
+    private async Task<bool> SaveCoreAsync()
+    {
+        var (result, id) = await SubBudgetData.SaveAsync(_edit!, Actor);
+        if (!result.Ok) { Snackbar.Add(result.Error!, Severity.Error); return false; }
+        if (Id == 0) Nav.NavigateTo($"/sub-budgets/{id}", replace: true);
+        else await LoadAsync();
+        return true;
+    }
+
+    private async Task SaveAsync()
+    {
+        _busy = true;
+        try
+        {
+            if (await SaveCoreAsync()) Snackbar.Add("Sub-budget saved.", Severity.Success);
+        }
+        finally { _busy = false; }
+    }
+
+    private async Task OpenAsync()
+    {
+        _busy = true;
+        try
+        {
+            if (!await SaveCoreAsync()) return;
+            var result = await SubBudgetData.OpenAsync(Id, _edit?.RowVersion, Actor);
+            if (!result.Ok) { Snackbar.Add(result.Error!, Severity.Error); return; }
+            Snackbar.Add("The sub-budget is open. Documents can now use it.", Severity.Success);
+            await LoadAsync();
+        }
+        finally { _busy = false; }
+    }
+
+    private async Task CloseAsync()
+    {
+        _busy = true;
+        try
+        {
+            var result = await SubBudgetData.CloseAsync(Id, _edit!.RowVersion, Actor);
+            if (!result.Ok) { Snackbar.Add(result.Error!, Severity.Error); return; }
+            Snackbar.Add("Sub-budget closed.", Severity.Success);
+            await LoadAsync();
+        }
+        finally { _busy = false; }
+    }
+
+    private async Task ReopenAsync()
+    {
+        _busy = true;
+        try
+        {
+            var (result, lowered) = await SubBudgetData.ReopenAsync(Id, _edit!.RowVersion, Actor);
+            if (!result.Ok) { Snackbar.Add(result.Error!, Severity.Error); return; }
+            if (lowered.Count == 0) Snackbar.Add("Sub-budget reopened.", Severity.Success);
+            else Snackbar.Add($"Reopened. Lowered because the money is now allocated elsewhere: {string.Join("; ", lowered)}.",
+                              Severity.Warning, o => o.RequireInteraction = true);
+            await LoadAsync();
+        }
+        finally { _busy = false; }
+    }
+
+    private async Task DeleteAsync()
+    {
+        var result = await SubBudgetData.DeleteAsync(Id, Actor);
+        if (!result.Ok) { Snackbar.Add(result.Error!, Severity.Error); return; }
+        Snackbar.Add("Draft deleted.", Severity.Success);
+        Nav.NavigateTo("/sub-budgets");
+    }
+}

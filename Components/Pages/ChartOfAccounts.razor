@@ -1,0 +1,232 @@
+@page "/accounting/chart"
+@attribute [Authorize(Policy = AppPages.View + AppPages.ChartOfAccounts)]
+@inherits ErbPageBase
+@inject AccountingService Accounting
+@inject ISnackbar Snackbar
+
+<PageTitle>Chart of accounts</PageTitle>
+
+<PageHeading Icon="PageIcons.ChartOfAccounts" Class="mb-1">Chart of accounts</PageHeading>
+<MudText Typo="Typo.body2" Class="mb-4">
+    1xxx assets, 2xxx liabilities, 3xxx net assets, 4xxx income, 5xxx programme expenses,
+    6xxx management and general, 7xxx fundraising. Header accounts group the others and take no entries.
+</MudText>
+
+@if (_form is not null)
+{
+    <MudPaper Class="pa-4 mb-4">
+        <MudText Typo="Typo.h6" Class="mb-2">@(_form.AccountId == 0 ? "New account" : "Edit account")</MudText>
+        <EditForm Model="_form" OnValidSubmit="SaveAsync">
+            <MudGrid>
+                <MudItem xs="12" sm="3">
+                    <MudTextField @bind-Value="_form.AccountCode" Label="Account code" MaxLength="20" />
+                </MudItem>
+                <MudItem xs="12" sm="5">
+                    <MudTextField @bind-Value="_form.AccountName" Label="Name" />
+                </MudItem>
+                <MudItem xs="12" sm="4">
+                    <MudTextField @bind-Value="_form.AccountNameAr" Label="Arabic name" />
+                </MudItem>
+                <MudItem xs="12" sm="4">
+                    <MudSelect T="string" Value="_form.AccountType" ValueChanged="OnTypeChanged" Label="Type">
+                        @foreach (var t in AccountingService.AccountTypes)
+                        {
+                            <MudSelectItem T="string" Value="@t">@t</MudSelectItem>
+                        }
+                    </MudSelect>
+                </MudItem>
+                <MudItem xs="12" sm="4">
+                    <MudSelect T="int?" @bind-Value="_form.ParentAccountId" Label="Under header account" Clearable="true">
+                        @foreach (var a in Parents)
+                        {
+                            <MudSelectItem T="int?" Value="@((int?)a.AccountId)">@a.AccountCode - @a.AccountName</MudSelectItem>
+                        }
+                    </MudSelect>
+                </MudItem>
+                <MudItem xs="12" sm="4">
+                    @if (_form.AccountType == "Expense")
+                    {
+                        <MudSelect T="string" @bind-Value="_form.FunctionalClass" Label="Functional class">
+                            @foreach (var f in AccountingService.FunctionalClasses)
+                            {
+                                <MudSelectItem T="string" Value="@f">@f</MudSelectItem>
+                            }
+                        </MudSelect>
+                    }
+                </MudItem>
+                <MudItem xs="12" sm="4">
+                    <MudCheckBox T="bool" @bind-Value="_form.IsPostable" Label="Takes entries (untick for a header account)" />
+                </MudItem>
+                <MudItem xs="12" sm="4">
+                    <MudCheckBox T="bool" @bind-Value="_form.IsActive" Label="Active" />
+                </MudItem>
+                <MudItem xs="12">
+                    <MudButton ButtonType="ButtonType.Submit" Variant="Variant.Filled" Color="Color.Primary" Class="mr-2">Save</MudButton>
+                    <MudButton Variant="Variant.Text" OnClick="Cancel">Cancel</MudButton>
+                </MudItem>
+            </MudGrid>
+        </EditForm>
+    </MudPaper>
+}
+
+<MudTable Items="Visible" Dense="true" Hover="true" Loading="_loading" Breakpoint="Breakpoint.None">
+    <ToolBarContent>
+        <MudSelect T="string" Value="_typeFilter" ValueChanged="v => _typeFilter = v"
+                   Label="Type" Style="max-width:200px;" Class="mr-3">
+            <MudSelectItem T="string" Value="@("")">All types</MudSelectItem>
+            @foreach (var t in AccountingService.AccountTypes)
+            {
+                <MudSelectItem T="string" Value="@t">@t</MudSelectItem>
+            }
+        </MudSelect>
+        <MudCheckBox T="bool" @bind-Value="_showInactive" Label="Show inactive" />
+        <MudSpacer />
+        <MudTextField @bind-Value="_search" Placeholder="Search" Immediate="true"
+                      Adornment="Adornment.Start" AdornmentIcon="@Icons.Material.Filled.Search" AdornmentColor="Color.Primary" Class="mt-0 mr-3" />
+        @if (_canEdit)
+        {
+            <MudButton Variant="Variant.Filled" Color="Color.Primary" StartIcon="@Icons.Material.Filled.Add"
+                       OnClick="New">New account</MudButton>
+        }
+    </ToolBarContent>
+    <HeaderContent>
+        <MudTh>Code</MudTh>
+        <MudTh>Name</MudTh>
+        <MudTh>Arabic name</MudTh>
+        <MudTh>Type</MudTh>
+        <MudTh>Class</MudTh>
+        <MudTh>Entries</MudTh>
+        <MudTh>Active</MudTh>
+        @if (_canEdit) { <MudTh></MudTh> }
+    </HeaderContent>
+    <RowTemplate Context="a">
+        <MudTd DataLabel="Code">@a.AccountCode</MudTd>
+        <MudTd DataLabel="Name">
+            <span style="padding-inline-start:@(Depth(a) * 20)px; @(a.IsPostable ? "" : "font-weight:600;")">@a.AccountName</span>
+        </MudTd>
+        <MudTd DataLabel="Arabic name">@a.AccountNameAr</MudTd>
+        <MudTd DataLabel="Type">@a.AccountType</MudTd>
+        <MudTd DataLabel="Class">@a.FunctionalClass</MudTd>
+        <MudTd DataLabel="Entries">@(a.IsPostable ? "Yes" : "Header")</MudTd>
+        <MudTd DataLabel="Active">@(a.IsActive ? "Yes" : "No")</MudTd>
+        @if (_canEdit)
+        {
+            <MudTd Style="text-align:right; white-space:nowrap;">
+                @if (_confirmDeleteId == a.AccountId)
+                {
+                    <MudButton Size="Size.Small" Color="Color.Error" Variant="Variant.Filled"
+                               OnClick="() => DeleteAsync(a.AccountId)">Confirm delete</MudButton>
+                    <MudButton Size="Size.Small" OnClick="() => _confirmDeleteId = null">Keep</MudButton>
+                }
+                else
+                {
+                    <MudIconButton Icon="@Icons.Material.Filled.Edit" Color="Color.Warning" Size="Size.Small" OnClick="() => Edit(a)" />
+                    <MudIconButton Icon="@Icons.Material.Filled.Delete" Color="Color.Error" Size="Size.Small" OnClick="() => _confirmDeleteId = a.AccountId" />
+                }
+            </MudTd>
+        }
+    </RowTemplate>
+    <NoRecordsContent><MudText>No accounts found.</MudText></NoRecordsContent>
+    <PagerContent><MudTablePager PageSizeOptions="new int[] { 25, 50, 100 }" /></PagerContent>
+</MudTable>
+
+@code {
+    private List<ChartOfAccount> _items = new();
+    private Dictionary<int, ChartOfAccount> _byId = new();
+    private ChartOfAccount? _form;
+    private string _search = "";
+    private string _typeFilter = "";
+    private bool _showInactive;
+    private bool _loading = true;
+    private bool _canEdit;
+    private int? _confirmDeleteId;
+
+    private IEnumerable<ChartOfAccount> Visible => _items.Where(a =>
+        (_showInactive || a.IsActive)
+        && (string.IsNullOrEmpty(_typeFilter) || a.AccountType == _typeFilter)
+        && (string.IsNullOrWhiteSpace(_search)
+            || a.AccountCode.Contains(_search, StringComparison.OrdinalIgnoreCase)
+            || a.AccountName.Contains(_search, StringComparison.OrdinalIgnoreCase)
+            || (a.AccountNameAr?.Contains(_search, StringComparison.OrdinalIgnoreCase) ?? false)));
+
+    /// <summary>Header accounts of the chosen type that can hold this account.</summary>
+    private IEnumerable<ChartOfAccount> Parents => _items.Where(a =>
+        !a.IsPostable && _form is not null && a.AccountType == _form.AccountType && a.AccountId != _form.AccountId);
+
+    private int Depth(ChartOfAccount a)
+    {
+        var depth = 0;
+        var cursor = a.ParentAccountId;
+        while (cursor is int id && _byId.TryGetValue(id, out var parent) && depth < 10)
+        {
+            depth++;
+            cursor = parent.ParentAccountId;
+        }
+        return depth;
+    }
+
+    protected override async Task OnPageInitializedAsync()
+    {
+        _canEdit = MayEdit(AppPages.ChartOfAccounts) && await InMainOfficeAsync();
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        _loading = true;
+        _items = await Accounting.GetAccountsAsync();
+        _byId = _items.ToDictionary(a => a.AccountId);
+        _loading = false;
+    }
+
+    private void New() => _form = new ChartOfAccount
+    {
+        AccountCode = "", AccountName = "", AccountType = "Expense", FunctionalClass = "Programme",
+        IsPostable = true, IsActive = true
+    };
+
+    private void Edit(ChartOfAccount a) => _form = new ChartOfAccount
+    {
+        AccountId = a.AccountId,
+        AccountCode = a.AccountCode,
+        AccountName = a.AccountName,
+        AccountNameAr = a.AccountNameAr,
+        AccountType = a.AccountType,
+        ParentAccountId = a.ParentAccountId,
+        FunctionalClass = a.FunctionalClass,
+        IsPostable = a.IsPostable,
+        IsActive = a.IsActive,
+        RowVersion = a.RowVersion
+    };
+
+    private void OnTypeChanged(string type)
+    {
+        if (_form is null) return;
+        _form.AccountType = type;
+        if (type == "Expense") _form.FunctionalClass ??= "Programme"; else _form.FunctionalClass = null;
+        if (_form.ParentAccountId is int p && (!_byId.TryGetValue(p, out var parent) || parent.AccountType != type))
+            _form.ParentAccountId = null;
+    }
+
+    private void Cancel() => _form = null;
+
+    private async Task SaveAsync()
+    {
+        if (!_canEdit || _form is null) return;
+        var result = await Accounting.SaveAccountAsync(_form, CurrentUserId);
+        if (!result.Ok) { Snackbar.Add(result.Error!, Severity.Error); return; }
+        Snackbar.Add("Account saved.", Severity.Success);
+        _form = null;
+        await LoadAsync();
+    }
+
+    private async Task DeleteAsync(int id)
+    {
+        if (!_canEdit) return;
+        _confirmDeleteId = null;
+        var result = await Accounting.DeleteAccountAsync(id, CurrentUserId);
+        if (!result.Ok) { Snackbar.Add(result.Error!, Severity.Error); return; }
+        Snackbar.Add("Account deleted.", Severity.Success);
+        await LoadAsync();
+    }
+}

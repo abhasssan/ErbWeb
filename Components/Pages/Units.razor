@@ -1,0 +1,178 @@
+@page "/admin/units"
+@attribute [Authorize(Roles = "Administrator")]
+@inherits ErbPageBase
+@inject UnitService UnitSvc
+@inject ISnackbar Snackbar
+
+<PageTitle>Units</PageTitle>
+
+<PageHeading Icon="PageIcons.Units" Class="mb-1">Units</PageHeading>
+<MudText Typo="Typo.body2" Class="mb-4">
+    The units that purchase requests, orders, advance settlements and stock items choose from. A unit that is in use cannot be
+    renamed or deleted; make it inactive to stop it being chosen for new lines.
+</MudText>
+
+@if (_form is not null)
+{
+    <MudPaper Class="pa-4 mb-4">
+        <MudText Typo="Typo.h6" Class="mb-2">@(_form.UnitId == 0 ? "New unit" : "Edit unit")</MudText>
+        <MudGrid>
+            <MudItem xs="12" sm="5"><MudTextField @bind-Value="_form.UnitName" Label="Unit name" MaxLength="UnitService.MaxNameLength" /></MudItem>
+            <MudItem xs="12" sm="2"><MudCheckBox T="bool" @bind-Value="_form.IsActive" Label="Active" Color="Color.Primary" /></MudItem>
+            <MudItem xs="12">
+                <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="SaveAsync" Disabled="_busy" Class="mr-2">Save</MudButton>
+                <MudButton OnClick="() => _form = null">Cancel</MudButton>
+            </MudItem>
+        </MudGrid>
+    </MudPaper>
+}
+
+@if (_unmatched.Count > 0)
+{
+    <MudPaper Class="pa-4 mb-4">
+        <MudText Typo="Typo.h6" Class="mb-1">Old unit names not linked yet</MudText>
+        <MudText Typo="Typo.body2" Class="mb-2">
+            These names were typed before the list existed. Choose the unit each one means. The saved documents keep their text as it
+            was; they are only linked to the unit. If the right unit is not on the list, add it first. A link cannot be changed here
+            afterwards, so check it before you press Link.
+        </MudText>
+        <MudSimpleTable Dense="true">
+            <thead>
+                <tr>
+                    <th>Old name</th><th style="text-align:right;">Request and order items</th><th style="text-align:right;">Stock items</th>
+                    <th>Means the unit</th><th></th>
+                </tr>
+            </thead>
+            <tbody>
+                @foreach (var u in _unmatched)
+                {
+                    <tr>
+                        <td>@u.Text</td>
+                        <td style="text-align:right;">@u.Items</td>
+                        <td style="text-align:right;">@u.StockItems</td>
+                        <td style="min-width:220px;">
+                            <UnitSelect @key="u.Text" Units="_units" Value="Chosen(u.Text)" ValueChanged="(int? v) => _links[u.Text] = v" />
+                        </td>
+                        <td>
+                            <MudButton Size="Size.Small" Variant="Variant.Outlined" Disabled="@(_busy || Chosen(u.Text) is null)"
+                                       OnClick="() => LinkAsync(u.Text)">Link</MudButton>
+                        </td>
+                    </tr>
+                }
+            </tbody>
+        </MudSimpleTable>
+    </MudPaper>
+}
+
+<MudTable Items="_rows" Dense="true" Hover="true" Loading="_loading" Breakpoint="Breakpoint.None" Filter="new Func<UnitRow, bool>(Matches)">
+    <ToolBarContent>
+        <MudText Typo="Typo.h6">All units</MudText>
+        <MudSpacer />
+        <MudTextField @bind-Value="_search" Placeholder="Search" Immediate="true" Adornment="Adornment.Start"
+                      AdornmentIcon="@Icons.Material.Filled.Search" AdornmentColor="Color.Primary" Class="mt-0 mr-3" />
+        <MudButton Variant="Variant.Filled" Color="Color.Primary" StartIcon="@Icons.Material.Filled.Add" OnClick="New">New unit</MudButton>
+    </ToolBarContent>
+    <HeaderContent>
+        <MudTh>Unit</MudTh>
+        <MudTh>Active</MudTh>
+        <MudTh Style="text-align:right;">Used in (records)</MudTh>
+        <MudTh></MudTh>
+    </HeaderContent>
+    <RowTemplate Context="r">
+        <MudTd DataLabel="Unit">@r.Unit.UnitName</MudTd>
+        <MudTd DataLabel="Active">@(r.Unit.IsActive ? "Yes" : "No")</MudTd>
+        <MudTd DataLabel="Used in (records)" Style="text-align:right;">@r.Uses</MudTd>
+        <MudTd Style="text-align:right; white-space:nowrap;">
+            @if (_confirmDeleteId == r.Unit.UnitId)
+            {
+                <MudButton Size="Size.Small" Color="Color.Error" Variant="Variant.Filled" OnClick="() => DeleteAsync(r.Unit.UnitId)">Confirm delete</MudButton>
+                <MudButton Size="Size.Small" OnClick="() => _confirmDeleteId = null">Keep</MudButton>
+            }
+            else
+            {
+                <MudIconButton Icon="@Icons.Material.Filled.Edit" Color="Color.Warning" Size="Size.Small" OnClick="() => Edit(r.Unit)" />
+                <MudIconButton Icon="@Icons.Material.Filled.Delete" Color="Color.Error" Size="Size.Small" Disabled="@(r.Uses > 0)"
+                               OnClick="() => _confirmDeleteId = r.Unit.UnitId" />
+            }
+        </MudTd>
+    </RowTemplate>
+    <NoRecordsContent><MudText>No units yet.</MudText></NoRecordsContent>
+    <PagerContent><MudTablePager /></PagerContent>
+</MudTable>
+
+@code {
+    private List<UnitRow> _rows = new();
+    private List<UnitOfMeasure> _units = new();
+    private List<UnmatchedUnit> _unmatched = new();
+    private readonly Dictionary<string, int?> _links = new(StringComparer.OrdinalIgnoreCase);
+    private UnitOfMeasure? _form;
+    private string _search = "";
+    private bool _loading = true;
+    private bool _busy;
+    private int? _confirmDeleteId;
+
+    protected override Task OnPageInitializedAsync() => LoadAsync();
+
+    private async Task LoadAsync()
+    {
+        _loading = true;
+        _rows = await UnitSvc.GetRowsAsync();
+        _units = _rows.Select(r => r.Unit).ToList();
+        _unmatched = await UnitSvc.GetUnmatchedAsync();
+        _loading = false;
+    }
+
+    private bool Matches(UnitRow r) =>
+        string.IsNullOrWhiteSpace(_search) || r.Unit.UnitName.Contains(_search, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>The unit picked for an old name; an active unit with the same name is picked for you.</summary>
+    private int? Chosen(string text) => _links.TryGetValue(text, out var id)
+        ? id
+        : _units.FirstOrDefault(u => u.IsActive && string.Equals(u.UnitName, text, StringComparison.OrdinalIgnoreCase))?.UnitId;
+
+    private void New() => _form = new UnitOfMeasure { UnitName = "", IsActive = true };
+
+    private void Edit(UnitOfMeasure u) => _form = new UnitOfMeasure
+    {
+        UnitId = u.UnitId, UnitName = u.UnitName, IsActive = u.IsActive, RowVersion = u.RowVersion
+    };
+
+    private async Task SaveAsync()
+    {
+        if (_form is null) return;
+        _busy = true;
+        try
+        {
+            var result = await UnitSvc.SaveAsync(_form, Actor);
+            if (!result.Ok) { Snackbar.Add(result.Error!, Severity.Error); return; }
+            Snackbar.Add("Unit saved.", Severity.Success);
+            _form = null;
+            await LoadAsync();
+        }
+        finally { _busy = false; }
+    }
+
+    private async Task DeleteAsync(int id)
+    {
+        _confirmDeleteId = null;
+        var result = await UnitSvc.DeleteAsync(id, Actor);
+        if (!result.Ok) { Snackbar.Add(result.Error!, Severity.Error); return; }
+        Snackbar.Add("Unit deleted.", Severity.Success);
+        await LoadAsync();
+    }
+
+    private async Task LinkAsync(string text)
+    {
+        if (Chosen(text) is not int unitId) return;
+        _busy = true;
+        try
+        {
+            var result = await UnitSvc.LinkAsync(text, unitId, Actor);
+            if (!result.Ok) { Snackbar.Add(result.Error!, Severity.Error); return; }
+            Snackbar.Add($"\"{text}\" linked.", Severity.Success);
+            _links.Remove(text);
+            await LoadAsync();
+        }
+        finally { _busy = false; }
+    }
+}

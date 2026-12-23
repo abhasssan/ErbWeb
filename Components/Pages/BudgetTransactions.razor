@@ -1,0 +1,566 @@
+@page "/reports/budget-transactions"
+@attribute [Authorize(Policy = AppPages.View + AppPages.BudgetTransactions)]
+@inherits ErbPageBase
+@inject BudgetTransactionService Reports
+@inject AttachmentService Attachments
+@inject IJSRuntime JS
+
+<PageTitle>Budget transactions</PageTitle>
+
+<style>
+    /* Excel-style sheet: gridlines, column letters, row numbers, frozen header, wrapped text that fits the window */
+    .xl-wrap { overflow: auto; max-height: calc(100vh - 120px); border: 1px solid #c6c6c6; background: #fff; }
+    .xl { width: 100%; min-width: 1050px; table-layout: fixed; border-collapse: separate; border-spacing: 0;
+          font-family: "Segoe UI", Calibri, Arial, sans-serif; font-size: 12px; line-height: 1.3; color: #1f1f1f; }
+    .xl th, .xl td { border-right: 1px solid #d4d4d4; border-bottom: 1px solid #d4d4d4; padding: 2px 5px;
+                     vertical-align: top; text-align: left; overflow: hidden; overflow-wrap: break-word; background: #fff; }
+    .xl td { padding: 2px 4px; font-size: 11.5px; }
+    .xl thead th.num { white-space: normal; }
+    .xl td.nw { font-size: 11px; letter-spacing: -.2px; }
+    .xl td.nw .cap { white-space: normal; }
+    .xl td.num { font-size: 11px; letter-spacing: -.2px; }
+    .xl thead th { position: sticky; z-index: 2; background: #f3f3f3; font-weight: 600; white-space: normal; }
+    .xl .nw { white-space: nowrap; }
+    .xl .xl-letters th { top: 0; height: 20px; padding: 0; text-align: center; font-weight: 400; color: #616161; background: #e9e9e9; }
+    .xl .xl-names th { top: 20px; border-bottom: 2px solid #9e9e9e; vertical-align: bottom; }
+    .xl .xl-rn { position: sticky; left: 0; z-index: 1; background: #f3f3f3; color: #616161; text-align: center; padding: 2px 0; }
+    .xl thead .xl-rn { z-index: 3; background: #e9e9e9; }
+    .xl .num { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; overflow: visible; }
+    .xl .cap { display: block; font-size: 11px; color: #6b6b6b; }
+    .xl a { color: #0563c1; text-decoration: underline; white-space: nowrap; font-size: 11px; letter-spacing: -.2px; }
+    .xl tbody tr.xl-tx:hover td:not(.xl-rn) { background: #eaf2fb; }
+    .xl .xl-cmt td:not(.xl-rn) { font-style: italic; color: #555; }
+    .xl .xl-proj td:not(.xl-rn) { background: #1f4e78; color: #fff; font-weight: 600; font-size: 13px; }
+    .xl .xl-line td:not(.xl-rn) { background: #ddebf7; }
+    .xl .xl-sub td:not(.xl-rn) { background: #f7f7f7; font-weight: 600; border-bottom: 1px solid #9e9e9e; }
+    .xl .xl-ptot td:not(.xl-rn) { background: #bdd7ee; font-weight: 600; border-top: 1px solid #1f4e78; border-bottom: 3px double #1f4e78; }
+    .xl .xl-neg { color: var(--critical); }
+    .xl-figs { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 2px 14px; }
+    .xl-figs span { white-space: nowrap; font-variant-numeric: tabular-nums; }
+    .xl-figs .lbl { color: #555; font-weight: 400; margin-right: 4px; }
+    .xl-grp { width: 15px; height: 15px; line-height: 12px; padding: 0; margin-right: 6px; border: 1px solid #7a7a7a;
+              background: #fff; color: #333; font-size: 12px; cursor: pointer; vertical-align: middle; }
+    .xl-btn { border: none; background: none; padding: 0; cursor: pointer; color: #0563c1; }
+    @@media print {
+        .xl-wrap { max-height: none; overflow: visible; border: none; }
+        .xl { min-width: 0; font-size: 9px; }
+        .xl thead th { position: static; }
+        .xl .xl-letters, .xl-grp { display: none; }
+        .xl * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+    }
+    .bt-files-group { margin-bottom: 14px; }
+    .bt-files-group .asset-file { display: inline-block; margin: 4px 12px 4px 0; vertical-align: top; }
+</style>
+
+<div class="budget-report">
+<PageHeading Icon="PageIcons.BudgetTransactions" Class="mb-1">Budget transactions</PageHeading>
+<MudText Typo="Typo.body2" Class="mb-3 muted">
+    Each budget line with its payment vouchers, settled advance expenses and open commitments (PRs and POs not yet on a voucher), with the
+    journal entry and the accounts debited and credited. <b>Remaining</b> = approved - committed - spent, as it is today.
+    Dates use the payment date, the voucher date until it is paid, or the document date for an open commitment.
+    The credit account belongs to the whole journal entry; voucher gross, tax and net are in the CSV and are for the whole voucher.
+</MudText>
+
+@if (Limited)
+{
+    <MudAlert Severity="Severity.Info" Dense="true" Class="mb-3">
+        You see the transactions of @_view!.Name. The budget figures (approved, committed, spent, remaining) are for all offices together.
+    </MudAlert>
+}
+@if (_error is not null)
+{
+    <MudAlert Severity="Severity.Error" Class="mb-3">@_error</MudAlert>
+}
+
+<MudPaper Class="pa-3 mb-4 no-print">
+    <MudGrid>
+        <MudItem xs="12" sm="6" md="3">
+            <MudSelect T="int" Value="_projectId" ValueChanged="v => OnFilterAsync(() => _projectId = v)" Label="Project">
+                <MudSelectItem T="int" Value="0">All projects</MudSelectItem>
+                @foreach (var p in _projects)
+                {
+                    <MudSelectItem T="int" Value="@p.Id">@p.Name</MudSelectItem>
+                }
+            </MudSelect>
+        </MudItem>
+        <MudItem xs="12" sm="6" md="3">
+            @if (Limited)
+            {
+                <MudTextField T="string" Value="@_view!.Name" Label="Office" ReadOnly="true" />
+            }
+            else
+            {
+                <MudSelect T="int" Value="_office" ValueChanged="v => OnFilterAsync(() => _office = v)" Label="Office">
+                    <MudSelectItem T="int" Value="@Offices.AllOffices">All offices</MudSelectItem>
+                    <MudSelectItem T="int" Value="@Offices.MainOffice">@Offices.MainName</MudSelectItem>
+                    @foreach (var o in _branches)
+                    {
+                        <MudSelectItem T="int" Value="@o.Id">@o.Name</MudSelectItem>
+                    }
+                </MudSelect>
+            }
+        </MudItem>
+        <MudItem xs="6" md="3">
+            <MudSelect T="string" Value="_type" ValueChanged="v => OnFilterAsync(() => _type = v ?? string.Empty)" Label="Type">
+                <MudSelectItem T="string" Value="@("")">All</MudSelectItem>
+                <MudSelectItem T="string" Value="@("PO")">Purchase order</MudSelectItem>
+                <MudSelectItem T="string" Value="@("DP")">Direct purchase</MudSelectItem>
+                <MudSelectItem T="string" Value="@("DV")">Direct payment</MudSelectItem>
+                <MudSelectItem T="string" Value="@("AD")">Advance</MudSelectItem>
+                <MudSelectItem T="string" Value="@("SA")">Salary</MudSelectItem>
+                <MudSelectItem T="string" Value="@("PR")">Purchase request (not ordered yet)</MudSelectItem>
+            </MudSelect>
+        </MudItem>
+        <MudItem xs="6" md="3">
+            <MudSelect T="string" Value="_state" ValueChanged="v => OnFilterAsync(() => _state = v ?? string.Empty)" Label="Payment">
+                <MudSelectItem T="string" Value="@("")">All</MudSelectItem>
+                <MudSelectItem T="string" Value="@("actual")">Vouchers and settlements only</MudSelectItem>
+                <MudSelectItem T="string" Value="@("paid")">Counted in spent</MudSelectItem>
+                <MudSelectItem T="string" Value="@("pending")">Not yet in spent</MudSelectItem>
+                <MudSelectItem T="string" Value="@("commitment")">Open commitments</MudSelectItem>
+            </MudSelect>
+        </MudItem>
+        <MudItem xs="6" md="2">
+            <MudSelect T="int" Value="_year" ValueChanged="v => OnFilterAsync(() => _year = v)" Label="Sub-budget year">
+                <MudSelectItem T="int" Value="0">All</MudSelectItem>
+                @foreach (var y in _years)
+                {
+                    <MudSelectItem T="int" Value="@y">@y</MudSelectItem>
+                }
+            </MudSelect>
+        </MudItem>
+        <MudItem xs="6" md="2">
+            <MudSelect T="int" Value="_quarter" ValueChanged="v => OnFilterAsync(() => _quarter = v)" Label="Quarter">
+                <MudSelectItem T="int" Value="0">All</MudSelectItem>
+                @for (var i = 1; i <= 4; i++)
+                {
+                    var q = i;
+                    <MudSelectItem T="int" Value="@q">@($"Q{q}")</MudSelectItem>
+                }
+            </MudSelect>
+        </MudItem>
+        <MudItem xs="6" md="2">
+            <MudText Typo="Typo.caption">From</MudText>
+            <InputDate TValue="DateOnly?" Value="_from" ValueChanged="v => OnFilterAsync(() => _from = v)" ValueExpression="() => _from" class="date-input" />
+        </MudItem>
+        <MudItem xs="6" md="2">
+            <MudText Typo="Typo.caption">To</MudText>
+            <InputDate TValue="DateOnly?" Value="_to" ValueChanged="v => OnFilterAsync(() => _to = v)" ValueExpression="() => _to" class="date-input" />
+        </MudItem>
+        <MudItem xs="12" md="4" Class="d-flex align-center">
+            <MudCheckBox T="bool" Value="_hideEmpty" ValueChanged="v => OnFilterAsync(() => _hideEmpty = v)" Label="Hide lines without transactions" Dense="true" />
+        </MudItem>
+        <MudItem xs="12" md="6">
+            <MudTextField T="string" Value="_search" ValueChanged="OnSearch" Immediate="true" DebounceInterval="300"
+                          Placeholder="Search budget line, PR, PO, PV, settlement, advance, pay to, invoice, JE or account"
+                          Adornment="Adornment.Start" AdornmentIcon="@Icons.Material.Filled.Search" />
+        </MudItem>
+        <MudItem xs="12" md="6" Class="d-flex align-center justify-end flex-wrap">
+            <MudButton Variant="Variant.Text" OnClick="Reset" Class="mr-2">Clear filters</MudButton>
+            <MudButton Variant="Variant.Text" OnClick="ToggleAll" Class="mr-2">@(AllOpen ? "Collapse all" : "Expand all")</MudButton>
+            <MudButton Variant="Variant.Outlined" Href="@CsvUrl" data-enhance-nav="false"
+                       StartIcon="@Icons.Material.Filled.Download" IconColor="Color.Success" Class="mr-2">CSV</MudButton>
+            <MudButton Variant="Variant.Outlined" OnClick="PrintAsync" StartIcon="@Icons.Material.Filled.Print" IconColor="Color.Info">Print</MudButton>
+        </MudItem>
+    </MudGrid>
+</MudPaper>
+
+@if (_loading)
+{
+    <MudProgressLinear Indeterminate="true" Class="mb-4" />
+}
+
+@* The report is printed paper (PaperSheet, wwwroot/css/paper.css); the filters above stay on screen only. *@
+<PaperSheet Landscape="true" Title="Budget transactions" TitleAr="حركات الموازنة" Period="@ReportPeriod" FooterText="Budget transactions">
+<MudGrid Class="mb-4 paper-tiles">
+    @foreach (var (label, value, note) in Tiles)
+    {
+        <MudItem xs="6" sm="4" xl="2">
+            <MudPaper Class="pa-3" Style="height:100%;">
+                <MudText Typo="Typo.caption" Class="muted">@label</MudText>
+                <MudText Typo="Typo.h6" Style="font-weight:600;">@value</MudText>
+                <MudText Typo="Typo.caption" Class="muted">@note</MudText>
+            </MudPaper>
+        </MudItem>
+    }
+</MudGrid>
+
+@if (!_loading && _visible.Count == 0 && _error is null)
+{
+    <MudPaper Class="pa-4"><MudText>No budget lines or transactions match.</MudText></MudPaper>
+}
+
+@if (_visible.Count > 0)
+{
+    var n = 0;
+    <div class="xl-wrap">
+        <table class="xl">
+            <colgroup>
+                <col style="width:40px;" />
+                <col style="width:6.5%;" /><col style="width:7.5%;" /><col style="width:7.5%;" /><col style="width:7.5%;" /><col style="width:6.5%;" />
+                <col style="width:6%;" /><col style="width:6.5%;" /><col style="width:6%;" /><col style="width:5.5%;" /><col style="width:8%;" />
+                <col style="width:8%;" /><col style="width:6.5%;" /><col style="width:8.5%;" /><col style="width:8.5%;" /><col class="no-print" style="width:28px;" />
+            </colgroup>
+            <thead>
+                <tr class="xl-letters">
+                    <th class="xl-rn"></th>
+                    @foreach (var c in "ABCDEFGHIJKLMN") { <th>@c</th> }
+                    <th class="no-print">O</th>
+                </tr>
+                <tr class="xl-names">
+                    <th class="xl-rn"></th>
+                    <th>Date</th><th>Source</th><th>PR / PO</th><th>PV / settlement</th><th>Pay to</th>
+                    <th>Invoice / receipt</th><th>Payment</th><th>Office · quarter</th><th>Status</th>
+                    <th class="num">Amount</th><th class="num">Amount (@_base)</th>
+                    <th>JE</th><th>Debit account</th><th>Credit account</th>
+                    <th class="no-print" title="Attached files">📎</th>
+                </tr>
+            </thead>
+            <tbody>
+                @foreach (var project in _visible.GroupBy(g => g.Line.ProjectId))
+                {
+                    var head = project.First().Line;
+                    <tr class="xl-proj" @key="@($"p{head.ProjectId}")">
+                        <td class="xl-rn">@(++n)</td>
+                        <td colspan="15">@head.ProjectCode - @head.ProjectName</td>
+                    </tr>
+                    @foreach (var g in project)
+                    {
+                        var l = g.Line;
+                        var open = _open.Contains(l.BudgetLineId);
+                        var sub = string.IsNullOrWhiteSpace(l.SubActivity) || l.SubActivity == l.BudgetDescription ? "" : $" ({l.SubActivity})";
+                        <tr class="xl-line" @key="l.BudgetLineId">
+                            <td class="xl-rn">@(++n)</td>
+                            <td colspan="6">
+                                @if (g.Rows.Count > 0)
+                                {
+                                    <button type="button" class="xl-grp no-print" @onclick="() => Toggle(l.BudgetLineId)"
+                                            aria-label="@($"{(open ? "Hide" : "Show")} transactions of {l.BudgetCode}")">@(open ? "−" : "+")</button>
+                                }
+                                <b>@l.BudgetCode</b> @l.BudgetDescription@sub
+                                @if (!string.IsNullOrWhiteSpace(l.BudgetGroup)) { <span class="cap">@l.BudgetGroup</span> }
+                            </td>
+                            <td colspan="9">
+                                @Figs(l.ApprovedAmount, l.CommittedAmount, l.SpentAmount, l.RemainingAmount, l.BudgetCurrency.Trim(),
+                                      g.Rows.Count == 0 ? "no transactions" : $"{g.Rows.Count} transaction(s)")
+                            </td>
+                        </tr>
+                        @if (open && g.Rows.Count > 0)
+                        {
+                            @foreach (var r in g.Rows)
+                            {
+                                <tr class="xl-tx @(r.IsCommitment ? "xl-cmt" : "")">
+                                    <td class="xl-rn">@(++n)</td>
+                                    <td class="nw">
+                                        @r.Date?.ToString("yyyy-MM-dd")
+                                        @if (r.IsCommitment) { <span class="cap">document date</span> }
+                                        else if (r.PayDate is null) { <span class="cap">not paid</span> }
+                                    </td>
+                                    <td>
+                                        <b>@r.SourceType</b>
+                                        @if (r.TxnSource == "ADV") { <span class="cap">@Doc("advances", r.AdvanceId, r.AdvanceNumber)</span> }
+                                        @if (!string.IsNullOrWhiteSpace(r.TxnDescription)) { <span class="cap">@r.TxnDescription</span> }
+                                    </td>
+                                    <td>
+                                        @if (r.PRNumber is not null) { <div>@Doc("pr", r.PRId, r.PRNumber)</div> }
+                                        @if (r.PONumber is not null) { <div>@Doc("po", r.POId, r.PONumber)</div> }
+                                    </td>
+                                    <td>
+                                        @if (r.PVNumber is not null) { <div>@Doc("pv", r.PVId, r.PVNumber)</div> }
+                                        @if (r.SettlementId is not null) { <div>@Doc("settlements", r.SettlementId, r.SettlementNumber)</div> }
+                                    </td>
+                                    <td>
+                                        @r.Payee
+                                        @if (r.PayToType is not null) { <span class="cap">@r.PayToType</span> }
+                                    </td>
+                                    <td>
+                                        @r.InvoiceNumber
+                                        @if (r.InvoiceDate is not null) { <span class="cap">@r.InvoiceDate?.ToString("yyyy-MM-dd")</span> }
+                                    </td>
+                                    <td>
+                                        @(r.PaymentMethod is null ? null : System.Text.RegularExpressions.Regex.Replace(r.PaymentMethod, "(?<=[a-z])(?=[A-Z])", " "))
+                                        @if (!string.IsNullOrWhiteSpace(r.BankAccount)) { <span class="cap">@r.BankAccount</span> }
+                                        @if (!string.IsNullOrWhiteSpace(r.PaymentReference)) { <span class="cap">Ref. @r.PaymentReference</span> }
+                                    </td>
+                                    <td>
+                                        @r.LocationName
+                                        @if (r.BudgetYear is not null) { <span class="cap">@($"Q{r.BudgetQuarter} {r.BudgetYear}")</span> }
+                                    </td>
+                                    <td style="font-size:11px;">@r.DocStatus</td>
+                                    <td class="num">
+                                        @((r.Amount ?? 0m).ToString("N2"))
+                                        <span class="cap">@r.Currency?.Trim()@(r.ExchangeRate is decimal rate && rate != 1m ? $" · rate {rate:0.######}" : "")</span>
+                                    </td>
+                                    <td class="num">@((r.AmountBase ?? 0m).ToString("N2"))</td>
+                                    <td>
+                                        @r.JENumber
+                                        @if (r.JENumber is not null) { <span class="cap">@r.JEStatus · @r.JEDate?.ToString("yyyy-MM-dd")</span> }
+                                        else if (!r.IsCommitment) { <span class="cap">no entry yet</span> }
+                                    </td>
+                                    <td>@r.DebitAccounts</td>
+                                    <td>@r.CreditAccounts</td>
+                                    <td class="no-print" style="text-align:center;">
+                                        @if (r.HasDocuments)
+                                        {
+                                            <button type="button" class="xl-btn" @onclick="() => ShowFilesAsync(r)"
+                                                    title="Attached files" aria-label="@($"Attached files of {r.SourceNumber ?? r.PVNumber}")">
+                                                <MudIcon Icon="@Icons.Material.Filled.AttachFile" Style="font-size:16px;" />
+                                            </button>
+                                        }
+                                    </td>
+                                </tr>
+                            }
+                            <tr class="xl-sub">
+                                <td class="xl-rn">@(++n)</td>
+                                <td colspan="9" style="text-align:right;">
+                                    Total @l.BudgetCode<span style="font-weight:400;">: in spent @g.InSpent.ToString("N2")@(g.Pending != 0 ? $" · not yet in spent {g.Pending:N2}" : "")@(g.Open != 0 ? $" · open commitments {g.Open:N2}" : "")</span>
+                                </td>
+                                <td class="num">@((g.InSpent + g.Pending + g.Open).ToString("N2"))<span class="cap">@l.BudgetCurrency.Trim()</span></td>
+                                <td class="num">@((g.InSpentBase + g.PendingBase + g.OpenBase).ToString("N2"))</td>
+                                <td colspan="4"></td>
+                            </tr>
+                        }
+                    }
+                    <tr class="xl-ptot">
+                        <td class="xl-rn">@(++n)</td>
+                        <td colspan="6">Total @head.ProjectCode (@_base)</td>
+                        <td colspan="9">
+                            @Figs(project.Sum(g => g.ToBase(g.Line.ApprovedAmount)), project.Sum(g => g.ToBase(g.Line.CommittedAmount)),
+                                  project.Sum(g => g.ToBase(g.Line.SpentAmount)), project.Sum(g => g.ToBase(g.Line.RemainingAmount)), _base,
+                                  $"{project.Sum(g => g.Rows.Count)} transaction(s)")
+                        </td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+    </div>
+}
+</PaperSheet>
+</div>
+
+<MudDialog @bind-Visible="_filesOpen" Options="_filesOptions">
+    <TitleContent>
+        <MudText Typo="Typo.h6"><MudIcon Icon="@Icons.Material.Filled.AttachFile" Class="mr-2" Style="vertical-align:middle;" />@_filesTitle</MudText>
+    </TitleContent>
+    <DialogContent>
+        @if (_filesLoading)
+        {
+            <MudProgressLinear Indeterminate="true" Class="mb-2" />
+        }
+        else if (_fileGroups.Count == 0)
+        {
+            <MudText Typo="Typo.body2">You may not open the documents of this transaction.</MudText>
+        }
+        else
+        {
+            <MudText Typo="Typo.caption" Class="muted d-block mb-3">
+                @_fileGroups.Sum(f => f.Files.Count) file(s) on @_fileGroups.Count related document(s). Files open in a new tab.
+            </MudText>
+            @foreach (var group in _fileGroups)
+            {
+                <div class="bt-files-group">
+                    <MudText Typo="Typo.subtitle2">
+                        @if (group.Link is not null) { <a href="@group.Link" target="_blank" style="color:var(--mud-palette-primary);">@group.Label</a> }
+                        else { @group.Label }
+                        <span class="muted"> · @(group.Files.Count == 0 ? "no files" : $"{group.Files.Count} file(s)")</span>
+                    </MudText>
+                    @foreach (var f in group.Files)
+                    {
+                        <div class="asset-file">
+                            @if (FileStore.IsImage(f.FileName))
+                            {
+                                <a href="/files/@f.AttachmentId" target="_blank"><img class="asset-photo" src="/files/@f.AttachmentId" alt="@f.FileName" /></a>
+                            }
+                            else
+                            {
+                                <MudLink Href="@($"/files/{f.AttachmentId}")" Target="_blank">
+                                    <MudIcon Icon="@Icons.Material.Filled.PictureAsPdf" Color="Color.Error" Size="Size.Small" /> @f.FileName
+                                </MudLink>
+                            }
+                            <div><MudText Typo="Typo.caption">@f.AttachmentType · @f.UploadedAt.ToString("yyyy-MM-dd")</MudText></div>
+                        </div>
+                    }
+                </div>
+            }
+        }
+    </DialogContent>
+    <DialogActions>
+        <MudButton OnClick="() => _filesOpen = false">Close</MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    /// <summary>Above this many transactions the lines start collapsed, so the page stays quick.</summary>
+    private const int AutoOpenLimit = 300;
+
+    private List<BudgetTxGroup> _groups = new();
+    private List<BudgetTxGroup> _visible = new();
+    private List<SheetOption> _projects = new();
+    private List<OfficeOption> _branches = new();
+    private List<int> _years = new();
+    private readonly HashSet<int> _open = new();
+    private OfficeView? _view;
+    private string _base = "";
+    private string? _error;
+    private int _projectId, _year, _quarter;
+    private int _office = Offices.AllOffices;
+    private string _type = "", _state = "", _search = "";
+    private DateOnly? _from, _to;
+    private bool _hideEmpty;
+    private bool _loading = true;
+
+    private bool Limited => _view is { Fixed: true };
+
+    // the attached files of one transaction
+    private bool _filesOpen, _filesLoading;
+    private string _filesTitle = "";
+    private List<RelatedFileGroup> _fileGroups = new();
+    private readonly DialogOptions _filesOptions = new() { MaxWidth = MaxWidth.Medium, FullWidth = true, CloseButton = true };
+
+    private async Task ShowFilesAsync(BudgetTxRow r)
+    {
+        _filesTitle = $"Attached files: {r.SourceType} {r.SourceNumber}{(r.PVNumber is null ? "" : $" / {r.PVNumber}")}";
+        _fileGroups = new();
+        _filesLoading = true;
+        _filesOpen = true;
+        StateHasChanged();
+        _fileGroups = await Attachments.RelatedAsync(new RelatedDocs(r.PRId, r.POId, r.PVId, r.AdvanceId, r.SettlementId), CurrentUserId);
+        _filesLoading = false;
+    }
+
+    protected override async Task OnPageInitializedAsync()
+    {
+        _projects = await Reports.GetProjectsAsync();
+        _years = await Reports.GetYearsAsync();
+        await LoadAsync();
+        if (!Limited) _branches = await Reports.GetBranchesAsync();
+    }
+
+    private BudgetTxFilter Filter => new(_projectId > 0 ? _projectId : null, _office, _type, _state,
+        _year > 0 ? _year : null, _quarter > 0 ? _quarter : null, _from, _to, null, _hideEmpty);
+
+    private async Task LoadAsync()
+    {
+        _loading = true;
+        if (_from is DateOnly f && _to is DateOnly t && t < f) (_from, _to) = (_to, _from);
+        var result = await Reports.GetAsync(Filter, CurrentUserId);
+        _view = result.View;
+        _base = result.BaseCurrency;
+        _error = result.Error;
+        _groups = result.Groups;
+        _open.Clear();
+        if (_groups.Sum(g => g.Rows.Count) <= AutoOpenLimit) _open.UnionWith(_groups.Select(g => g.Line.BudgetLineId));
+        ApplySearch();
+        _loading = false;
+    }
+
+    private void ApplySearch() => _visible = BudgetTransactionService.Search(_groups, _search);
+
+    private async Task OnFilterAsync(Action apply)
+    {
+        apply();
+        await LoadAsync();
+    }
+
+    private void OnSearch(string? text)
+    {
+        _search = text ?? "";
+        ApplySearch();
+    }
+
+    private Task Reset() => OnFilterAsync(() =>
+    {
+        _projectId = _year = _quarter = 0;
+        _office = Offices.AllOffices;
+        _type = _state = _search = "";
+        _from = _to = null;
+        _hideEmpty = false;
+    });
+
+    private void Toggle(int id) { if (!_open.Remove(id)) _open.Add(id); }
+
+    private bool AllOpen => _visible.Any(g => g.Rows.Count > 0) && _visible.Where(g => g.Rows.Count > 0).All(g => _open.Contains(g.Line.BudgetLineId));
+
+    private void ToggleAll()
+    {
+        if (AllOpen) _open.Clear();
+        else _open.UnionWith(_visible.Select(g => g.Line.BudgetLineId));
+    }
+
+    private async Task PrintAsync() => await JS.InvokeVoidAsync("print");
+
+    private RenderFragment Doc(string path, int? id, string? number) => __builder =>
+    {
+        if (id is null) { @number }
+        else { <a href="@($"/{path}/{id}")" style="white-space:nowrap; color:var(--mud-palette-primary);">@number</a> }
+    };
+
+    private string Money(decimal v) => $"{v:N0} {_base}";
+
+    // the filters in one line, under the title of the printed sheet
+    private string ReportPeriod
+    {
+        get
+        {
+            var parts = new List<string>
+            {
+                _projectId > 0 ? _projects.FirstOrDefault(p => p.Id == _projectId)?.Name ?? "Project" : "All projects",
+                Limited ? _view!.Name
+                    : _office == Offices.AllOffices ? "all offices"
+                    : _office == Offices.MainOffice ? Offices.MainName
+                    : _branches.FirstOrDefault(o => o.Id == _office)?.Name ?? "office"
+            };
+            if (_year > 0) parts.Add(_quarter > 0 ? $"Q{_quarter} {_year}" : $"{_year}");
+            else if (_quarter > 0) parts.Add($"Q{_quarter}");
+            if (_from is not null || _to is not null) parts.Add($"{_from?.ToString("yyyy-MM-dd") ?? "start"} to {_to?.ToString("yyyy-MM-dd") ?? "today"}");
+            if (!string.IsNullOrWhiteSpace(_search)) parts.Add($"search \"{_search}\"");
+            return string.Join(" · ", parts);
+        }
+    }
+
+    /// <summary>Budget figures of a line or project, right-aligned on its group row.</summary>
+    private RenderFragment Figs(decimal approved, decimal committed, decimal spent, decimal remaining, string currency, string count) => __builder =>
+    {
+        <div class="xl-figs">
+            <span><span class="lbl">Approved</span>@approved.ToString("N2")</span>
+            <span><span class="lbl">Committed</span>@committed.ToString("N2")</span>
+            <span><span class="lbl">Spent</span>@spent.ToString("N2")</span>
+            <span class="@(remaining < 0 ? "xl-neg" : "")"><span class="lbl">Remaining</span><b>@remaining.ToString("N2")</b>@(remaining < 0 ? " over" : "")</span>
+            <span class="lbl">@currency · @count</span>
+        </div>
+    };
+
+    private IEnumerable<(string Label, string Value, string Note)> Tiles
+    {
+        get
+        {
+            var rows = _visible.Sum(g => g.Rows.Count);
+            yield return ("Approved", Money(_visible.Sum(g => g.ToBase(g.Line.ApprovedAmount))), $"{_visible.Count} budget lines shown");
+            yield return ("Committed", Money(_visible.Sum(g => g.ToBase(g.Line.CommittedAmount))), "approved, not yet paid");
+            yield return ("Spent", Money(_visible.Sum(g => g.ToBase(g.Line.SpentAmount))), "on these lines, all dates");
+            yield return ("Remaining", Money(_visible.Sum(g => g.ToBase(g.Line.RemainingAmount))), "approved - committed - spent");
+            yield return ("Transactions in spent", Money(_visible.Sum(g => g.InSpentBase)), $"{rows} rows shown");
+            yield return ("Not yet in spent", Money(_visible.Sum(g => g.PendingBase)), "vouchers not paid, settlements not closed");
+            yield return ("Open commitments", Money(_visible.Sum(g => g.OpenBase)), "PRs and POs not yet on a voucher");
+        }
+    }
+
+    private string CsvUrl
+    {
+        get
+        {
+            var q = new List<string>();
+            if (_projectId > 0) q.Add($"projectId={_projectId}");
+            if (_office != Offices.AllOffices) q.Add($"office={_office}");
+            if (_type != "") q.Add("type=" + _type);
+            if (_state != "") q.Add("state=" + _state);
+            if (_year > 0) q.Add($"year={_year}");
+            if (_quarter > 0) q.Add($"quarter={_quarter}");
+            if (_from is DateOnly f) q.Add($"fromDate={f:yyyy-MM-dd}");
+            if (_to is DateOnly t) q.Add($"toDate={t:yyyy-MM-dd}");
+            if (!string.IsNullOrWhiteSpace(_search)) q.Add("q=" + Uri.EscapeDataString(_search));
+            if (_hideEmpty) q.Add("hideEmpty=true");
+            return "/reports/budget-transactions.csv" + (q.Count == 0 ? "" : "?" + string.Join("&", q));
+        }
+    }
+}

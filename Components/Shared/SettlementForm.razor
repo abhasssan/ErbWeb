@@ -1,0 +1,558 @@
+@inherits ErbPageBase
+@inject SettlementService Settlements
+@inject UnitService UnitSvc
+@inject WorkflowService Workflow
+@inject AccountingService Accounting
+@inject FileStore Files
+@inject NavigationManager Nav
+@inject ISnackbar Snackbar
+@inject IJSRuntime JS
+
+<PageTitle>@(_detail is null ? "Advance settlement" : $"Settlement {_detail.Settlement.SettlementNumber}")</PageTitle>
+
+@if (!Embedded)
+{
+    <MudButton Variant="Variant.Text" Href="/settlements" StartIcon="@Icons.Material.Filled.ArrowBack" IconColor="Color.Primary" Class="mb-2 no-print">Advance settlements</MudButton>
+}
+
+@if (_loading)
+{
+    <MudProgressLinear Indeterminate="true" />
+}
+else if (Id != 0 && _detail is null)
+{
+    <MudAlert Severity="Severity.Warning">This settlement does not exist, or you cannot see it.</MudAlert>
+}
+else if (Id == 0 && _edit is null)
+{
+    <MudAlert Severity="Severity.Warning">
+        A settlement can be started only by the employee who received the advance, once the advance is paid and has no settlement yet.
+    </MudAlert>
+}
+else
+{
+    <PageHeading Icon="PageIcons.Settlements" ShowIcon="!Embedded" Class="mb-1">
+        @(_detail is null ? "New advance settlement" : $"Settlement {_detail.Settlement.SettlementNumber}")
+        @if (_detail is not null) { <StatusChip Status="@_detail.Settlement.Status" Class="ml-2" /> }
+    </PageHeading>
+
+    <MudText Typo="Typo.body2" Class="mb-3">
+        Advance
+        @if (_detail is not null) { <MudLink Href="@($"/advances/{_detail.Settlement.AdvanceId}")">@_detail.AdvanceNumber</MudLink> }
+        else { <text>@_edit!.AdvanceNumber</text> }
+        · @(_detail?.Requester ?? _edit!.Requester)
+        @if (_detail is not null)
+        {
+            <text> · @_detail.Settlement.SettlementDate.ToString("yyyy-MM-dd")</text>
+            @if (_detail.Holder is not null) { <text> · with @_detail.Holder</text> }
+        }
+    </MudText>
+
+    @if (_detail is not null && !Embedded && _detail.PendingTaskId is int taskId && _detail.PendingAssigneeId == CurrentUserId)
+    {
+        <MudAlert Severity="Severity.Info" Class="mb-3 no-print">
+            @if (_detail.PendingAssigneeId == _detail.Settlement.CreatedById)
+            {
+                <text>This settlement was returned to you for changes. Edit it, then submit it again.</text>
+            }
+            else
+            {
+                <text>This settlement is waiting for your decision.</text>
+                <MudButton Href="@($"/inbox/{taskId}")" Size="Size.Small" Variant="Variant.Filled" Color="Color.Primary" Class="ml-3">Open in inbox</MudButton>
+            }
+        </MudAlert>
+    }
+
+    @if (_edit is not null && _canEdit)
+    {
+        @* ---------------------------------------------------------- editable *@
+        <MudPaper Class="pa-4 mb-4">
+            <MudGrid>
+                <MudItem xs="6" sm="3">
+                    <MudText Typo="Typo.caption">Settlement date</MudText>
+                    <InputDate @bind-Value="_edit.SettlementDate" class="date-input" />
+                </MudItem>
+                <MudItem xs="6" sm="3"><MudText Typo="Typo.caption">Advance received</MudText><MudText><b>@_edit.AdvanceAmount.ToString("N2") @_edit.Currency</b></MudText></MudItem>
+                <MudItem xs="6" sm="3"><MudText Typo="Typo.caption">Spent (receipts)</MudText><MudText><b>@Total.ToString("N2")</b></MudText></MudItem>
+                <MudItem xs="6" sm="3">
+                    <MudText Typo="Typo.caption">To give back</MudText>
+                    <MudText Color="@(Total > _edit.AdvanceAmount ? Color.Error : Color.Default)"><b>@((_edit.AdvanceAmount - Total).ToString("N2"))</b></MudText>
+                </MudItem>
+                <MudItem xs="12">
+                    <MudTextField @bind-Value="_edit.Notes" Label="Notes" Lines="2" MaxLength="1000" />
+                </MudItem>
+            </MudGrid>
+        </MudPaper>
+
+        <MudText Typo="Typo.h6" Class="mb-2">Expenses</MudText>
+        @if (!_edit.BudgetChoices.Any(c => c.IsOpen))
+        {
+            <MudAlert Severity="Severity.Info" Dense="true" Class="mb-2">
+                No open sub-budget fits this advance (currency @_edit.Currency, and the advance's project if it has one).
+            </MudAlert>
+        }
+        <BudgetFilterBar Options="_edit.BudgetChoices" State="_view" Changed="StateHasChanged" />
+        <MudPaper Class="pa-2 mb-2" Style="overflow-x:auto;">
+            <MudSimpleTable Dense="true" Style="min-width:1450px;">
+                <thead>
+                    <tr>
+                        <th>#</th><th>Date</th><th>What was it for?</th><th>Receipt no.</th><th>Budget line</th>
+                        <th>Unit</th><th>Quantity</th><th>Frequency</th><th>Unit cost</th><th style="text-align:right;">Amount</th><th></th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @for (var i = 0; i < _edit.Lines.Count; i++)
+                    {
+                        var index = i;
+                        var l = _edit.Lines[i];
+                        <tr>
+                            <td>@(index + 1)</td>
+                            <td style="width:150px;"><InputDate @bind-Value="l.ExpenseDate" class="date-input" /></td>
+                            <td style="min-width:240px;"><MudTextField @bind-Value="l.Description" Margin="Margin.Dense" MaxLength="500" /></td>
+                            <td style="width:140px;"><MudTextField @bind-Value="l.ReceiptNumber" Margin="Margin.Dense" MaxLength="100" /></td>
+                            <td style="min-width:260px;">
+                                <BudgetLinePicker @key="l" Options="_edit.BudgetChoices" State="_view"
+                                                  Value="l.SubBudgetLineId" ValueChanged="(int? v) => OnBudgetLineChanged(l, v)" />
+                                @if (l.SubBudgetLineId is null && l.BudgetLineId is not null)
+                                {
+                                    <MudText Typo="Typo.caption" Color="Color.Warning">Was @l.BudgetLabel. Choose it from a sub-budget.</MudText>
+                                }
+                            </td>
+                            <td style="width:150px;">
+                                <UnitSelect @key="l" Units="_units" Value="l.UnitId" OldText="@l.Unit"
+                                            ValueChanged="(int? v) => OnUnitChanged(l, v)" />
+                            </td>
+                            <td style="width:100px;"><MudNumericField T="decimal" @bind-Value="l.Quantity" Min="0m" HideSpinButtons="true" Margin="Margin.Dense" /></td>
+                            <td style="width:90px;"><MudNumericField T="decimal" @bind-Value="l.Frequency" Min="0m" HideSpinButtons="true" Margin="Margin.Dense" /></td>
+                            <td style="width:130px;"><MudNumericField T="decimal" @bind-Value="l.UnitCost" Min="0m" HideSpinButtons="true" Margin="Margin.Dense" /></td>
+                            <td style="text-align:right; white-space:nowrap;">@l.Amount.ToString("N2")</td>
+                            <td><MudIconButton Icon="@Icons.Material.Filled.Delete" Color="Color.Error" Size="Size.Small" OnClick="() => RemoveLine(index)" /></td>
+                        </tr>
+                    }
+                </tbody>
+            </MudSimpleTable>
+        </MudPaper>
+        <MudButton Size="Size.Small" Variant="Variant.Outlined" StartIcon="@Icons.Material.Filled.Add" OnClick="AddLine" Disabled="@(_edit.Lines.Count >= SettlementService.MaxLines)" Class="mb-3 no-print">Add expense</MudButton>
+        <MudText Typo="Typo.caption" Class="d-block mb-3">
+            Expenses cannot be more than the advance. If you spent less, the rest is given back to finance when the settlement is closed.
+            Attach the receipts after you save, then submit.
+        </MudText>
+
+        <div class="mt-3 no-print">
+            <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="SaveAsync" Disabled="_busy" Class="mr-2">Save</MudButton>
+            @if (_detail is not null && _detail.CanSubmit)
+            {
+                <MudButton Variant="Variant.Filled" Color="Color.Success" OnClick="OpenSubmitAsync" Disabled="_busy" Class="mr-2">Submit for approval</MudButton>
+            }
+            @if (_detail is not null && _detail.CanDelete)
+            {
+                @if (_confirmDelete)
+                {
+                    <MudButton Color="Color.Error" Variant="Variant.Filled" OnClick="DeleteAsync">Confirm delete</MudButton>
+                    <MudButton OnClick="() => _confirmDelete = false">Keep</MudButton>
+                }
+                else
+                {
+                    <MudButton Color="Color.Error" OnClick="() => _confirmDelete = true">Delete draft</MudButton>
+                }
+            }
+        </div>
+    }
+    else if (_detail is not null)
+    {
+        @* ---------------------------------------------------------- read only *@
+        var d = _detail;
+        var se = d.Settlement;
+        <PaperSheet Kind="SE" DocumentId="Id" Version="_version" PreparedBy="@d.Requester" PreparedOn="@se.SettlementDate.ToDateTime(TimeOnly.MinValue)"
+                    Signatures="@(se.RefundAmount > 0 ? new[] { "Refund received by" } : null)" FooterText="@($"Advance settlement {se.SettlementNumber}")">
+        <DocSheetHeader Title="Advance settlement" TitleAr="تسوية سلفة" Number="@se.SettlementNumber" Status="@se.Status">
+            <Start><DocMeta Label="Date" LabelAr="التاريخ" Value="@se.SettlementDate.ToString("yyyy-MM-dd")" /></Start>
+            <End><DocMeta Label="Currency" LabelAr="العملة" Value="@se.Currency.Trim()" /></End>
+        </DocSheetHeader>
+        <DocFields>
+            <Left>
+                <DocField Label="Advance" LabelAr="السلفة" Value="@d.AdvanceNumber" />
+            </Left>
+            <Right>
+                <DocField Label="Employee" LabelAr="الموظف" Value="@d.Requester" />
+                <DocField Label="Advance received" LabelAr="مبلغ السلفة" Value="@($"{se.AdvanceAmount:N2} {se.Currency.Trim()}")" />
+                @if (d.Holder is not null) { <DocField Label="With" LabelAr="لدى" Value="@d.Holder" /> }
+            </Right>
+            <Wide>@if (!string.IsNullOrWhiteSpace(se.Notes)) { <DocField Label="Notes" LabelAr="ملاحظات" Value="@se.Notes" /> }</Wide>
+        </DocFields>
+        <div class="xdoc-section mb-2">Expenses<span class="ar">المصروفات</span></div>
+        <MudPaper Class="pa-0 mb-2" Style="overflow-x:auto;">
+            <MudSimpleTable Dense="true" Style="min-width:1050px;">
+                <thead>
+                    <tr>
+                        <th>#</th><th>Date</th><th>What was it for?</th><th>Receipt no.</th><th>Budget line</th><th>Unit</th>
+                        <th style="text-align:right;">Quantity</th><th style="text-align:right;">Frequency</th>
+                        <th style="text-align:right;">Unit cost</th><th style="text-align:right;">Amount</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @foreach (var l in d.Lines)
+                    {
+                        <tr>
+                            <td>@l.LineNumber</td>
+                            <td>@l.ExpenseDate.ToString("yyyy-MM-dd")</td>
+                            <td>@l.Description</td>
+                            <td>@l.ReceiptNumber</td>
+                            <td>@l.BudgetLabel</td>
+                            <td>@l.Unit</td>
+                            <td style="text-align:right;">@l.Quantity?.ToString("0.###")</td>
+                            <td style="text-align:right;">@l.Frequency?.ToString("0.##")</td>
+                            <td style="text-align:right;">@l.UnitCost?.ToString("N2")</td>
+                            <td style="text-align:right;">@l.Amount.ToString("N2")</td>
+                        </tr>
+                    }
+                    @if (d.Lines.Count == 0)
+                    {
+                        <tr><td colspan="10">No expenses: the whole advance is given back.</td></tr>
+                    }
+                </tbody>
+                <tfoot>
+                    <tr><td colspan="9" style="text-align:right;">Advance received</td><td style="text-align:right;">@se.AdvanceAmount.ToString("N2") @se.Currency.Trim()</td></tr>
+                    <tr><td colspan="9" style="text-align:right;"><b>Spent</b></td><td style="text-align:right;"><b>@se.ExpensesTotal.ToString("N2")</b></td></tr>
+                    <tr><td colspan="9" style="text-align:right;"><b>Given back</b></td><td style="text-align:right;"><b>@((se.RefundAmount ?? 0).ToString("N2"))</b></td></tr>
+                </tfoot>
+            </MudSimpleTable>
+        </MudPaper>
+
+        @if (se.Status == "Closed")
+        {
+            <MudText Class="mb-3 mt-2">
+                Closed by @d.ClosedBy on @se.ClosedAt?.ToString("yyyy-MM-dd").
+                @if (se.RefundAmount > 0)
+                {
+                    <text> Unspent money came back on @se.RefundDate?.ToString("yyyy-MM-dd") by @se.RefundMethod?.Trim()@(string.IsNullOrWhiteSpace(se.RefundReference) ? "" : $" ({se.RefundReference})")@(d.RefundCashOfficeName is null ? "" : $", into the cash of {d.RefundCashOfficeName}").</text>
+                }
+            </MudText>
+        }
+        </PaperSheet>
+
+        <div class="no-print mb-3">
+            <MudButton Variant="Variant.Outlined" StartIcon="@Icons.Material.Filled.Print" IconColor="Color.Info" OnClick="PrintAsync" Class="mr-2">Print</MudButton>
+            @if (d.CanClose && !Embedded)
+            {
+                <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="() => _showClose = !_showClose" Class="mr-2">Close the settlement</MudButton>
+            }
+        </div>
+
+        @if (_showClose && d.CanClose && !Embedded)
+        {
+            <MudPaper Class="pa-4 mb-4 no-print">
+                <MudText Typo="Typo.h6" Class="mb-2">Close the settlement</MudText>
+                <MudText Typo="Typo.body2" Class="mb-3">
+                    Closing adds the expenses (@se.ExpensesTotal.ToString("N2") @se.Currency.Trim()) to Spent on their budget lines and marks the advance Closed.
+                </MudText>
+                @if (se.RefundAmount > 0)
+                {
+                    <MudText Class="mb-2">Record the unspent money that came back: <b>@((se.RefundAmount ?? 0).ToString("N2")) @se.Currency.Trim()</b></MudText>
+                    <MudGrid>
+                        <MudItem xs="12" sm="4">
+                            <MudSelect T="string" @bind-Value="_refundMethod" Label="How it came back">
+                                @foreach (var m in PaymentVoucherService.Methods)
+                                {
+                                    <MudSelectItem T="string" Value="@m">@m</MudSelectItem>
+                                }
+                            </MudSelect>
+                        </MudItem>
+                        <MudItem xs="12" sm="4">
+                            <MudText Typo="Typo.caption">Date received</MudText>
+                            <InputDate @bind-Value="_refundDate" class="date-input" />
+                        </MudItem>
+                        <MudItem xs="12" sm="4">
+                            <MudTextField @bind-Value="_refundReference" Label="Reference" MaxLength="100" />
+                        </MudItem>
+                        @if (_refundMethod == CashBoxes.Method && d.Cash is { } cash)
+                        {
+                            <MudItem xs="12" sm="6">
+                                <MudSelect T="int" @bind-Value="_refundCash" Label="Cash received by" Disabled="@cash.Fixed"
+                                           HelperText="The office whose cash received the money.">
+                                    @foreach (var o in cash.Options)
+                                    {
+                                        <MudSelectItem T="int" Value="@o.Id">@o.Name</MudSelectItem>
+                                    }
+                                </MudSelect>
+                            </MudItem>
+                        }
+                    </MudGrid>
+                }
+                <MudButton Variant="Variant.Filled" Color="Color.Success" OnClick="CloseAsync" Disabled="_busy" Class="mt-3 mr-2">Confirm close</MudButton>
+                <MudButton OnClick="() => _showClose = false">Cancel</MudButton>
+            </MudPaper>
+        }
+
+        @if (se.Status == "Closed")
+        {
+            <MudPaper Class="pa-3 mb-4 no-print">
+                <MudText Typo="Typo.subtitle1" Class="mb-1">Accounting</MudText>
+                @if (d.JournalEntryId is int jeId)
+                {
+                    <MudText>
+                        Journal entry
+                        @if (d.CanOpenJournal) { <MudLink Href="@($"/journal/{jeId}")">@d.JournalEntryNumber</MudLink> } else { <text>@d.JournalEntryNumber</text> }
+                        (@d.JournalEntryStatus)
+                    </MudText>
+                }
+                else if (d.CanCreateJournalEntry && !Embedded)
+                {
+                    <MudText Typo="Typo.body2" Class="mb-2">No journal entry yet. It is made as a draft; a different person posts it.</MudText>
+                    <MudButton Variant="Variant.Outlined" OnClick="CreateEntryAsync" Disabled="_busy">Create journal entry</MudButton>
+                }
+                else
+                {
+                    <MudText Typo="Typo.body2">No journal entry yet.</MudText>
+                }
+            </MudPaper>
+        }
+    }
+
+    @if (_detail is not null)
+    {
+        @if (_detail.CanCancel && !Embedded)
+        {
+            <div class="mt-3 no-print">
+                @if (_confirmCancel)
+                {
+                    <MudButton Color="Color.Error" Variant="Variant.Filled" OnClick="CancelSettlementAsync" Disabled="_busy">Confirm: cancel this settlement</MudButton>
+                    <MudButton OnClick="() => _confirmCancel = false">Keep</MudButton>
+                }
+                else
+                {
+                    <MudButton Color="Color.Error" Variant="Variant.Outlined" OnClick="() => _confirmCancel = true">Cancel this settlement</MudButton>
+                }
+            </div>
+        }
+
+        @if (_showSubmit && _plan is not null)
+        {
+            <MudPaper Class="pa-4 my-4 no-print">
+                <MudText Typo="Typo.h6" Class="mb-2">Submit for approval</MudText>
+                @if (_plan.Error is not null)
+                {
+                    <MudAlert Severity="Severity.Error" Class="mb-3">@_plan.Error</MudAlert>
+                }
+                else
+                {
+                    <MudText Typo="Typo.body2" Class="mb-2">Route: @string.Join(" → ", _plan.StepNames)</MudText>
+                    @if (_plan.SignsNowAs is not null)
+                    {
+                        <MudText Typo="Typo.body2" Class="mb-2">Submitting signs the step "@_plan.SignsNowAs" with your signature.</MudText>
+                        @if (_plan.SignatureMissing)
+                        {
+                            <MudAlert Severity="Severity.Warning" Class="mb-3">You have no signature image. Ask an administrator to add it on the Users page.</MudAlert>
+                        }
+                    }
+                    @if (_plan.NextStepName is not null)
+                    {
+                        <MudSelect T="int?" @bind-Value="_nextUserId" Label="@($"Send to ({_plan.NextStepName})")" Style="max-width:420px;" Class="mb-3">
+                            @foreach (var c in _plan.Candidates)
+                            {
+                                <MudSelectItem T="int?" Value="@((int?)c.UserId)">@c.FullName (@c.RoleName)</MudSelectItem>
+                            }
+                        </MudSelect>
+                    }
+                    <MudButton Variant="Variant.Filled" Color="Color.Success" OnClick="SubmitAsync" Disabled="_busy || _plan.SignatureMissing" Class="mr-2">Sign and send</MudButton>
+                }
+                <MudButton OnClick="() => _showSubmit = false">Close</MudButton>
+            </MudPaper>
+        }
+
+        <MudDivider Class="my-4 no-print" />
+        <WorkflowTrail Kind="SE" DocumentId="Id" Version="_version" />
+
+        <MudDivider Class="my-4 no-print" />
+        <MudText Typo="Typo.caption" Class="d-block mb-1">Receipts and invoices</MudText>
+        <DocAttachments Owner="SE" OwnerId="Id" CanEdit="_detail.CanAttach" />
+    }
+    else
+    {
+        <MudText Typo="Typo.caption" Class="d-block mt-3">Save the settlement first; then you can attach the receipts and submit it for approval.</MudText>
+    }
+}
+
+@code {
+    [Parameter] public int Id { get; set; }
+    /// <summary>For a new settlement: the advance being settled.</summary>
+    [Parameter] public int? AdvanceId { get; set; }
+    /// <summary>Shown inside the inbox task page: no back link and no closing or cancelling.</summary>
+    [Parameter] public bool Embedded { get; set; }
+
+    private SettlementDetail? _detail;
+    private SettlementEdit? _edit;
+    private List<UnitOfMeasure> _units = new();
+    private BudgetViewState _view = new();
+    private (int, int?)? _viewFor;
+    private SubmitPlan? _plan;
+    private int? _nextUserId;
+    private int _version;
+    private bool _loading = true;
+    private bool _busy;
+    private bool _canEdit;
+    private bool _showSubmit;
+    private bool _showClose;
+    private bool _confirmDelete;
+    private bool _confirmCancel;
+
+    private string _refundMethod = "BankTransfer";
+    private DateOnly _refundDate = DateOnly.FromDateTime(DateTime.Today);
+    private string? _refundReference;
+    private int _refundCash;
+
+    private decimal Total => _edit?.Lines.Sum(l => l.Amount) ?? 0m;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        _loading = true;
+        _showSubmit = _showClose = _confirmDelete = _confirmCancel = false;
+        _detail = null;
+        _edit = null;
+        _canEdit = false;
+        _units = await UnitSvc.GetAllAsync();
+
+        if (Id == 0)
+        {
+            if (AdvanceId is int advanceId)
+            {
+                _edit = await Settlements.NewEditAsync(advanceId, Actor);
+                _canEdit = _edit is not null;
+            }
+        }
+        else
+        {
+            _detail = await Settlements.GetDetailAsync(Id, Actor);
+            if (_detail is not null)
+            {
+                _refundCash = _detail.Cash?.Default ?? Offices.MainOffice;
+                _edit = await Settlements.GetEditAsync(Id);
+                _canEdit = _detail.Editable && _edit is not null;
+            }
+        }
+        // the filter and the open groups stay while the same settlement is on the page
+        if (_edit is not null && _viewFor != (Id, AdvanceId))
+        {
+            _view = BudgetViewState.For(_edit.BudgetChoices, _edit.Lines.Select(l => l.SubBudgetLineId));
+            _viewFor = (Id, AdvanceId);
+        }
+        _loading = false;
+    }
+
+    private void OnBudgetLineChanged(SettlementLineEdit line, int? subBudgetLineId)
+    {
+        line.SubBudgetLineId = subBudgetLineId;
+        line.BudgetLineId = _edit!.BudgetChoices.FirstOrDefault(o => o.SubBudgetLineId == subBudgetLineId)?.BudgetLineId;
+    }
+
+    private static void OnUnitChanged(SettlementLineEdit line, int? unitId)
+    {
+        line.UnitId = unitId;
+        line.Unit = null;   // the server saves the chosen unit's name
+    }
+
+    private void AddLine() => _edit!.Lines.Add(new SettlementLineEdit { ExpenseDate = DateOnly.FromDateTime(DateTime.Today) });
+
+    private void RemoveLine(int index) => _edit!.Lines.RemoveAt(index);
+
+    private async Task<bool> SaveCoreAsync()
+    {
+        if (_edit is null) return false;
+        var (result, settlementId) = await Settlements.SaveAsync(_edit, Actor);
+        if (!result.Ok) { Snackbar.Add(result.Error!, Severity.Error); return false; }
+        if (Id == 0) Nav.NavigateTo($"/settlements/{settlementId}", replace: true);
+        else _version++;
+        return true;
+    }
+
+    private async Task SaveAsync()
+    {
+        _busy = true;
+        try
+        {
+            if (!await SaveCoreAsync()) return;
+            Snackbar.Add("Settlement saved.", Severity.Success);
+            if (Id != 0) await OnParametersSetAsync();
+        }
+        finally { _busy = false; }
+    }
+
+    private async Task OpenSubmitAsync()
+    {
+        _busy = true;
+        try
+        {
+            if (!await SaveCoreAsync()) return;
+            await OnParametersSetAsync();
+            _plan = await Workflow.GetSubmitPlanAsync("SE", Id, CurrentUserId);
+            _nextUserId = _plan.Candidates.Count == 1 ? _plan.Candidates[0].UserId : null;
+            _showSubmit = true;
+        }
+        finally { _busy = false; }
+    }
+
+    private async Task SubmitAsync()
+    {
+        _busy = true;
+        try
+        {
+            var result = await Settlements.SubmitAsync(Id, Actor, _nextUserId);
+            if (!result.Ok) { Snackbar.Add(result.Error!, Severity.Error); return; }
+            Snackbar.Add("Submitted for approval.", Severity.Success);
+            _version++;
+            await OnParametersSetAsync();
+        }
+        finally { _busy = false; }
+    }
+
+    private async Task DeleteAsync()
+    {
+        var result = await Settlements.DeleteDraftAsync(Id, Actor, Files);
+        if (!result.Ok) { Snackbar.Add(result.Error!, Severity.Error); return; }
+        Snackbar.Add("Draft deleted.", Severity.Success);
+        Nav.NavigateTo("/settlements");
+    }
+
+    private async Task CancelSettlementAsync()
+    {
+        _busy = true;
+        try
+        {
+            var result = await Settlements.CancelAsync(Id, Actor);
+            if (!result.Ok) { Snackbar.Add(result.Error!, Severity.Error); return; }
+            Snackbar.Add("Settlement cancelled.", Severity.Success);
+            _version++;
+            await OnParametersSetAsync();
+        }
+        finally { _busy = false; }
+    }
+
+    private async Task CloseAsync()
+    {
+        _busy = true;
+        try
+        {
+            var result = await Settlements.CloseAsync(Id, _refundMethod, _refundDate, _refundReference,
+                                                      _refundMethod == CashBoxes.Method ? _refundCash : null, Actor);
+            if (!result.Ok) { Snackbar.Add(result.Error!, Severity.Error); return; }
+            Snackbar.Add("Settlement closed and the budget updated.", Severity.Success);
+            _version++;
+            await OnParametersSetAsync();
+        }
+        finally { _busy = false; }
+    }
+
+    private async Task CreateEntryAsync()
+    {
+        _busy = true;
+        try
+        {
+            var (result, jeId) = await Accounting.CreateFromSettlementAsync(Id, CurrentUserId);
+            if (!result.Ok) { Snackbar.Add(result.Error!, Severity.Error); return; }
+            Nav.NavigateTo($"/journal/{jeId}");
+        }
+        finally { _busy = false; }
+    }
+
+    private async Task PrintAsync() => await JS.InvokeVoidAsync("print");
+}

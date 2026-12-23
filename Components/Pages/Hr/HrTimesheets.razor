@@ -1,0 +1,132 @@
+@page "/hr/timesheets"
+@attribute [Authorize(Policy = AppPages.View + AppPages.HrTimesheets)]
+@inherits ErbPageBase
+@inject TimesheetService Sheets
+@inject SchemaStatus Schema
+@inject NavigationManager Nav
+@inject HrService Hr
+@inject ISnackbar Snackbar
+
+<PageTitle>Timesheets</PageTitle>
+
+<PageHeading Icon="PageIcons.HrTimesheets" Class="mb-1">Timesheets <span class="trk-ar" lang="ar" dir="rtl">كشوف ساعات العمل</span></PageHeading>
+<MudText Typo="Typo.body2" Class="mb-3">One sheet per employee and month: how the salary is split between projects, and the hours of each day.</MudText>
+
+@if (!_ready)
+{
+    <MudAlert Severity="Severity.Error">@HrSchema.Message</MudAlert>
+    return;
+}
+
+@if (_canEdit)
+{
+    <MudButton Variant="Variant.Filled" Color="Color.Primary" StartIcon="@Icons.Material.Filled.EditCalendar" OnClick="OpenMineAsync" Disabled="@(_busy || _month > ThisMonth)" Class="mb-3">
+        My timesheet for @_month.ToString("MMMM yyyy", System.Globalization.CultureInfo.InvariantCulture)
+    </MudButton>
+}
+else
+{
+    <MudAlert Severity="Severity.Info" Class="mb-3">Your role can only view timesheets. To fill one, ask an administrator for Edit on Timesheets on the Roles page.</MudAlert>
+}
+
+@if (_waiting.Count > 0)
+{
+    <MudPaper Class="pa-4 mb-3">
+        <MudText Typo="Typo.h6" Class="mb-1">Waiting for your approval (@_waiting.Count)</MudText>
+        @foreach (var w in _waiting)
+        {
+            <MudLink Class="d-block" Href="@Url(w.UserId, w.Year, w.Month)">@w.Name, @w.Year-@w.Month.ToString("00")</MudLink>
+        }
+    </MudPaper>
+}
+
+<MudPaper Class="pa-3 mb-2 d-flex align-center flex-wrap" Style="gap:12px;">
+    <MudIconButton Icon="@Icons.Material.Filled.ChevronLeft" Size="Size.Small" OnClick="() => MoveAsync(-1)" title="Previous month" />
+    <div style="width:180px;"><InputDate Type="InputDateType.Month" @bind-Value="_month" @bind-Value:after="LoadAsync" class="date-input" /></div>
+    <MudIconButton Icon="@Icons.Material.Filled.ChevronRight" Size="Size.Small" OnClick="() => MoveAsync(1)" title="Next month" />
+    <MudTextField @bind-Value="_search" Placeholder="Search by name" Immediate="true" Class="mt-0" Style="max-width:220px;" />
+</MudPaper>
+
+<MudTable Items="_rows.Where(r => string.IsNullOrWhiteSpace(_search) || r.Name.Contains(_search.Trim(), StringComparison.OrdinalIgnoreCase))" T="TimesheetRow"
+          Dense="true" Hover="true" Loading="_loading" Breakpoint="Breakpoint.None">
+    <HeaderContent>
+        <MudTh>Code</MudTh>
+        <MudTh>Employee</MudTh>
+        <MudTh>Office</MudTh>
+        <MudTh Style="text-align:right;">Hours</MudTh>
+        <MudTh>Status</MudTh>
+        <MudTh>Signed copy</MudTh>
+        <MudTh></MudTh>
+    </HeaderContent>
+    <RowTemplate Context="r">
+        <MudTd>@r.Code</MudTd>
+        <MudTd>@r.Name</MudTd>
+        <MudTd>@r.Office</MudTd>
+        <MudTd Style="text-align:right;">@(r.TimesheetId is null ? "" : r.Hours.ToString("0.##"))</MudTd>
+        <MudTd><StatusChip Status="@r.Status" /></MudTd>
+        <MudTd>@(r.HasSigned ? "Yes" : "")</MudTd>
+        <MudTd Style="text-align:right;">
+            @if (r.TimesheetId is not null || (r.MayEdit && _canEdit))
+            {
+                <MudButton Size="Size.Small" Variant="@(r.MayDecide ? Variant.Filled : Variant.Outlined)" Color="Color.Primary" Href="@Url(r.UserId, _month.Year, _month.Month)">
+                    @(r.MayDecide ? "Review" : r.MayEdit && _canEdit ? (r.TimesheetId is null ? "Start" : "Edit") : "Open")
+                </MudButton>
+            }
+        </MudTd>
+    </RowTemplate>
+    <NoRecordsContent><MudText>@(_canEdit && _month <= ThisMonth ? "No timesheets here yet. Press the button above to start yours." : "No timesheets in this month.")</MudText></NoRecordsContent>
+    <PagerContent><MudTablePager PageSizeOptions="new[] { 25, 50, 100 }" /></PagerContent>
+</MudTable>
+
+@code {
+    private List<TimesheetRow> _rows = new();
+    private List<(int UserId, string Name, int Year, int Month)> _waiting = new();
+    private DateOnly _month = new(DateTime.Today.Year, DateTime.Today.Month, 1);
+    private string _search = "";
+    private bool _ready;
+    private bool _canEdit;
+    private bool _loading = true;
+    private bool _busy;
+    private static DateOnly ThisMonth => new(DateTime.Today.Year, DateTime.Today.Month, 1);
+
+    [SupplyParameterFromQuery(Name = "month")] public string? MonthFromQuery { get; set; }
+
+    protected override async Task OnPageInitializedAsync()
+    {
+        _ready = Schema.HrReady();
+        if (!_ready) return;
+        _canEdit = MayEdit(AppPages.HrTimesheets);
+        if (DateOnly.TryParseExact(MonthFromQuery ?? "", "yyyy-MM", out var m)) _month = m;
+        await LoadAsync();
+        if (_canEdit) _waiting = await Sheets.GetWaitingAsync(CurrentUserId);
+    }
+
+    private static string Url(int employeeId, int year, int month) => $"/hr/timesheets/{employeeId}/{year}/{month}";
+
+    /// <summary>Opens the own sheet of the month. Someone HR has not entered yet gets an HR record first.</summary>
+    private async Task OpenMineAsync()
+    {
+        if (_busy) return;
+        _busy = true;
+        try
+        {
+            var result = await Hr.EnsureOwnRecordAsync(CurrentUserId);
+            if (!result.Ok) { Snackbar.Add(result.Error!, Severity.Error); return; }
+            Nav.NavigateTo(Url(CurrentUserId, _month.Year, _month.Month));
+        }
+        finally { _busy = false; }
+    }
+
+    private Task MoveAsync(int by)
+    {
+        _month = _month.AddMonths(by);
+        return LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        _loading = true;
+        _rows = await Sheets.GetMonthAsync(_month.Year, _month.Month, CurrentUserId);
+        _loading = false;
+    }
+}

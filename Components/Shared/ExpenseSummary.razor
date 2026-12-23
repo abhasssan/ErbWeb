@@ -1,0 +1,23 @@
+﻿<MudPaper Class="pa-3">
+    <MudText Typo="Typo.subtitle1" Class="mb-1">@Title</MudText>
+    <div style="max-height:320px; overflow:auto;">
+        <MudSimpleTable Dense="true">
+            <thead>
+                <tr><th>@Label</th><th style="text-align:right;">Entries</th><th style="text-align:right;">Amount (@Currency)</th></tr>
+            </thead>
+            <tbody>
+                @foreach (var g in Groups)
+                {
+                    <tr><td>@g.Name</td><td style="text-align:right;">@g.Entries</td><td style="text-align:right;">@g.AmountBase.ToString("N2")</td></tr>
+                }
+            </tbody>
+        </MudSimpleTable>
+    </div>
+</MudPaper>
+
+@code {
+    [Parameter] public string Title { get; set; } = "";
+    [Parameter] public string Label { get; set; } = "";
+    [Parameter] public string Currency { get; set; } = "";
+    [Parameter] public List<ExpenseGroup> Groups { get; set; } = new();
+}

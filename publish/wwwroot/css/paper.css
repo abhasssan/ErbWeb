@@ -1,0 +1,201 @@
+/* Printed-paper look for documents and reports (Components/Shared/PaperSheet.razor, PaperSignatures.razor).
+   A white A4 sheet on a grey desk; on paper, only the sheet prints, on A4 with no shadow.
+   Every rule is scoped to .paper-desk / .paper-sheet, except @page. Loaded after erb-theme.css (App.razor). */
+
+.paper-desk {
+    --paper-ink: #1b1f27;
+    --paper-muted: #5d6470;
+    --paper-rule: #c3c8d0;
+    --paper-rule-strong: #1b1f27;
+    --paper-head: #f1f3f6;
+    --paper-hair: #e1e5ea;      /* light lines between table rows and fields */
+    --paper-band: #f7f8fa;      /* every other row of a document table */
+    --paper-label: #f5f7f9;     /* label cells of the field grid */
+    --paper-accent: var(--mud-palette-primary, #1f4e78);
+    background: #e6e8ec;
+    border-radius: 6px;
+    padding: 28px 16px 36px;
+    margin: 0 0 16px;
+    overflow-x: auto;
+}
+
+.paper-sheet {
+    box-sizing: border-box;
+    width: 210mm;               /* A4 portrait */
+    max-width: 100%;
+    min-height: 297mm;
+    margin: 0 auto;
+    padding: 16mm 15mm 12mm;
+    background: #fff;
+    color: var(--paper-ink);
+    border: 0;
+    border-radius: 1px;
+    box-shadow: 0 1px 3px rgba(20, 24, 32, .12), 0 10px 30px rgba(20, 24, 32, .16);
+    display: flex;
+    flex-direction: column;
+    font-size: 13px;
+}
+.paper-sheet.landscape { width: 297mm; min-height: 210mm; padding: 13mm 13mm 10mm; }
+.paper-body { flex: 1 0 auto; }
+
+/* Inside the sheet everything is ink on white: MudBlazor surfaces lose their own card look */
+.paper-sheet .mud-paper,
+.paper-sheet .mud-table,
+.paper-sheet .mud-table-container,
+.paper-sheet .mud-simple-table { background: transparent !important; box-shadow: none !important; color: var(--paper-ink); }
+.paper-sheet .mud-paper.mud-paper-outlined,
+.paper-sheet .paper-box { border: 1px solid var(--paper-rule) !important; border-radius: 0 !important; }
+.paper-sheet .mud-typography-h5, .paper-sheet .mud-typography-h6,
+.paper-sheet .mud-typography-subtitle1, .paper-sheet .mud-typography-subtitle2 { color: var(--paper-ink); }
+.paper-sheet .mud-typography-h6 { font-size: 1rem; font-weight: 700; }
+
+/* --------------------------------------------------------------- letterhead (reports) */
+.paper-letterhead {
+    display: grid; grid-template-columns: 190px 1fr 190px; align-items: center; gap: 14px;
+    padding-bottom: 10px; margin-bottom: 16px; border-bottom: 3px double var(--paper-rule-strong);
+}
+.paper-logo img { display: block; max-width: 190px; max-height: 64px; object-fit: contain; }
+.paper-heading { text-align: center; }
+.paper-org { font-size: .78rem; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; color: var(--paper-muted); }
+.paper-org .ar { text-transform: none; letter-spacing: 0; margin-left: 6px; }
+.paper-title { font-size: 1.35rem; font-weight: 700; color: var(--paper-accent); line-height: 1.25; margin-top: 2px; }
+.paper-title-ar { font-size: .9rem; font-weight: 600; color: var(--paper-muted); line-height: 1.3; }
+.paper-period { font-size: .85rem; color: var(--paper-muted); margin-top: 2px; }
+.paper-meta { display: grid; grid-template-columns: auto 1fr; margin: 0; justify-self: end; min-width: 150px;
+              border: 1px solid var(--paper-rule); font-size: .78rem; }
+.paper-meta dt, .paper-meta dd { margin: 0; padding: 3px 8px; border-bottom: 1px solid var(--paper-rule); }
+.paper-meta dt { font-weight: 600; background: var(--paper-head); border-right: 1px solid var(--paper-rule); }
+.paper-meta dd { text-align: right; font-variant-numeric: tabular-nums; }
+.paper-meta dt:nth-last-child(2), .paper-meta dd:last-child { border-bottom: 0; }
+
+/* --------------------------------------------------------------- documents (.xdoc inside the sheet) */
+.paper-sheet.xdoc { border: 0; margin-bottom: 0; }
+.paper-sheet .xdoc-head { border-bottom: 2px solid var(--paper-accent); grid-template-columns: 180px 1fr 180px; padding-bottom: 12px; }
+.paper-sheet .xdoc-logo img.donor { max-height: 64px; max-width: 170px; }
+.paper-sheet .xdoc-title .en { letter-spacing: .08em; }
+.paper-sheet .xdoc-title .ar { color: var(--paper-muted); }
+/* section heading: accent text on a thin accent rule, no box */
+.paper-sheet .xdoc-section { background: none; color: var(--paper-accent); border: 0; border-bottom: 1.5px solid var(--paper-accent);
+                             padding: 0 0 3px; margin-top: 18px; font-size: .78rem; letter-spacing: .07em; text-transform: uppercase; }
+/* PO sections on paper: a thin frame and a plain coloured title, no fills */
+.paper-sheet .po-sec { margin: 14px 0; border-color: var(--paper-rule); border-left-width: 3px; border-radius: 0; background: none; }
+.paper-sheet .po-sec-head { background: none; padding: 4px 8px; font-size: .78rem; letter-spacing: .05em; text-transform: uppercase; }
+.paper-sheet .po-sec-ar { text-transform: none; letter-spacing: 0; color: var(--paper-muted); }
+.paper-sheet .po-sec-num { width: 18px; height: 18px; font-size: .68rem; }
+.paper-sheet .po-sec-body { padding: 8px; }
+.paper-sheet .xdoc-section .ar { opacity: 1; color: var(--paper-muted); text-transform: none; letter-spacing: 0; font-size: .95em; }
+/* field grid: hairlines, a pale label cell, the Arabic as a small grey hint */
+.paper-sheet .xf-grid, .paper-sheet .xf-row, .paper-sheet .xf-label, .paper-sheet .xf-col::after { border-color: var(--paper-hair); }
+.paper-sheet .xf-grid { border-top-color: var(--paper-rule); }
+.paper-sheet .xf-label { background: var(--paper-label); color: var(--paper-muted); font-size: .8rem; }
+.paper-sheet .xf-label .en { color: var(--paper-ink); }
+.paper-sheet .xf-label .ar { color: var(--paper-muted); }
+.paper-sheet .xf-value .v { color: var(--paper-ink); }
+.paper-sheet .xdoc-meta-label { color: var(--paper-muted); font-weight: 600; }
+.paper-sheet .xdoc-meta-label .ar { color: var(--paper-muted); }
+
+/* --------------------------------------------------------------- ruled tables */
+.paper-sheet table { border-collapse: collapse; width: 100%; color: var(--paper-ink); }
+/* tables fit the sheet: the inline min-widths of the screen tables are dropped */
+.paper-sheet table, .paper-sheet .mud-simple-table, .paper-sheet .sheet { min-width: 0 !important; }
+.paper-sheet .sheet-wrap, .paper-sheet .xl-wrap { max-height: none !important; overflow: visible !important; }
+.paper-sheet [style*="overflow-x"] { overflow: visible !important; }
+/* open ledger style: no vertical rules, a hairline between rows */
+.paper-sheet th, .paper-sheet td,
+.paper-sheet .mud-table-cell { border: 0 !important; border-bottom: 1px solid var(--paper-hair) !important; color: var(--paper-ink); }
+.paper-sheet .sheet { border: 0 !important; }
+.paper-sheet .sheet td.txt, .paper-sheet .sheet td.ro { padding: 5px; }   /* wide PO tables (11 columns) must still fit A4 */
+/* column heads: small accent capitals over a strong accent rule */
+.paper-sheet thead th,
+.paper-sheet .mud-simple-table thead th,
+.paper-sheet .mud-table-head .mud-table-cell {
+    background: none !important; color: var(--paper-accent); position: static !important;
+    font-size: .7rem; font-weight: 700; letter-spacing: .05em; text-transform: uppercase;
+    white-space: normal; vertical-align: bottom; padding: 6px 5px 5px;
+    border-bottom: 1.5px solid var(--paper-accent) !important;
+}
+/* every other row lightly banded in document tables (PR, PO, PV, ...); reports keep their own row colours */
+.paper-body:has(> .xdoc-head) .sheet tbody tr:nth-child(even) > td { background: var(--paper-band); }
+.paper-sheet .sheet td .cap { color: var(--paper-muted); }
+/* Excel-style report sheet (BudgetTransactions): no column letters on paper */
+.paper-sheet .xl-letters { display: none; }
+.paper-sheet .mud-simple-table table * tr > td, .paper-sheet .mud-simple-table table * tr > th { padding: 4px 8px; }
+.paper-sheet .sheet td.ro { color: var(--paper-ink); }
+.paper-sheet .num { text-align: right; font-variant-numeric: tabular-nums; }
+.paper-sheet td.num { white-space: nowrap; }   /* an amount and its currency stay on one line */
+
+/* totals: a strong line above, a double line under the last row */
+.paper-sheet tfoot td { font-weight: 600; background: none !important; border-bottom: 0 !important; padding: 4px 5px; }
+.paper-sheet tfoot tr:first-child td { border-top: 1.5px solid var(--paper-rule-strong) !important; padding-top: 6px; }
+.paper-sheet tfoot tr:last-child td { font-weight: 700; border-bottom: 3px double var(--paper-rule-strong) !important; padding-bottom: 6px; }.paper-sheet tr.paper-total td { font-weight: 700; border-top: 1.5px solid var(--paper-rule-strong) !important; }
+
+/* headline figures of a report: a row of ruled boxes */
+.paper-sheet .paper-tiles .mud-paper { border: 1px solid var(--paper-rule) !important; border-radius: 0 !important; }
+.paper-sheet .paper-section-title { margin: 18px 0 6px; padding-bottom: 3px; border-bottom: 1px solid var(--paper-rule-strong); }
+.paper-sheet .paper-section-title:first-child { margin-top: 0; }
+
+/* --------------------------------------------------------------- signatures */
+.paper-signatures { display: grid; grid-template-columns: repeat(auto-fit, minmax(118px, 1fr)); gap: 12px 12px;
+                    margin-top: 26px; page-break-inside: avoid; break-inside: avoid; }
+.paper-sig { border: 1px solid var(--paper-rule); padding: 6px 10px 8px; font-size: .78rem; }
+.paper-sig-role { font-weight: 700; text-transform: uppercase; letter-spacing: .04em; font-size: .72rem; color: var(--paper-muted); }
+.paper-sig-ink { height: 56px; display: flex; align-items: flex-end; justify-content: center; border-bottom: 1px solid var(--paper-ink); margin: 2px 0 6px; }
+.paper-sig-ink img { max-height: 52px; max-width: 100%; object-fit: contain; }
+.paper-sig-note { color: var(--paper-muted); font-style: italic; padding-bottom: 4px; }
+.paper-sig-line { display: grid; grid-template-columns: 30px 1fr; gap: 3px; line-height: 1.5; }
+.paper-sig-line span { color: var(--paper-muted); font-size: .68rem; padding-top: 1px; }
+.paper-sig-line b { font-weight: 600; border-bottom: 1px dotted var(--paper-rule); min-height: 1.4em; overflow-wrap: break-word; min-width: 0; }
+
+/* --------------------------------------------------------------- footer */
+.paper-foot { display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-top: 22px; padding-top: 6px;
+              border-top: 1px solid var(--paper-rule); font-size: .7rem; color: var(--paper-muted); }
+
+/* --------------------------------------------------------------- narrow screens */
+@media screen and (max-width: 760px) {
+    .paper-desk { padding: 10px 0; background: transparent; }
+    .paper-sheet, .paper-sheet.landscape { width: 100%; min-height: 0; padding: 14px 12px; }
+    .paper-letterhead { grid-template-columns: 1fr; text-align: center; }
+    .paper-logo img { margin: 0 auto; max-width: 150px; }
+    .paper-meta { justify-self: center; }
+}
+
+/* --------------------------------------------------------------- print: only the sheet, on A4 */
+/* named pages, so the A4 size applies only where a sheet is printed (other pages keep erb-theme's @page) */
+@page paper-a4 { size: A4 portrait; margin: 12mm 11mm 12mm; }
+@page paper-wide { size: A4 landscape; margin: 10mm 10mm 10mm; }
+
+@media print {
+    /* on a page with a sheet, nothing else in the main area prints (filters, trail, attachments, notes) */
+    .mud-main-content:has(.paper-desk) > :not(.paper-desk):not(:has(.paper-desk)),
+    .mud-main-content :has(.paper-desk) > :not(.paper-desk):not(:has(.paper-desk)) { display: none !important; }
+    .mud-main-content:has(.paper-desk) .mud-container { max-width: none !important; padding: 0 !important; margin: 0 !important; }
+
+    /* the named page goes on body: a named page on the sheet itself would force a blank page before it */
+    body:has(.paper-desk) { page: paper-a4; }
+    body:has(.paper-desk.landscape) { page: paper-wide; }
+    .paper-desk { background: none !important; padding: 0 !important; margin: 0 !important; border-radius: 0; overflow: visible; }
+    .paper-desk ~ .paper-desk, .paper-desk ~ * .paper-desk { break-before: page; page-break-before: always; }
+    .paper-sheet, .paper-sheet.landscape {
+        width: auto !important; max-width: none !important; min-height: 0 !important;
+        padding: 0 !important; margin: 0 !important; box-shadow: none !important; font-size: 9.5pt;
+    }
+    .paper-sheet.landscape { font-size: 8.5pt; }
+    .paper-sheet * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+    .paper-sheet table { font-size: inherit; }
+    .paper-sheet thead { display: table-header-group; }   /* column heads repeat on each page */
+    .paper-sheet tfoot { display: table-row-group; }      /* totals print once, at the end */
+    .paper-sheet tr, .paper-sheet .xf-row, .paper-sheet .br-hbars > *,
+    .paper-sheet div:has(> .br-seg), .paper-sheet .br-chart { break-inside: avoid; page-break-inside: avoid; }
+    /* print media queries see the portrait width, so grid breakpoints would wrap the headline figures: keep them on one row */
+    .paper-sheet .paper-tiles { flex-wrap: nowrap !important; }
+    .paper-sheet .paper-tiles > .mud-grid-item { flex: 1 1 0 !important; max-width: none !important; min-width: 0; }
+    .paper-sheet .xdoc-section, .paper-sheet .paper-section-title, .paper-sheet h6 { break-after: avoid; page-break-after: avoid; }
+    .paper-sheet .mud-button-root, .paper-sheet .mud-icon-button { display: none !important; }
+    .paper-sheet a { color: inherit !important; text-decoration: none !important; }
+    /* compact foot of the page, so short documents keep signatures and footer on their one sheet */
+    .paper-signatures { margin-top: 14px; }
+    .paper-sig { padding: 4px 8px 6px; }
+    .paper-sig-ink { height: 42px; }
+    .paper-sig-ink img { max-height: 40px; }
+    .paper-foot { margin-top: 8px; padding-top: 4px; break-before: avoid; page-break-before: avoid; }
+}

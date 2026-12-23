@@ -1,0 +1,81 @@
+@* A printed-paper page: a white A4 sheet on a grey desk, with a letterhead, the page content,
+   signature boxes and a footer. Styles: wwwroot/css/paper.css (screen and print).
+
+   Documents (PV, PR/PO, advance, settlement, ...) already draw their own header with DocSheetHeader,
+   so they leave Title empty; reports pass Title (and Period) and get the organisation letterhead.
+   Pass Kind and DocumentId to add signature boxes filled from the approval trail.
+   Action buttons belong outside the sheet: put them after </PaperSheet>. *@
+@inject IConfiguration Config
+
+<div class="paper-desk @(Landscape ? "landscape" : "")">
+    <article class="paper-sheet xdoc @(Landscape ? "landscape" : "") @Class">
+        @if (!string.IsNullOrWhiteSpace(Title))
+        {
+            <header class="paper-letterhead">
+                <div class="paper-logo"><img src="images/doc-logo-left.png" alt="@OrgName" onerror="this.style.visibility='hidden'" /></div>
+                <div class="paper-heading">
+                    <div class="paper-org">@OrgName <span class="ar" dir="rtl" lang="ar">@OrgNameAr</span></div>
+                    <div class="paper-title">@Title</div>
+                    @if (!string.IsNullOrWhiteSpace(TitleAr)) { <div class="paper-title-ar" dir="rtl" lang="ar">@TitleAr</div> }
+                    @if (!string.IsNullOrWhiteSpace(Period)) { <div class="paper-period">@Period</div> }
+                </div>
+                <dl class="paper-meta">
+                    @if (!string.IsNullOrWhiteSpace(Number)) { <dt>No.</dt><dd>@Number</dd> }
+                    <dt>Date</dt><dd>@(Date ?? DateTime.Today.ToString("yyyy-MM-dd"))</dd>
+                    @Meta
+                </dl>
+            </header>
+        }
+
+        <div class="paper-body">
+            @ChildContent
+        </div>
+
+        @if (Kind is not null && DocumentId > 0 || Signatures is { Length: > 0 } || Signers is not null)
+        {
+            <PaperSignatures Kind="@Kind" DocumentId="DocumentId" Version="Version" PreparedBy="@PreparedBy" PreparedOn="PreparedOn"
+                             Extra="Signatures" Signers="Signers" />
+        }
+
+        <footer class="paper-foot">
+            <span>@OrgName · @OrgNameAr</span>
+            <span>@(FooterText ?? Title)</span>
+            <span>Printed @DateTime.Now.ToString("yyyy-MM-dd HH:mm")</span>
+        </footer>
+    </article>
+</div>
+
+@code {
+    /// <summary>Report title. Leave empty for documents that draw their own header (DocSheetHeader).</summary>
+    [Parameter] public string? Title { get; set; }
+    [Parameter] public string? TitleAr { get; set; }
+    /// <summary>The period or filter the report covers, under the title.</summary>
+    [Parameter] public string? Period { get; set; }
+    [Parameter] public string? Number { get; set; }
+    /// <summary>Date shown in the letterhead; today when empty.</summary>
+    [Parameter] public string? Date { get; set; }
+    /// <summary>More dt/dd pairs for the letterhead's right-hand box.</summary>
+    [Parameter] public RenderFragment? Meta { get; set; }
+    /// <summary>A wide sheet (A4 landscape) for reports with many columns.</summary>
+    [Parameter] public bool Landscape { get; set; }
+    [Parameter] public string? Class { get; set; }
+    /// <summary>Middle text of the footer, e.g. "Payment voucher PV-2026-0012".</summary>
+    [Parameter] public string? FooterText { get; set; }
+
+    /// <summary>Workflow kind (PR, PO, PV, AD, SE, SI, ...) for the signature boxes.</summary>
+    [Parameter] public string? Kind { get; set; }
+    [Parameter] public int DocumentId { get; set; }
+    /// <summary>Change it to reload the signatures (same as WorkflowTrail.Version).</summary>
+    [Parameter] public int Version { get; set; }
+    [Parameter] public string? PreparedBy { get; set; }
+    [Parameter] public DateTime? PreparedOn { get; set; }
+    /// <summary>Signature boxes after the approval steps that are signed by hand on paper, e.g. "Paid by", "Received by".</summary>
+    [Parameter] public string[]? Signatures { get; set; }
+    /// <summary>Signature boxes with known signers, for documents without an approval route (journal entries, receipts).</summary>
+    [Parameter] public IEnumerable<PaperSigner>? Signers { get; set; }
+
+    [Parameter] public RenderFragment? ChildContent { get; set; }
+
+    private string OrgName => Config["Organization:Name"] ?? "Patients Helping Fund";
+    private string OrgNameAr => Config["Organization:NameAr"] ?? "صندوق إعانة المرضى";
+}

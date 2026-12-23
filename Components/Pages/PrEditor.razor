@@ -1,0 +1,9 @@
+@page "/pr/new"
+@page "/pr/{Id:int}"
+@attribute [Authorize]
+
+<DocumentEditor Kind="PR" Id="Id" />
+
+@code {
+    [Parameter] public int Id { get; set; }
+}

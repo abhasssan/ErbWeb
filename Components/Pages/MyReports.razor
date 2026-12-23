@@ -1,0 +1,180 @@
+@page "/my-reports"
+@attribute [Authorize(Policy = AppPages.View + AppPages.MyReports)]
+@inherits ErbPageBase
+@inject ActivityReportService Reports
+@inject ActivityReminderService ReportSettings
+@inject SchemaStatus Schema
+@inject NavigationManager Nav
+@inject ISnackbar Snackbar
+
+<PageTitle>My progress reports</PageTitle>
+
+<PageHeading Icon="PageIcons.MyReports" Class="mb-1">My progress reports <span class="trk-ar" lang="ar" dir="rtl">تقارير الإنجاز الخاصة بي</span></PageHeading>
+<MudText Typo="Typo.body2" Class="mb-3">
+    A weekly or monthly report on the activities you follow on the <MudLink Href="/activity-tracker">Activity tracker</MudLink>:
+    what was achieved on each line, and a comment. It goes to your supervisor on the project team, who reviews it or returns it to you.
+    Reviewed reports set the achieved quantity of each activity. Reporting only: it never changes the accounts, the budget or a document.
+</MudText>
+
+@if (_schemaMissing)
+{
+    <MudAlert Severity="Severity.Error" Class="mb-2">
+        The database needs ngo_procurement_alter_29_activity_plan_status.sql (Database\upgrade_scripts) before this page can open.
+    </MudAlert>
+    return;
+}
+
+@if (_mayEdit)
+{
+    <MudPaper Class="pa-3 mb-3">
+        @if (_projects.Count == 0)
+        {
+            <ProjectAccessNote NoTeam="true" />
+        }
+        else
+        {
+            <div class="d-flex align-end flex-wrap" style="gap:12px;">
+                @if (_projects.Count == 1)
+                {
+                    <MudText Typo="Typo.subtitle1"><b>@_projects[0].ProjectCode - @_projects[0].ProjectName@(ActivityTrackingService.HasEnded(_projects[0]) ? " (ended)" : "")</b></MudText>
+                }
+                else
+                {
+                    <MudSelect T="int" Value="_projectId" ValueChanged="OnProjectChanged" Label="Project" Style="min-width:260px; max-width:420px;">
+                        @foreach (var p in _projects)
+                        {
+                            <MudSelectItem T="int" Value="@p.ProjectId">@p.ProjectCode - @p.ProjectName@(ActivityTrackingService.HasEnded(p) ? " (ended)" : "")</MudSelectItem>
+                        }
+                    </MudSelect>
+                }
+                <MudSelect T="string" @bind-Value="_kind" Label="Report" Style="min-width:140px; max-width:180px;">
+                    <MudSelectItem T="string" Value="@("Week")">Weekly</MudSelectItem>
+                    <MudSelectItem T="string" Value="@("Month")">Monthly</MudSelectItem>
+                </MudSelect>
+                <label class="cap">Period that holds the date<br />
+                    <input type="date" class="act-in" value="@_date.ToString("yyyy-MM-dd")" max="@DateTime.Today.ToString("yyyy-MM-dd")"
+                           @onchange="e => { if (DateOnly.TryParse(e.Value?.ToString(), out var d)) _date = d; }" />
+                </label>
+                <span class="cap">@PeriodText</span>
+                <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="StartAsync" Disabled="@(_busy || _projectId == 0)">Start or open the report</MudButton>
+            </div>
+        }
+    </MudPaper>
+}
+
+@if (_rows is null)
+{
+    <MudProgressLinear Indeterminate="true" />
+}
+else
+{
+    <MudPaper Class="sheet-wrap">
+        <table class="sheet">
+            <thead>
+                <tr><th>Period</th><th>Project</th><th>Status</th><th class="num">Lines</th><th>Reviewed by</th><th>Supervisor's comment</th><th></th></tr>
+            </thead>
+            <tbody>
+                @foreach (var r in _rows)
+                {
+                    <tr>
+                        <td class="txt nowrap"><MudLink Href="@($"/activity-reports/{r.Report.ReportId}")">@Period(r.Report)</MudLink></td>
+                        <td class="txt">@r.ProjectName</td>
+                        <td class="txt"><span class="@StatusCss(r.Report.Status)">@StatusText(r.Report.Status)</span></td>
+                        <td class="num">@r.Lines</td>
+                        <td class="txt">@r.ReviewerName</td>
+                        <td class="txt">@r.Report.ReviewComment</td>
+                        <td class="txt">
+                            @if (r.Report.Status == "Draft" && _mayEdit)
+                            {
+                                <MudButton Size="Size.Small" Variant="Variant.Text" Color="Color.Error" OnClick="() => DeleteAsync(r.Report)" Disabled="_busy">Delete</MudButton>
+                            }
+                        </td>
+                    </tr>
+                }
+                @if (_rows.Count == 0)
+                {
+                    <tr><td class="txt" colspan="7">You have not written a progress report yet.</td></tr>
+                }
+            </tbody>
+        </table>
+    </MudPaper>
+}
+
+@code {
+    private bool _schemaMissing;
+    private bool _mayEdit;
+    private bool _busy;
+    private List<Project> _projects = new();
+    private List<ReportRow>? _rows;
+    private int _projectId;
+    private string _kind = "Week";
+
+    /// <summary>A project chosen: its report period (weekly or monthly, set by an administrator, alter_31) is preselected.</summary>
+    private async Task OnProjectChanged(int projectId)
+    {
+        _projectId = projectId;
+        if (projectId != 0) _kind = await ReportSettings.GetReportPeriodAsync(projectId);
+    }
+    private DateOnly _date = DateOnly.FromDateTime(DateTime.Today);
+
+    private string PeriodText
+    {
+        get
+        {
+            var (s, e) = ActivityReportService.PeriodOf(_kind, _date);
+            return $"{s:ddd dd MMM yyyy} – {e:ddd dd MMM yyyy}";
+        }
+    }
+
+    protected override async Task OnPageInitializedAsync()
+    {
+        _schemaMissing = Schema.Missing.Any(s => new[] { "alter_28", "alter_29", "alter_35" }.Any(a => s.Contains(a, StringComparison.OrdinalIgnoreCase)));
+        if (_schemaMissing) return;
+        _mayEdit = MayEdit(AppPages.MyReports);
+        _projects = await Reports.GetMyProjectsAsync(CurrentUserId);
+        await OnProjectChanged(_projects.FirstOrDefault(p => !ActivityTrackingService.HasEnded(p))?.ProjectId ?? _projects.FirstOrDefault()?.ProjectId ?? 0);
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync() => _rows = await Reports.GetMyReportsAsync(CurrentUserId);
+
+    private async Task StartAsync()
+    {
+        if (_busy) return;
+        _busy = true;
+        try
+        {
+            var (result, id) = await Reports.CreateAsync(_projectId, _kind, _date, CurrentUserId);
+            if (!result.Ok) { Snackbar.Add(result.Error!, Severity.Error); return; }
+            Nav.NavigateTo($"/activity-reports/{id}");
+        }
+        finally { _busy = false; }
+    }
+
+    private async Task DeleteAsync(ActivityReport report)
+    {
+        if (_busy) return;
+        _busy = true;
+        try
+        {
+            var result = await Reports.DeleteDraftAsync(report.ReportId, CurrentUserId);
+            if (!result.Ok) { Snackbar.Add(result.Error!, Severity.Error); return; }
+            Snackbar.Add("Draft deleted.", Severity.Success);
+            await LoadAsync();
+        }
+        finally { _busy = false; }
+    }
+
+    internal static string Period(ActivityReport r) =>
+        (r.PeriodKind == "Month" ? r.PeriodStart.ToString("MMMM yyyy") : $"Week of {r.PeriodStart:dd MMM yyyy}");
+
+    internal static string StatusText(string status) => status switch
+    {
+        "Submitted" => "Waiting for review",
+        "Reviewed" => "Reviewed",
+        "Returned" => "Returned to the writer",
+        _ => "Draft"
+    };
+
+    internal static string StatusCss(string status) => "rep-st " + status.ToLowerInvariant();
+}

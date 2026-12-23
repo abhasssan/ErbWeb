@@ -1,0 +1,249 @@
+@page "/hr/leave"
+@attribute [Authorize(Policy = AppPages.View + AppPages.HrLeave)]
+@inherits ErbPageBase
+@inject HrService Hr
+@inject SchemaStatus Schema
+@inject ISnackbar Snackbar
+
+<PageTitle>Leave</PageTitle>
+
+<PageHeading Icon="PageIcons.HrLeave" Class="mb-1">Leave <span class="trk-ar" lang="ar" dir="rtl">الإجازات</span></PageHeading>
+<MudText Typo="Typo.body2" Class="mb-3">
+    Ask for leave and see its approval. The HR supervisor decides. Days are working days without the weekend.
+    <MudLink Href="@($"/hr/employees/{CurrentUserId}")">My HR file</MudLink>
+</MudText>
+
+@if (!_ready)
+{
+    <MudAlert Severity="Severity.Error">@HrSchema.Message</MudAlert>
+    return;
+}
+
+@if (!_canEdit)
+{
+    <MudAlert Severity="Severity.Info" Class="mb-3">Your role can only view leave. To ask for leave, ask an administrator for Edit on Leave on the Roles page.</MudAlert>
+}
+else if (!_open)
+{
+    <MudButton Variant="Variant.Filled" Color="Color.Primary" StartIcon="@Icons.Material.Filled.Add" OnClick="() => _open = true" Disabled="_loading" Class="mb-3">New leave request</MudButton>
+}
+
+@if (_waiting.Count > 0)
+{
+    <MudPaper Class="pa-4 mb-3">
+        <MudText Typo="Typo.h6" Class="mb-2">Waiting for your decision (@_waiting.Count)</MudText>
+        @foreach (var r in _waiting)
+        {
+            <div class="d-flex align-center flex-wrap mb-2" style="gap:8px;">
+                <div class="flex-grow-1">
+                    <b>@r.Name</b> · @r.Leave.LeaveType, @Range(r.Leave) (@r.Leave.Days.ToString("0.#") days)
+                    @if (r.Leave.Reason is not null) { <MudText Typo="Typo.caption" Class="d-block">@r.Leave.Reason</MudText> }
+                </div>
+                @if (_rejectId == r.Leave.VacationId)
+                {
+                    <MudTextField @bind-Value="_comment" Label="Why is it rejected?" MaxLength="500" Immediate="true" Style="min-width:240px;" />
+                    <MudButton Size="Size.Small" Variant="Variant.Filled" Color="Color.Error" Disabled="_busy" OnClick="() => DecideAsync(r, false)">Reject</MudButton>
+                    <MudButton Size="Size.Small" OnClick="() => _rejectId = null">Back</MudButton>
+                }
+                else
+                {
+                    <MudButton Size="Size.Small" Variant="Variant.Filled" Color="Color.Success" Disabled="_busy" OnClick="() => DecideAsync(r, true)">Approve</MudButton>
+                    <MudButton Size="Size.Small" Variant="Variant.Outlined" Color="Color.Error" OnClick="() => { _rejectId = r.Leave.VacationId; _comment = string.Empty; }">Reject</MudButton>
+                }
+            </div>
+        }
+    </MudPaper>
+}
+
+@if (_canEdit && _open && _people.Count > 0)
+{
+    <MudPaper Class="pa-4 mb-3">
+        <MudText Typo="Typo.h6" Class="mb-2">New leave request</MudText>
+        <MudGrid>
+            @if (_people.Count > 1 || _people[0].UserId != CurrentUserId)
+            {
+                <MudItem xs="12" sm="3">
+                    <MudSelect T="int" Value="_employeeId" ValueChanged="async v => { _employeeId = v; await RecountAsync(); }" Label="Employee">
+                        @foreach (var p in _people)
+                        {
+                            <MudSelectItem T="int" Value="@p.UserId">@p.Name@(p.UserId == CurrentUserId ? " (me)" : "")</MudSelectItem>
+                        }
+                    </MudSelect>
+                </MudItem>
+            }
+            <MudItem xs="12" sm="2">
+                <MudSelect T="string" @bind-Value="_type" Label="Kind of leave">
+                    @foreach (var t in HrService.LeaveTypes)
+                    {
+                        <MudSelectItem T="string" Value="@t">@t</MudSelectItem>
+                    }
+                </MudSelect>
+            </MudItem>
+            <MudItem xs="6" sm="3"><MudText Typo="Typo.caption">First day</MudText><InputDate @bind-Value="_from" @bind-Value:after="FromChangedAsync" class="date-input" /></MudItem>
+            <MudItem xs="6" sm="3"><MudText Typo="Typo.caption">Last day</MudText><InputDate @bind-Value="_to" @bind-Value:after="RecountAsync" class="date-input" /></MudItem>
+            <MudItem xs="12" sm="3"><MudTextField @bind-Value="_reason" Label="Reason (optional)" MaxLength="500" /></MudItem>
+            <MudItem xs="12">
+                <MudText Typo="Typo.body2" Class="mb-2">
+                    @_days working day(s).
+                    @if (_balance is { } b) { <text>Annual leave left in @b.Year: <b>@b.Left.ToString("0.#")</b> of @b.Entitled.ToString("0.#") days@(b.Pending > 0 ? $", {b.Pending:0.#} of them are waiting for approval and already taken off" : "").</text> }
+                </MudText>
+                <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="RequestAsync" Disabled="_busy" Class="mr-2">Send request</MudButton>
+                <MudButton OnClick="() => _open = false">Cancel</MudButton>
+            </MudItem>
+        </MudGrid>
+    </MudPaper>
+}
+
+<MudTable Items="_rows.Where(Matches)" T="LeaveRow" Dense="true" Hover="true" Loading="_loading" Breakpoint="Breakpoint.None">
+    <ToolBarContent>
+        <MudSelect T="int" Value="_year" ValueChanged="async v => { _year = v; await LoadAsync(); }" Label="Year" Style="max-width:110px;" Class="mr-3">
+            @for (var y = DateTime.Today.Year + 1; y >= DateTime.Today.Year - 5; y--)
+            {
+                var year = y;
+                <MudSelectItem T="int" Value="@year">@year</MudSelectItem>
+            }
+        </MudSelect>
+        <MudSelect T="string" @bind-Value="_status" Label="Status" Style="max-width:150px;" Class="mr-3">
+            <MudSelectItem T="string" Value="@("")">All</MudSelectItem>
+            @foreach (var s in new[] { "Pending", "Approved", "Rejected", "Cancelled" })
+            {
+                <MudSelectItem T="string" Value="@s">@s</MudSelectItem>
+            }
+        </MudSelect>
+        <MudTextField @bind-Value="_search" Label="Search by name" Immediate="true" Style="max-width:220px;" />
+        <MudSpacer />
+    </ToolBarContent>
+    <HeaderContent>
+        <MudTh>Employee</MudTh>
+        <MudTh>Office</MudTh>
+        <MudTh>Kind</MudTh>
+        <MudTh>From</MudTh>
+        <MudTh>To</MudTh>
+        <MudTh Style="text-align:right;">Days</MudTh>
+        <MudTh>Reason</MudTh>
+        <MudTh>Status</MudTh>
+        <MudTh>Decision</MudTh>
+        <MudTh></MudTh>
+    </HeaderContent>
+    <RowTemplate Context="r">
+        <MudTd>@r.Name</MudTd>
+        <MudTd>@r.Office</MudTd>
+        <MudTd>@r.Leave.LeaveType</MudTd>
+        <MudTd Style="white-space:nowrap;">@r.Leave.StartDate.ToString("yyyy-MM-dd")</MudTd>
+        <MudTd Style="white-space:nowrap;">@r.Leave.EndDate.ToString("yyyy-MM-dd")</MudTd>
+        <MudTd Style="text-align:right;">@r.Leave.Days.ToString("0.#")</MudTd>
+        <MudTd>@r.Leave.Reason</MudTd>
+        <MudTd><StatusChip Status="@r.Leave.Status" /></MudTd>
+        <MudTd>
+            @if (r.DecidedBy is not null) { <text>@r.DecidedBy, @r.Leave.DecidedAt?.ToString("yyyy-MM-dd")</text> }
+            @if (r.Leave.DecisionComment is not null) { <MudText Typo="Typo.caption" Class="d-block">@r.Leave.DecisionComment</MudText> }
+        </MudTd>
+        <MudTd Style="text-align:right; white-space:nowrap;">
+            @if (_canEdit && r.MayCancel)
+            {
+                @if (_cancelId == r.Leave.VacationId)
+                {
+                    <MudButton Size="Size.Small" Color="Color.Error" Variant="Variant.Filled" Disabled="_busy" OnClick="() => CancelAsync(r)">Cancel the leave</MudButton>
+                    <MudButton Size="Size.Small" OnClick="() => _cancelId = null">Keep</MudButton>
+                }
+                else
+                {
+                    <MudButton Size="Size.Small" OnClick="() => _cancelId = r.Leave.VacationId">Cancel</MudButton>
+                }
+            }
+        </MudTd>
+    </RowTemplate>
+    <NoRecordsContent><MudText>No leave requests.</MudText></NoRecordsContent>
+    <PagerContent><MudTablePager PageSizeOptions="new[] { 25, 50, 100 }" /></PagerContent>
+</MudTable>
+
+@code {
+    private List<LeaveRow> _rows = new();
+    private List<LeaveRow> _waiting = new();
+    private List<HrPerson> _people = new();
+    private int _employeeId;
+    private string _type = "Annual";
+    private DateOnly _from = DateOnly.FromDateTime(DateTime.Today);
+    private DateOnly _to = DateOnly.FromDateTime(DateTime.Today);
+    private string? _reason;
+    private int _days;
+    private LeaveBalance? _balance;
+    private int _year = DateTime.Today.Year;
+    private string _status = "";
+    private string _search = "";
+    private int? _rejectId;
+    private int? _cancelId;
+    private string _comment = "";
+    private bool _ready;
+    private bool _canEdit;
+    private bool _busy;
+    private bool _loading = true;
+    private bool _open;
+
+    protected override async Task OnPageInitializedAsync()
+    {
+        _ready = Schema.HrReady();
+        if (!_ready) return;
+        _canEdit = MayEdit(AppPages.HrLeave);
+        _people = await Hr.GetManagedAsync(CurrentUserId);
+        // someone HR has not entered yet can ask too: the first request makes their HR record
+        if (_people.All(p => p.UserId != CurrentUserId)) _people.Insert(0, new HrPerson(CurrentUserId, CurrentUser.Identity?.Name ?? "Me", null));
+        _employeeId = _people.Any(p => p.UserId == CurrentUserId) ? CurrentUserId : _people.FirstOrDefault()?.UserId ?? 0;
+        await LoadAsync();
+        await RecountAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        _loading = true;
+        _rows = await Hr.GetLeaveAsync(_year, CurrentUserId);
+        _waiting = _canEdit ? await Hr.GetLeaveWaitingAsync(CurrentUserId) : new();
+        _loading = false;
+    }
+
+    private bool Matches(LeaveRow r) => (_status.Length == 0 || r.Leave.Status == _status)
+        && (string.IsNullOrWhiteSpace(_search) || r.Name.Contains(_search.Trim(), StringComparison.OrdinalIgnoreCase));
+
+    private static string Range(HrVacation v) => v.StartDate == v.EndDate ? v.StartDate.ToString("yyyy-MM-dd") : $"{v.StartDate:yyyy-MM-dd} to {v.EndDate:yyyy-MM-dd}";
+
+    private async Task FromChangedAsync()
+    {
+        if (_to < _from) _to = _from;
+        await RecountAsync();
+    }
+
+    private async Task RecountAsync()
+    {
+        _days = await Hr.CountDaysAsync(_from, _to);
+        _balance = _employeeId == 0 ? null : await Hr.GetBalanceAsync(_employeeId, _from.Year, CurrentUserId);
+    }
+
+    private async Task RunAsync(Func<Task<Result>> action, string done)
+    {
+        if (_busy) return;
+        _busy = true;
+        try
+        {
+            var result = await action();
+            if (!result.Ok) { Snackbar.Add(result.Error!, Severity.Error); return; }
+            Snackbar.Add(done, Severity.Success);
+            _rejectId = _cancelId = null;
+            await LoadAsync();
+            await RecountAsync();
+        }
+        finally { _busy = false; }
+    }
+
+    private Task RequestAsync() => RunAsync(async () =>
+    {
+        if (_employeeId == CurrentUserId && await Hr.EnsureOwnRecordAsync(CurrentUserId) is { Ok: false } refused) return refused;
+        var result = await Hr.RequestLeaveAsync(_employeeId, _type, _from, _to, _reason, CurrentUserId);
+        if (result.Ok) { _reason = null; _year = _from.Year; _open = false; }
+        return result;
+    }, "Request sent.");
+
+    private Task DecideAsync(LeaveRow r, bool approve) =>
+        RunAsync(() => Hr.DecideLeaveAsync(r.Leave.VacationId, approve, approve ? null : _comment, CurrentUserId), approve ? "Leave approved." : "Leave rejected.");
+
+    private Task CancelAsync(LeaveRow r) => RunAsync(() => Hr.CancelLeaveAsync(r.Leave.VacationId, CurrentUserId), "Leave cancelled.");
+}

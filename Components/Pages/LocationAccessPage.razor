@@ -1,0 +1,92 @@
+@page "/admin/location-access"
+@attribute [Authorize(Roles = "Administrator")]
+@inherits ErbPageBase
+@inject LocationAdminService Admin
+@inject ISnackbar Snackbar
+
+<PageTitle>Location access</PageTitle>
+
+<PageHeading Icon="PageIcons.LocationAccess" Class="mb-4">Location access</PageHeading>
+
+@if (_review is null)
+{
+    <MudProgressLinear Indeterminate="true" />
+}
+else
+{
+    <MudAlert Severity="@(_review.RuleOn ? Severity.Success : Severity.Info)" Class="mb-4">
+        The location rule is <b>@(_review.RuleOn ? "ON" : "OFF")</b>.
+        @(_review.RuleOn ? "People outside the main office work with their own location only." : "Location does not limit anybody.")
+    </MudAlert>
+
+    <MudPaper Class="pa-4 mb-4">
+        <MudText><b>Main office:</b> @(_review.MainOffices.Count == 0 ? "none - mark one on the Locations page" : string.Join(", ", _review.MainOffices))</MudText>
+        <MudText><b>Active users without a location (@_review.UsersWithoutLocation.Count):</b> @string.Join(", ", _review.UsersWithoutLocation)</MudText>
+        <MudText Class="mt-2"><b>Without a location (these count as the main office's):</b>
+            @_review.BlankRequests requests, @_review.BlankOrders orders, @_review.BlankAdvances advances, @_review.BlankAssets assets</MudText>
+        @if (_confirmFill)
+        {
+            <MudText Typo="Typo.body2" Class="mt-2">Each gets its creator's location; an order takes its request's. This cannot be undone.</MudText>
+            <MudButton Color="Color.Warning" Variant="Variant.Filled" OnClick="FillAsync" Disabled="_busy">Confirm: fill</MudButton>
+            <MudButton OnClick="() => _confirmFill = false">Keep</MudButton>
+        }
+        else
+        {
+            <MudButton Variant="Variant.Outlined" OnClick="() => _confirmFill = true" Class="mt-2">Fill blank locations</MudButton>
+        }
+    </MudPaper>
+
+    @foreach (var gap in _review.Gaps)
+    {
+        <MudAlert Severity="Severity.Warning" Dense="true" Class="mb-1">@gap</MudAlert>
+    }
+
+    @if (_confirmRule)
+    {
+        <MudButton Color="Color.Error" Variant="Variant.Filled" OnClick="ToggleAsync" Disabled="_busy">Confirm: turn the rule @(_review.RuleOn ? "off" : "on")</MudButton>
+        <MudButton OnClick="() => _confirmRule = false">Keep</MudButton>
+    }
+    else
+    {
+        <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="() => _confirmRule = true" Class="mt-3">
+            Turn the rule @(_review.RuleOn ? "off" : "on")
+        </MudButton>
+    }
+}
+
+@code {
+    private LocationReview? _review;
+    private bool _busy;
+    private bool _confirmFill;
+    private bool _confirmRule;
+
+    protected override async Task OnPageInitializedAsync() => _review = await Admin.ReviewAsync();
+
+    private async Task FillAsync()
+    {
+        _busy = true;
+        try
+        {
+            _confirmFill = false;
+            var (result, filled) = await Admin.FillBlanksAsync(CurrentUserId);
+            if (!result.Ok) { Snackbar.Add(result.Error!, Severity.Error); return; }
+            Snackbar.Add($"{filled} location(s) filled.", Severity.Success);
+            _review = await Admin.ReviewAsync();
+        }
+        finally { _busy = false; }
+    }
+
+    private async Task ToggleAsync()
+    {
+        if (_review is null) return;
+        _busy = true;
+        try
+        {
+            _confirmRule = false;
+            var result = await Admin.SetRuleAsync(!_review.RuleOn, CurrentUserId);
+            if (!result.Ok) { Snackbar.Add(result.Error!, Severity.Error); return; }
+            _review = await Admin.ReviewAsync();
+        }
+        finally { _busy = false; }
+    }
+}
