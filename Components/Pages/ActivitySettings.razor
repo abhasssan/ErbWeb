@@ -1,0 +1,149 @@
+@page "/admin/activity-reporting"
+@attribute [Authorize(Roles = "Administrator")]
+@inherits ErbPageBase
+@inject ActivityReminderService Reminders
+@inject IssueService IssueSvc
+@inject SchemaStatus Schema
+@inject ISnackbar Snackbar
+
+<PageTitle>Report reminders</PageTitle>
+
+<PageHeading Icon="PageIcons.ActivitySettings" Class="mb-1">Report reminders <span class="trk-ar" lang="ar" dir="rtl">تذكيرات التقارير</span></PageHeading>
+<MudText Typo="Typo.body2" Class="mb-3">
+    For each project: whether its progress reports are weekly or monthly, and whether reminders are sent. Reminders go to the Inbox
+    notices when a person opens a page, each kind at most once a week: "progress report due" to team members who follow activities
+    planned in the period; "overdue" from Thursday for last week's report (monthly: from the first Thursday of the month);
+    to supervisors, the reports waiting for their review and the team members who missed last period's report. There is no e-mail.
+</MudText>
+
+@if (Schema.Missing.Any(s => s.Contains("alter_31")))
+{
+    <MudAlert Severity="Severity.Error">The database needs ngo_procurement_alter_31_activity_snapshots.sql (Database\upgrade_scripts) before this page can open.</MudAlert>
+    return;
+}
+
+<MudPaper Class="pa-3 mb-3">
+    @* alter_39: issue escalation on/off, for the whole company *@
+    <div class="d-flex align-center flex-wrap" style="gap:12px;">
+        <b>Issue escalation</b> <span class="trk-ar" lang="ar" dir="rtl">تصعيد المشكلات</span>
+        <MudSpacer />
+        @if (_escalationReady)
+        {
+            <label><input type="checkbox" id="esc-on" checked="@_escalationOn" disabled="@_busy" @onchange="e => EscalationAsync(e.Value is true)" /> Escalation on</label>
+        }
+    </div>
+    @if (!_escalationReady)
+    {
+        <MudAlert Severity="Severity.Warning" Dense="true" Class="mt-2">Turning escalation on needs ngo_procurement_alter_39_issue_escalation_setting.sql (Database\upgrade_scripts). Until then escalation is off.</MudAlert>
+    }
+    <div class="small mt-1">
+        @if (_escalationOn)
+        {
+            <span><b>On:</b> the people of an issue can escalate it one level up the project team, and an issue past its due date moves up automatically.</span>
+        }
+        else
+        {
+            <span><b>Off (default):</b> no Escalate button and nothing moves automatically. An overdue issue stays with the person who holds it, shows red at
+                the top of the lists, and they get an Inbox reminder once a day. Project managers see the overdue issues on the Activity dashboard and can
+                give an issue to another team member. Issues already escalated stay with whoever holds them now.</span>
+        }
+    </div>
+</MudPaper>
+
+<MudPaper Class="pa-3">
+    <div class="d-flex align-center mb-2" style="gap:12px;">
+        <MudCheckBox T="bool" @bind-Value="_showEnded" Label="Show ended projects" Color="Color.Primary" />
+        <MudSpacer />
+        <MudButton Variant="Variant.Outlined" OnClick="() => AllAsync(true)" Disabled="_busy">Reminders on for all shown</MudButton>
+        <MudButton Variant="Variant.Outlined" OnClick="() => AllAsync(false)" Disabled="_busy">Reminders off for all shown</MudButton>
+    </div>
+    <table class="sheet">
+        <thead><tr><th>Project</th><th>Progress reports</th><th>Reminders</th><th></th></tr></thead>
+        <tbody>
+            @foreach (var r in Shown())
+            {
+                <tr>
+                    <td class="txt">@r.Project.ProjectCode - @r.Project.ProjectName@(ActivityTrackingService.HasEnded(r.Project) ? " (ended)" : "")</td>
+                    <td class="txt">
+                        <select class="act-in" value="@r.ReportPeriod" @onchange="e => PeriodAsync(r, e)" disabled="@_busy"
+                                aria-label="@($"Report period of {r.Project.ProjectCode}")">
+                            <option value="Week">Weekly</option>
+                            <option value="Month">Monthly</option>
+                        </select>
+                    </td>
+                    <td class="txt">
+                        <label><input type="checkbox" checked="@r.RemindersOn" disabled="@_busy"
+                                      @onchange="e => SaveAsync(r, r.ReportPeriod, e.Value is true)" /> Send reminders</label>
+                    </td>
+                    <td class="txt small muted">@(r.Saved ? "" : "default")</td>
+                </tr>
+            }
+        </tbody>
+    </table>
+</MudPaper>
+
+@code {
+    private List<ProjectReportSetting> _rows = new();
+    private bool _showEnded;
+    private bool _busy;
+
+    protected override async Task OnPageInitializedAsync()
+    {
+        if (Schema.Missing.Any(s => s.Contains("alter_31"))) return;
+        _rows = await Reminders.GetSettingsAsync();
+        _escalationReady = await IssueSvc.EscalationSettingReadyAsync();
+        _escalationOn = await IssueSvc.EscalationOnAsync();
+    }
+
+    private bool _escalationReady, _escalationOn;
+
+    private async Task EscalationAsync(bool on)
+    {
+        if (_busy) return;
+        _busy = true;
+        try
+        {
+            var result = await IssueSvc.SetEscalationAsync(on, CurrentUserId);
+            if (!result.Ok) Snackbar.Add(result.Error!, Severity.Error);
+            else Snackbar.Add(on ? "Issue escalation is on." : "Issue escalation is off.", Severity.Success);
+            _escalationOn = await IssueSvc.EscalationOnAsync();
+        }
+        finally { _busy = false; }
+    }
+
+    private IEnumerable<ProjectReportSetting> Shown() => _rows.Where(r => _showEnded || !ActivityTrackingService.HasEnded(r.Project));
+
+    private async Task SaveAsync(ProjectReportSetting row, string period, bool on)
+    {
+        if (_busy) return;
+        _busy = true;
+        try
+        {
+            var result = await Reminders.SaveSettingAsync(row.Project.ProjectId, period, on, CurrentUserId);
+            if (!result.Ok) Snackbar.Add(result.Error!, Severity.Error);
+            else Snackbar.Add($"{row.Project.ProjectCode}: {(period == "Month" ? "monthly" : "weekly")} reports, reminders {(on ? "on" : "off")}.", Severity.Success);
+            _rows = await Reminders.GetSettingsAsync();
+        }
+        finally { _busy = false; }
+    }
+
+    private Task PeriodAsync(ProjectReportSetting row, ChangeEventArgs e) =>
+        SaveAsync(row, e.Value?.ToString() == "Month" ? "Month" : "Week", row.RemindersOn);
+
+    private async Task AllAsync(bool on)
+    {
+        if (_busy) return;
+        _busy = true;
+        try
+        {
+            foreach (var r in Shown().ToList())
+            {
+                var result = await Reminders.SaveSettingAsync(r.Project.ProjectId, r.ReportPeriod, on, CurrentUserId);
+                if (!result.Ok) { Snackbar.Add($"{r.Project.ProjectCode}: {result.Error}", Severity.Error); break; }
+            }
+            _rows = await Reminders.GetSettingsAsync();
+            Snackbar.Add(on ? "Reminders are on for the projects shown." : "Reminders are off for the projects shown.", Severity.Success);
+        }
+        finally { _busy = false; }
+    }
+}

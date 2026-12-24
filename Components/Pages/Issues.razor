@@ -1,0 +1,340 @@
+@page "/monitoring/issues"
+@page "/issues"
+@* Signed-in users: the team issues need the Issues tick (checked below); the requests tab opens for everyone, as /main-office-requests
+   always did, and MainOfficeRequests shows each user only the requests they may see. *@
+@attribute [Authorize]
+@inherits ErbPageBase
+@inject IssueService IssueSvc
+@inject SchemaStatus Schema
+@inject ProjectScope Scope
+
+<PageTitle>Issues and requests</PageTitle>
+
+@* Monitoring redesign (2026-12-23): one page with two tabs, the team issues (the board or a list) and the requests to main office
+   (MainOfficeRequests, with its own rules of who sees a request). The project comes from the Monitoring bar. *@
+<section class="pg-card pg-titlebar">
+    <div class="pg-card-head">
+        <div class="pg-card-title">
+            <PageHeading Icon="PageIcons.Issues" Class="mb-0">Issues and requests <span class="trk-ar" lang="ar" dir="rtl">المشكلات والطلبات</span></PageHeading>
+            <div class="pg-card-desc">
+                Problems raised on the activities of the projects you work on. A new issue goes to the supervisor of the person who raised it
+                (set on the <MudLink Href="/project-team">Project team</MudLink> page), who accepts it and names its owner and due date.
+                @(_escalationOn ? "Past its due date an open issue goes one level up the project team." : "Past its due date an open issue stays with the person who holds it, who gets a daily reminder.")
+                For reporting only: nothing here changes the accounts or a document.
+            </div>
+        </div>
+        <div class="pg-card-actions">
+            @if (_mayIssues)
+            {
+            <span class="mon-chip @(_escalationOn ? "on" : "")" title="Set by the administrator in Activity reporting settings">Auto-escalate: @(_escalationOn ? "on" : "off") <span class="trk-ar" lang="ar" dir="rtl">@(_escalationOn ? "التصعيد مفعّل" : "التصعيد غير مفعّل")</span></span>
+            }
+        </div>
+    </div>
+    @if (_board is not null)
+    {
+        <MonitoringBar Page="issues" Projects="_board.Projects" ProjectId="_project" ProjectIdChanged="p => _project = p" FromAddress="@(ProjectFromQuery is not null)" AllowAll="true" />
+    }
+    <div class="mon-subtabs" role="tablist">
+        @if (_mayIssues)
+        {
+        <button type="button" role="tab" class="@(_pageTab != "requests" ? "on" : "")" aria-selected="@(_pageTab != "requests" ? "true" : "false")" @onclick="@(() => _pageTab = "issues")">Team issues <span class="trk-ar" lang="ar" dir="rtl">مشكلات الفريق</span>@(_board is null ? "" : $" ({IssueService.Count(_board.Cards.Where(Matches)).Open})")</button>
+        }
+        @if (_mayRequests)
+        {
+        <button type="button" role="tab" class="@(_pageTab == "requests" ? "on" : "")" aria-selected="@(_pageTab == "requests" ? "true" : "false")" @onclick="@(() => _pageTab = "requests")">Main office requests <span class="trk-ar" lang="ar" dir="rtl">طلبات المكتب الرئيسي</span>@(_requests > 0 ? $" ({_requests})" : "")</button>
+        }
+    </div>
+</section>
+
+@if (_pageTab == "requests")
+{
+    <MainOfficeRequests Embedded="true" ProjectId="_project" />
+    return;
+}
+
+@if (_schemaMissing)
+{
+    <MudAlert Severity="Severity.Error" Class="mb-2">
+        The database needs ngo_procurement_alter_30_activity_issues.sql (Database\upgrade_scripts) before this page can open.
+        <span lang="ar" dir="rtl" style="display:block;">تحتاج هذه الصفحة إلى تشغيل سكربت الترقية alter_30 على قاعدة البيانات.</span>
+    </MudAlert>
+    return;
+}
+
+@if (_board is null)
+{
+    <MudProgressLinear Indeterminate="true" />
+    return;
+}
+
+@if (_scope.NoTeam || _noAccess)
+{
+    <ProjectAccessNote NoTeam="_scope.NoTeam" NoAccess="_noAccess" />
+}
+
+<MudPaper Class="pa-3 mb-2 iss-desk-only">
+    <div class="d-flex align-center flex-wrap" style="gap:12px;">
+        <MudSelect T="int" @bind-Value="_owner" Label="Owner" Style="min-width:160px; max-width:240px;">
+            <MudSelectItem T="int" Value="0">Anyone</MudSelectItem>
+            <MudSelectItem T="int" Value="-1">No owner yet</MudSelectItem>
+            @foreach (var o in Owners())
+            {
+                <MudSelectItem T="int" Value="@o.Id">@o.Name</MudSelectItem>
+            }
+        </MudSelect>
+        <MudSelect T="string" @bind-Value="_category" Label="Category" Style="min-width:170px; max-width:230px;">
+            <MudSelectItem T="string" Value="@("")">All categories</MudSelectItem>
+            @foreach (var c in IssueTexts.Categories)
+            {
+                <MudSelectItem T="string" Value="@c">@IssueTexts.CategoryLabel(c)</MudSelectItem>
+            }
+        </MudSelect>
+        <MudSelect T="string" @bind-Value="_severity" Label="Severity" Style="min-width:130px; max-width:170px;">
+            <MudSelectItem T="string" Value="@("")">All</MudSelectItem>
+            @foreach (var s in IssueTexts.Severities)
+            {
+                <MudSelectItem T="string" Value="@s">@s</MudSelectItem>
+            }
+        </MudSelect>
+        <MudTextField @bind-Value="_search" Placeholder="Search number or title" Immediate="true" Style="max-width:220px;"
+                      Adornment="Adornment.Start" AdornmentIcon="@Icons.Material.Filled.Search" AdornmentColor="Color.Primary" />
+        <MudSpacer />
+        <MudButton Href="@NewHref" Variant="Variant.Filled" Color="Color.Primary" StartIcon="@Icons.Material.Filled.ReportProblem">+ Raise issue</MudButton>
+    </div>
+    <div class="d-flex align-center flex-wrap mt-2" style="gap:10px;">
+        <div class="iss-chips" role="group" aria-label="Filters">
+            <button type="button" class="iss-chip @(!_showClosed ? "on" : "")" aria-pressed="@(!_showClosed ? "true" : "false")" @onclick="() => _showClosed = false">Open</button>
+            <button type="button" class="iss-chip @(_mine ? "on" : "")" aria-pressed="@(_mine ? "true" : "false")" title="Raised by me, owned by me or waiting for me" @onclick="() => _mine = !_mine">Mine</button>
+            <button type="button" class="iss-chip @(_myTeam ? "on" : "")" aria-pressed="@(_myTeam ? "true" : "false")" title="Raised or owned by the people I supervise" @onclick="() => _myTeam = !_myTeam">My team</button>
+            <button type="button" class="iss-chip @(_overdue ? "on" : "")" aria-pressed="@(_overdue ? "true" : "false")" @onclick="() => _overdue = !_overdue">Overdue</button>
+            <button type="button" class="iss-chip @(_showClosed ? "on" : "")" aria-pressed="@(_showClosed ? "true" : "false")" @onclick="() => _showClosed = !_showClosed">Closed</button>
+        </div>
+        <select class="act-in" aria-label="Sort" @onchange="e => _sort = e.Value?.ToString() ?? SortUrgent">
+            <option value="@SortUrgent" selected="@(_sort == SortUrgent)">Most urgent first</option>
+            <option value="@SortDue" selected="@(_sort == SortDue)">Due date</option>
+            <option value="@SortSeverity" selected="@(_sort == SortSeverity)">Severity</option>
+            <option value="@SortStatus" selected="@(_sort == SortStatus)">Status</option>
+            <option value="@SortNew" selected="@(_sort == SortNew)">Newest</option>
+        </select>
+        <MudSpacer />
+        <div class="mon-lens small" role="group" aria-label="Layout">
+            <button type="button" class="@(_layout == "list" ? "on" : "")" @onclick="@(() => _layout = "list")">List</button>
+            <button type="button" class="@(_layout == "board" ? "on" : "")" @onclick="@(() => _layout = "board")">Board</button>
+        </div>
+    </div>
+</MudPaper>
+
+@{
+    var shown = _board.Cards.Where(Matches).ToList();
+    var counts = IssueService.Count(shown);
+}
+@* Phones (narrower than 700 px): one list with filter chips and a sort, instead of the board (wwwroot/app.css) *@
+<div class="iss-phone-only iss-phone-bar">
+    <div class="iss-chips" role="group" aria-label="Filters">
+        <button type="button" class="iss-chip @(_mine ? "on" : "")" aria-pressed="@(_mine ? "true" : "false")" @onclick="() => _mine = !_mine">Mine</button>
+        <button type="button" class="iss-chip @(_myTeam ? "on" : "")" aria-pressed="@(_myTeam ? "true" : "false")" @onclick="() => _myTeam = !_myTeam">My team</button>
+        <button type="button" class="iss-chip @(_overdue ? "on" : "")" aria-pressed="@(_overdue ? "true" : "false")" @onclick="() => _overdue = !_overdue">Overdue</button>
+        <button type="button" class="iss-chip @(_highUp ? "on" : "")" aria-pressed="@(_highUp ? "true" : "false")" @onclick="() => _highUp = !_highUp">High+</button>
+        <button type="button" class="iss-chip @(_showClosed ? "on" : "")" aria-pressed="@(_showClosed ? "true" : "false")" @onclick="() => _showClosed = !_showClosed">Closed</button>
+    </div>
+    <div class="iss-phone-row">
+        <select class="act-in" aria-label="Sort" @onchange="e => _sort = e.Value?.ToString() ?? SortUrgent">
+            <option value="@SortUrgent" selected="@(_sort == SortUrgent)">Most urgent first</option>
+            <option value="@SortDue" selected="@(_sort == SortDue)">Due date</option>
+            <option value="@SortNew" selected="@(_sort == SortNew)">Newest</option>
+        </select>
+        <select class="act-in" aria-label="Project" @onchange="e => _project = int.TryParse(e.Value?.ToString(), out var v) ? v : 0">
+            <option value="0" selected="@(_project == 0)">All projects</option>
+            @foreach (var p in _board.Projects)
+            {
+                <option value="@p.ProjectId" selected="@(_project == p.ProjectId)">@p.ProjectCode</option>
+            }
+        </select>
+        <a class="iss-raise-btn" href="@NewHref">+ Raise</a>
+    </div>
+</div>
+<div class="iss-phone-only iss-list">
+    @foreach (var c in PhoneList(shown))
+    {
+        <a class="iss-item @IssueTexts.SeverityCss(c.Issue.Severity) @(c.Overdue ? "overdue" : "")" href="/issues/@c.Issue.IssueId">
+            <div class="ttl">@c.Issue.Title</div>
+            <div class="meta">
+                <span class="sev">@c.Issue.Severity</span>
+                <span class="@IssueTexts.StatusCss(c.Issue.Status) small">@IssueTexts.StatusLabel(c.Issue.Status)</span>
+                @if (c.Overdue) { <span class="late">Overdue</span> }
+            </div>
+            <div class="meta">@c.Issue.IssueNumber · @c.ProjectCode · @c.Target</div>
+            <div class="meta">
+                @(c.OwnerName is null ? "With " + c.HolderName : "Owner " + c.OwnerName)
+                @if (c.Issue.DueDate is DateOnly d && c.IsOpen) { <span> · due @d.ToString("dd MMM")</span> }
+            </div>
+        </a>
+    }
+    @if (!PhoneList(shown).Any()) { <div class="cap pa-3">No issue matches these filters.</div> }
+</div>
+
+<div class="trk-tiles mb-2 iss-desk-only">
+    <div class="trk-tile"><div class="cap">Open issues</div><div class="big">@counts.Open</div></div>
+    <div class="trk-tile"><div class="cap">High and critical (open)</div><div class="big">@counts.Serious</div></div>
+    <div class="trk-tile"><div class="cap">Overdue</div><div class="big @(counts.Overdue > 0 ? "iss-red" : "")">@counts.Overdue</div></div>
+</div>
+
+@if (_layout == "list")
+{
+    <div class="iss-list iss-desk-only mon-iss-list">
+        @foreach (var c in PhoneList(shown))
+        {
+            <a class="iss-item @IssueTexts.SeverityCss(c.Issue.Severity) @(c.Overdue ? "overdue" : "")" href="/issues/@c.Issue.IssueId">
+                <div class="ttl"><b>@c.Issue.IssueNumber</b> @c.Issue.Title</div>
+                <div class="meta">
+                    <span class="sev">@c.Issue.Severity</span>
+                    <span class="@IssueTexts.StatusCss(c.Issue.Status) small">@IssueTexts.StatusLabel(c.Issue.Status)</span>
+                    @if (c.Overdue) { <span class="late">Overdue</span> }
+                    <span> · @c.ProjectCode · @c.Target</span>
+                    <span> · @(c.OwnerName is null ? "With " + c.HolderName : "Owner " + c.OwnerName)</span>
+                    @if (c.Issue.DueDate is DateOnly d && c.IsOpen) { <span> · due @d.ToString("dd MMM yyyy")</span> }
+                    @if (c.Comments > 1) { <span> · @(c.Comments - 1) comment@(c.Comments == 2 ? "" : "s")</span> }
+                </div>
+            </a>
+        }
+        @if (!PhoneList(shown).Any()) { <div class="cap pa-3">No issue matches these filters.</div> }
+    </div>
+}
+else
+{
+<div class="iss-board iss-desk-only">
+    @foreach (var (title, statuses) in Columns)
+    {
+        if (!_showClosed && statuses.Contains("Closed")) continue;
+        var cards = shown.Where(c => statuses.Contains(c.Issue.Status))
+            .OrderByDescending(c => c.Overdue).ThenByDescending(c => Array.IndexOf(IssueTexts.Severities, c.Issue.Severity))
+            .ThenBy(c => c.Issue.DueDate ?? DateOnly.MaxValue).ThenByDescending(c => c.Issue.IssueId).ToList();
+        <div class="iss-col">
+            <div class="iss-col-head">@title <span class="cnt">@cards.Count</span></div>
+            @foreach (var c in cards)
+            {
+                <a class="iss-card @IssueTexts.SeverityCss(c.Issue.Severity) @(c.Overdue ? "overdue" : "")" href="/issues/@c.Issue.IssueId">
+                    <div class="top">
+                        <span class="num">@c.Issue.IssueNumber</span>
+                        <span class="sev">@c.Issue.Severity</span>
+                        @if (c.Overdue) { <span class="late">Overdue</span> }
+                    </div>
+                    <div class="ttl">@c.Issue.Title</div>
+                    <div class="meta">@c.ProjectCode · @c.Target</div>
+                    <div class="meta">
+                        @IssueTexts.TypeLabel(c.Issue.IssueType) · @IssueTexts.CategoryLabel(c.Issue.Category)
+                        @if (c.Issue.EscalationLevel > 0) { <span> · level @c.Issue.EscalationLevel</span> }
+                    </div>
+                    <div class="meta">
+                        @(c.OwnerName is null ? "With " + c.HolderName : "Owner " + c.OwnerName)
+                        @if (c.Issue.DueDate is DateOnly d && c.IsOpen) { <span> · due @d.ToString("dd MMM")</span> }
+                        @if (c.Comments > 1) { <span> · @(c.Comments - 1) comment@(c.Comments == 2 ? "" : "s")</span> }
+                    </div>
+                </a>
+            }
+        </div>
+    }
+</div>
+}
+
+@code {
+    private static readonly (string Title, string[] Statuses)[] Columns =
+    [
+        ("Open", ["Open", "Reopened"]),
+        ("Escalated / with PM", ["Escalated", "WithPM"]),
+        ("Accepted", ["Accepted"]),
+        ("In progress", ["InProgress"]),
+        ("Waiting", ["Waiting"]),
+        ("Resolved", ["Resolved"]),
+        ("Closed", ["Closed", "WontFix"])
+    ];
+
+    private bool _schemaMissing;
+    private IssueBoard? _board;
+    private int _project, _owner;
+    private string _category = "", _severity = "", _search = "";
+    private bool _overdue, _mine, _myTeam, _showClosed, _highUp;
+    private const string SortUrgent = "urgent", SortDue = "due", SortNew = "new", SortSeverity = "severity", SortStatus = "status";
+    private string _pageTab = "issues";
+    private string _layout = "list";
+    private bool _escalationOn;
+    private int _requests;
+    /// <summary>The Issues tick (Roles page): the Team issues tab. Without it the page shows the requests only.</summary>
+    private bool _mayIssues;
+    /// <summary>The requests tab: the Main office requests tick, a request waiting for the user, or no Issues tick (the menu sent them here for a request).</summary>
+    private bool _mayRequests;
+    [Inject] private MainOfficeRequestService RequestSvc { get; set; } = null!;
+    /// <summary>?tab=requests opens the Main office requests tab (old /main-office-requests links come here).</summary>
+    [SupplyParameterFromQuery(Name = "tab")] public string? TabFromQuery { get; set; }
+    private string _sort = SortUrgent;
+
+    /// <summary>The phone list: open issues (and closed ones when asked), High and Critical only when the chip is on.</summary>
+    private IEnumerable<IssueCard> PhoneList(List<IssueCard> shown)
+    {
+        var list = shown.Where(c => _showClosed || c.Issue.Status is not ("Closed" or "WontFix"))
+                        .Where(c => !_highUp || IssueTexts.IsSerious(c.Issue.Severity));
+        return _sort switch
+        {
+            SortDue => list.OrderBy(c => c.Issue.DueDate ?? DateOnly.MaxValue).ThenByDescending(c => c.Issue.IssueId),
+            SortNew => list.OrderByDescending(c => c.Issue.RaisedAt).ThenByDescending(c => c.Issue.IssueId),
+            SortSeverity => list.OrderByDescending(c => Array.IndexOf(IssueTexts.Severities, c.Issue.Severity)).ThenByDescending(c => c.Overdue).ThenByDescending(c => c.Issue.IssueId),
+            SortStatus => list.OrderBy(c => c.Issue.Status).ThenByDescending(c => c.Overdue).ThenByDescending(c => c.Issue.IssueId),
+            _ => list.OrderByDescending(c => c.Overdue).ThenByDescending(c => Array.IndexOf(IssueTexts.Severities, c.Issue.Severity))
+                     .ThenBy(c => c.Issue.DueDate ?? DateOnly.MaxValue).ThenByDescending(c => c.Issue.IssueId)
+        };
+    }
+
+    private ProjectScopeInfo _scope = ProjectScopeInfo.None;
+    /// <summary>The address asked for a project whose team the user is not on (alter_34).</summary>
+    private bool _noAccess;
+
+    [SupplyParameterFromQuery(Name = "project")] public int? ProjectFromQuery { get; set; }
+    [SupplyParameterFromQuery(Name = "mine")] public bool? MineFromQuery { get; set; }
+
+    private string NewHref => _project > 0 ? $"/issues/new?project={_project}" : "/issues/new";
+
+    protected override async Task OnPageInitializedAsync()
+    {
+        _mayIssues = Rights.CanView(AppPages.Issues);
+        try { _requests = await RequestSvc.WaitingCountAsync(CurrentUserId); } catch (Exception) { _requests = 0; }
+        _mayRequests = Rights.CanView(AppPages.MainOfficeRequests) || _requests > 0 || !_mayIssues;
+        if (!_mayIssues || (_mayRequests && string.Equals(TabFromQuery, "requests", StringComparison.OrdinalIgnoreCase))) _pageTab = "requests";
+        if (!_mayIssues)
+        {
+            // no Issues tick: only the project filter of the requests is used (each request still checks who may see it)
+            _scope = await Scope.ForUserAsync(CurrentUserId);
+            if (ProjectFromQuery is int rp && _scope.Can(rp)) _project = rp;
+            return;
+        }
+        _schemaMissing = Schema.Missing.Any(s => s.Contains("alter_30", StringComparison.OrdinalIgnoreCase) || s.Contains("alter_35", StringComparison.OrdinalIgnoreCase));
+        if (_schemaMissing) return;
+        await IssueSvc.EscalateOverdueAsync();
+        _scope = await Scope.ForUserAsync(CurrentUserId);
+        _board = await IssueSvc.GetBoardAsync(CurrentUserId);
+        _noAccess = ProjectFromQuery is int asked && asked > 0 && !_scope.Can(asked);
+        if (ProjectFromQuery is int p && !_noAccess) _project = p;
+        _mine = MineFromQuery == true;
+        _escalationOn = await IssueSvc.EscalationOnAsync();
+    }
+
+    private IEnumerable<(int Id, string Name)> Owners() =>
+        _board!.Cards.Where(c => c.Issue.OwnerUserId is not null && c.OwnerName is not null)
+            .Select(c => (c.Issue.OwnerUserId!.Value, c.OwnerName!)).Distinct().OrderBy(x => x.Item2);
+
+    private bool Matches(IssueCard c)
+    {
+        var i = c.Issue;
+        if (_project > 0 && i.ProjectId != _project) return false;
+        if (_owner == -1 && i.OwnerUserId is not null) return false;
+        if (_owner > 0 && i.OwnerUserId != _owner) return false;
+        if (_category.Length > 0 && i.Category != _category) return false;
+        if (_severity.Length > 0 && i.Severity != _severity) return false;
+        if (_overdue && !c.Overdue) return false;
+        var me = CurrentUserId;
+        if (_mine && i.RaisedById != me && i.OwnerUserId != me && i.CurrentHolderId != me) return false;
+        if (_myTeam && !_board!.MyTeam.Contains(i.RaisedById) && !(i.OwnerUserId is int o && _board.MyTeam.Contains(o))) return false;
+        if (_search.Trim() is { Length: > 0 } q && !i.IssueNumber.Contains(q, StringComparison.OrdinalIgnoreCase)
+            && !i.Title.Contains(q, StringComparison.OrdinalIgnoreCase)) return false;
+        return true;
+    }
+}

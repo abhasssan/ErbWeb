@@ -1,0 +1,188 @@
+@page "/users"
+@attribute [Authorize(Roles = "Administrator")]
+@inherits ErbPageBase
+@inject UserService UserSvc
+@inject MasterDataService Data
+@inject ISnackbar Snackbar
+
+<PageTitle>Users</PageTitle>
+
+<PageHeading Icon="PageIcons.Users" Class="mb-4">Users</PageHeading>
+
+@if (_form is not null)
+{
+    <MudPaper Class="pa-4 mb-4">
+        <MudText Typo="Typo.h6" Class="mb-2">@(_form.UserId == 0 ? "New user" : "Edit user")</MudText>
+        <EditForm Model="_form" OnValidSubmit="SaveAsync">
+            <MudGrid>
+                <MudItem xs="12" sm="6">
+                    <MudTextField @bind-Value="_form.FullName" Label="Full name" />
+                </MudItem>
+                <MudItem xs="12" sm="6">
+                    <MudTextField @bind-Value="_form.Email" Label="Email (used to sign in)" />
+                </MudItem>
+                <MudItem xs="12" sm="4">
+                    <MudSelect T="int" @bind-Value="_form.RoleId" Label="Role">
+                        @foreach (var r in _roles)
+                        {
+                            <MudSelectItem T="int" Value="@r.RoleId">@r.RoleName</MudSelectItem>
+                        }
+                    </MudSelect>
+                </MudItem>
+                <MudItem xs="12" sm="4">
+                    <MudSelect T="int?" @bind-Value="_form.LocationId" Label="Location" Clearable="true">
+                        @foreach (var l in _locations)
+                        {
+                            <MudSelectItem T="int?" Value="@((int?)l.LocationId)">@l.LocationName</MudSelectItem>
+                        }
+                    </MudSelect>
+                </MudItem>
+                <MudItem xs="12" sm="4">
+                    <MudTextField @bind-Value="_form.NewPassword" InputType="InputType.Password"
+                                  Label="@(_form.UserId == 0 ? "Password" : "New password (leave empty to keep)")"
+                                  HelperText="At least 8 characters. The person can change it later under My account." />
+                </MudItem>
+                <MudItem xs="12" sm="4">
+                    <MudCheckBox @bind-Value="_form.IsActive" Label="Active" />
+                </MudItem>
+                <MudItem xs="12">
+                    <MudText Typo="Typo.caption">Signature image (PNG or JPG, under 500 KB). It is copied onto each document the person signs.</MudText>
+                    <div class="d-flex align-center gap-4 mt-1">
+                        <InputFile OnChange="OnSignatureSelected" accept=".png,.jpg,.jpeg" />
+                        @if (_form.SignatureImage is { Length: > 0 })
+                        {
+                            <img class="signature-preview" alt="Signature"
+                                 src="data:image/png;base64,@Convert.ToBase64String(_form.SignatureImage)" />
+                            <MudButton Size="Size.Small" OnClick="RemoveSignature">Remove</MudButton>
+                        }
+                    </div>
+                </MudItem>
+                <MudItem xs="12">
+                    <MudButton ButtonType="ButtonType.Submit" Variant="Variant.Filled" Color="Color.Primary" Class="mr-2">Save</MudButton>
+                    <MudButton Variant="Variant.Text" OnClick="Cancel">Cancel</MudButton>
+                </MudItem>
+            </MudGrid>
+        </EditForm>
+    </MudPaper>
+}
+
+<MudTable Items="_items" Dense="true" Hover="true" Loading="_loading"
+          Filter="new Func<UserRow, bool>(Matches)">
+    <ToolBarContent>
+        <MudText Typo="Typo.h6">All users</MudText>
+        <MudSpacer />
+        <MudTextField @bind-Value="_search" Placeholder="Search" Immediate="true"
+                      Adornment="Adornment.Start" AdornmentIcon="@Icons.Material.Filled.Search" AdornmentColor="Color.Primary" Class="mt-0 mr-3" />
+        <MudButton Variant="Variant.Filled" Color="Color.Primary" StartIcon="@Icons.Material.Filled.Add"
+                   OnClick="New">New user</MudButton>
+    </ToolBarContent>
+    <HeaderContent>
+        <MudTh>Name</MudTh>
+        <MudTh>Email</MudTh>
+        <MudTh>Role</MudTh><MudTh>Location</MudTh>
+        <MudTh>Status</MudTh>
+        <MudTh>Signature</MudTh>
+        <MudTh>Password</MudTh>
+        <MudTh>Last sign-in</MudTh>
+        <MudTh></MudTh>
+    </HeaderContent>
+    <RowTemplate Context="u">
+        <MudTd DataLabel="Name">@u.FullName</MudTd>
+        <MudTd DataLabel="Email">@u.Email</MudTd>
+        <MudTd DataLabel="Role">@u.RoleName</MudTd><MudTd DataLabel="Location">@_locations.FirstOrDefault(l => l.LocationId == u.LocationId)?.LocationName</MudTd>
+        <MudTd DataLabel="Status">@(u.IsActive ? "Active" : "Inactive")</MudTd>
+        <MudTd DataLabel="Signature">@(u.HasSignature ? "Yes" : "Missing")</MudTd>
+        <MudTd DataLabel="Password">@(u.HasPassword ? "Set" : "Not set")</MudTd>
+        <MudTd DataLabel="Last sign-in">@u.LastLoginAt?.ToLocalTime().ToString("yyyy-MM-dd HH:mm")</MudTd>
+        <MudTd Style="text-align:right;">
+            <MudIconButton Icon="@Icons.Material.Filled.Edit" Color="Color.Warning" Size="Size.Small" OnClick="() => EditAsync(u)" />
+        </MudTd>
+    </RowTemplate>
+    <NoRecordsContent>
+        <MudText>No users yet.</MudText>
+    </NoRecordsContent>
+    <PagerContent>
+        <MudTablePager />
+    </PagerContent>
+</MudTable>
+
+@code {
+    private List<UserRow> _items = new();
+    private List<Role> _roles = new();
+    private List<Location> _locations = new();
+    private UserEdit? _form;
+    private string _search = "";
+    private bool _loading = true;
+
+    protected override async Task OnPageInitializedAsync()
+    {
+        _locations = await Data.GetLocationsAsync();
+        _roles = await Data.GetRolesAsync();
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        _loading = true;
+        _items = await UserSvc.GetUsersAsync();
+        _loading = false;
+    }
+
+    private bool Matches(UserRow u) =>
+        string.IsNullOrWhiteSpace(_search)
+        || u.FullName.Contains(_search, StringComparison.OrdinalIgnoreCase)
+        || u.Email.Contains(_search, StringComparison.OrdinalIgnoreCase)
+        || u.RoleName.Contains(_search, StringComparison.OrdinalIgnoreCase);
+
+    private void New() => _form = new UserEdit
+    {
+        RoleId = _roles.FirstOrDefault(r => r.RoleName == "Staff")?.RoleId ?? 0
+    };
+
+    private async Task EditAsync(UserRow u) => _form = new UserEdit
+    {
+        UserId = u.UserId,
+        FullName = u.FullName,
+        Email = u.Email,
+        RoleId = u.RoleId,
+        LocationId = u.LocationId,
+        IsActive = u.IsActive,
+        RowVersion = u.RowVersion,
+        SignatureImage = u.HasSignature ? await UserSvc.GetSignatureAsync(u.UserId) : null
+    };
+
+    private void Cancel() => _form = null;
+
+    private async Task OnSignatureSelected(InputFileChangeEventArgs e)
+    {
+        if (_form is null) return;
+        var file = e.File;
+        if (file.Size > UserService.MaxSignatureBytes)
+        {
+            Snackbar.Add("The signature image must be under 500 KB.", Severity.Warning);
+            return;
+        }
+
+        using var stream = new MemoryStream();
+        await file.OpenReadStream(UserService.MaxSignatureBytes).CopyToAsync(stream);
+        _form.SignatureImage = stream.ToArray();
+        _form.SignatureChanged = true;
+    }
+
+    private void RemoveSignature()
+    {
+        if (_form is null) return;
+        _form.SignatureImage = null;
+        _form.SignatureChanged = true;
+    }
+
+    private async Task SaveAsync()
+    {
+        if (_form is null) return;
+        var result = await UserSvc.SaveAsync(_form);
+        if (!result.Ok) { Snackbar.Add(result.Error!, Severity.Error); return; }
+        Snackbar.Add("User saved.", Severity.Success);
+        _form = null;
+        await LoadAsync();
+    }
+}

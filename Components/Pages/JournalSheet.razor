@@ -1,0 +1,345 @@
+@page "/journalsheet"
+@attribute [Authorize(Policy = AppPages.View + AppPages.JournalSheet)]
+@inherits ErbPageBase
+@inject JournalSheetService Sheet
+@inject OfficeReportService OfficeReports
+@inject AccountingService Accounting
+@inject NavigationManager Nav
+@inject IJSRuntime JS
+
+<PageTitle>Journal datasheet</PageTitle>
+    
+<div class="d-flex align-center flex-wrap mb-3">
+    <PageHeading Icon="PageIcons.JournalSheet" Class="mr-4">Journal datasheet</PageHeading>
+    <MudButtonGroup Variant="Variant.Outlined" Class="no-print">
+        <MudButton Color="@(_budgetView ? Color.Default : Color.Primary)" Variant="@(_budgetView ? Variant.Outlined : Variant.Filled)"
+                   OnClick="() => SetViewAsync(false)" StartIcon="@Icons.Material.Filled.TableRows">Normal view</MudButton>
+        <MudButton Color="@(_budgetView ? Color.Primary : Color.Default)" Variant="@(_budgetView ? Variant.Filled : Variant.Outlined)"
+                   OnClick="() => SetViewAsync(true)" StartIcon="@Icons.Material.Filled.AccountBalanceWallet">Budget view</MudButton>
+    </MudButtonGroup>
+    <MudSpacer />
+    @if (!Limited)
+    {
+        <MudButton Variant="Variant.Text" Href="/journal" StartIcon="@Icons.Material.Filled.MenuBook" Class="no-print">Journal entries</MudButton>
+    }
+</div>
+
+@if (Limited)
+{
+    <MudAlert Severity="Severity.Info" Dense="true" Class="mb-3">
+        You see the lines of @_view!.Name in posted and reversed entries. An entry shared with another office may not balance here.
+    </MudAlert>
+}
+
+<MudText Typo="Typo.body2" Class="mb-3">
+    @if (_budgetView)
+    {
+        <text>Budget view: only the lines that add to a budget line (the expense lines). Cash, bank, advances and tax lines are hidden.
+        The amount is debit minus credit in the budget line's currency, so a reversal shows as a negative amount.</text>
+    }
+    else
+    {
+        <text>Normal view: every line, with its project, budget line, office and payee.</text>
+    }
+</MudText>
+
+<MudPaper Class="pa-3 mb-3 no-print">
+    <MudGrid>
+        <MudItem xs="6" md="2">
+            <MudSelect T="string" Value="_status" ValueChanged="v => OnFilterAsync(() => _status = v)" Label="Status">
+                <MudSelectItem T="string" Value="@("")">All</MudSelectItem>
+                @if (!Limited)
+                {
+                    <MudSelectItem T="string" Value="@("Draft")">Draft</MudSelectItem>
+                }
+                <MudSelectItem T="string" Value="@("Posted")">Posted</MudSelectItem>
+                <MudSelectItem T="string" Value="@("Reversed")">Reversed</MudSelectItem>
+            </MudSelect>
+        </MudItem>
+        <MudItem xs="6" md="2">
+            <MudSelect T="string" Value="_type" ValueChanged="v => OnFilterAsync(() => _type = v)" Label="Type">
+                <MudSelectItem T="string" Value="@("")">All</MudSelectItem>
+                <MudSelectItem T="string" Value="@("Payment")">Payment</MudSelectItem>
+                <MudSelectItem T="string" Value="@("Settlement")">Settlement</MudSelectItem>
+                <MudSelectItem T="string" Value="@("Reversal")">Reversal</MudSelectItem>
+                @foreach (var t in AccountingService.ManualTypes)
+                {
+                    <MudSelectItem T="string" Value="@t">@t</MudSelectItem>
+                }
+            </MudSelect>
+        </MudItem>
+        <MudItem xs="6" md="2">
+            <MudText Typo="Typo.caption">From</MudText>
+            <InputDate TValue="DateOnly?" Value="_from" ValueChanged="v => OnFilterAsync(() => _from = v)" ValueExpression="() => _from" class="date-input" />
+        </MudItem>
+        <MudItem xs="6" md="2">
+            <MudText Typo="Typo.caption">To</MudText>
+            <InputDate TValue="DateOnly?" Value="_to" ValueChanged="v => OnFilterAsync(() => _to = v)" ValueExpression="() => _to" class="date-input" />
+        </MudItem>
+        <MudItem xs="6" md="2">
+            <MudSelect T="int" Value="_projectId" ValueChanged="v => OnFilterAsync(() => _projectId = v)" Label="Project">
+                <MudSelectItem T="int" Value="0">All</MudSelectItem>
+                @foreach (var p in _projects)
+                {
+                    <MudSelectItem T="int" Value="@p.Id">@p.Name</MudSelectItem>
+                }
+            </MudSelect>
+        </MudItem>
+        <MudItem xs="6" md="2">
+            @if (Limited)
+            {
+                <MudTextField T="string" Value="@_view!.Name" Label="Office" ReadOnly="true" />
+            }
+            else
+            {
+                <MudSelect T="int" Value="_office" ValueChanged="v => OnFilterAsync(() => _office = v)" Label="Office">
+                    <MudSelectItem T="int" Value="@Offices.AllOffices">All</MudSelectItem>
+                    <MudSelectItem T="int" Value="@Offices.MainOffice">@Offices.MainName</MudSelectItem>
+                    @foreach (var o in _branches)
+                    {
+                        <MudSelectItem T="int" Value="@o.Id">@o.Name</MudSelectItem>
+                    }
+                </MudSelect>
+            }
+        </MudItem>
+        <MudItem xs="12" md="6">
+            <MudTextField T="string" Value="_search" ValueChanged="OnSearch" Immediate="true" DebounceInterval="300"
+                          Placeholder="Search entry, description, account, project, budget line, office, payee or voucher"
+                          Adornment="Adornment.Start" AdornmentIcon="@Icons.Material.Filled.Search" />
+        </MudItem>
+        <MudItem xs="12" md="6" Class="d-flex align-center justify-end">
+            <MudButton Variant="Variant.Outlined" Href="@CsvUrl" data-enhance-nav="false"
+                       StartIcon="@Icons.Material.Filled.Download" Class="mr-2">CSV</MudButton>
+            <MudButton Variant="Variant.Outlined" OnClick="PrintAsync" StartIcon="@Icons.Material.Filled.Print">Print</MudButton>
+        </MudItem>
+    </MudGrid>
+</MudPaper>
+
+@if (_truncated)
+{
+    <MudAlert Severity="Severity.Warning" Class="mb-3">
+        More than @JournalSheetService.MaxRows.ToString("N0") lines match. Only the newest are shown: narrow the dates or the project.
+    </MudAlert>
+}
+
+@* Paper look: .erb-paper in wwwroot/css/erb-theme.css. The totals sit under the title, above the double line. *@
+<div class="erb-paper erb-paper-wide">
+<MudPaper Class="pa-3 mb-3 erb-paper-title">
+    <div class="d-flex flex-wrap align-center">
+        <div class="mr-6"><MudText Typo="Typo.caption">Lines shown</MudText><MudText><b>@_visible.Count.ToString("N0")</b></MudText></div>
+        @if (_budgetView)
+        {
+            <div class="mr-6"><MudText Typo="Typo.caption">Added to budget lines (@_baseCurrency)</MudText><MudText><b>@_visible.Sum(r => r.NetBase).ToString("N2")</b></MudText></div>
+            @foreach (var g in _visible.GroupBy(r => r.Currency).OrderBy(g => g.Key))
+            {
+                <div class="mr-6"><MudText Typo="Typo.caption">Total in @g.Key</MudText><MudText><b>@g.Sum(r => r.Net).ToString("N2")</b></MudText></div>
+            }
+        }
+        else
+        {
+            <div class="mr-6"><MudText Typo="Typo.caption">Debit (@_baseCurrency)</MudText><MudText><b>@_visible.Sum(r => r.DebitBase).ToString("N2")</b></MudText></div>
+            <div class="mr-6"><MudText Typo="Typo.caption">Credit (@_baseCurrency)</MudText><MudText><b>@_visible.Sum(r => r.CreditBase).ToString("N2")</b></MudText></div>
+            <div class="mr-6">
+                <MudText Typo="Typo.caption">Difference</MudText>
+                <MudText Color="@(_visible.Sum(r => r.DebitBase) == _visible.Sum(r => r.CreditBase) ? Color.Default : Color.Warning)">
+                    <b>@((_visible.Sum(r => r.DebitBase) - _visible.Sum(r => r.CreditBase)).ToString("N2"))</b>
+                </MudText>
+            </div>
+        }
+    </div>
+    @if (_budgetView && _visible.Any(r => r.JEStatus == "Draft"))
+    {
+        <MudText Typo="Typo.caption" Class="mt-1">The totals include draft entries. Choose Status = Posted to see only what is in the books.</MudText>
+    }
+</MudPaper>
+
+@* The table scrolls inside a box that fits the window, so its last row and the pager are always in reach;
+   the header stays fixed while scrolling. See .je-sheet in wwwroot/css/erb-theme.css. *@
+<MudTable Items="_visible" Dense="true" Hover="true" Loading="_loading" Breakpoint="Breakpoint.None" FixedHeader="true"
+          Class="je-sheet" RowsPerPage="50"
+          OnRowClick="(TableRowClickEventArgs<JeSheetRow> e) => Open(e.Item)">
+    <HeaderContent>
+        @if (_budgetView)
+        {
+            <MudTh>Entry</MudTh>
+            <MudTh>Date</MudTh>
+            <MudTh>Status</MudTh>
+            <MudTh>Project</MudTh>
+            <MudTh>Budget line</MudTh>
+            <MudTh>Office</MudTh>
+            <MudTh>Account</MudTh>
+            <MudTh>Description</MudTh>
+            <MudTh>Source</MudTh>
+            <MudTh>Cur.</MudTh>
+            <MudTh Style="text-align:right;">Amount</MudTh>
+            <MudTh Style="text-align:right;">Rate</MudTh>
+            <MudTh Style="text-align:right;">Amount (@_baseCurrency)</MudTh>
+            <MudTh Style="text-align:right;">Approved</MudTh>
+            <MudTh Style="text-align:right;">Committed</MudTh>
+            <MudTh Style="text-align:right;">Spent</MudTh>
+            <MudTh Style="text-align:right;">Available</MudTh>
+        }
+        else
+        {
+            <MudTh>Entry</MudTh>
+            <MudTh>Date</MudTh>
+            <MudTh>Type</MudTh>
+            <MudTh>Status</MudTh>
+            <MudTh>Line</MudTh>
+            <MudTh>Account</MudTh>
+            <MudTh>Description</MudTh>
+            <MudTh>Project</MudTh>
+            <MudTh>Budget line</MudTh>
+            <MudTh>Office</MudTh>
+            <MudTh>Payee</MudTh>
+            <MudTh>Source</MudTh>
+            <MudTh>Cur.</MudTh>
+            <MudTh Style="text-align:right;">Debit</MudTh>
+            <MudTh Style="text-align:right;">Credit</MudTh>
+            <MudTh Style="text-align:right;">Rate</MudTh>
+            <MudTh Style="text-align:right;">Debit (@_baseCurrency)</MudTh>
+            <MudTh Style="text-align:right;">Credit (@_baseCurrency)</MudTh>
+        }
+    </HeaderContent>
+    <RowTemplate Context="r">
+        @if (_budgetView)
+        {
+            <MudTd DataLabel="Entry" Style="white-space:nowrap;">@r.JENumber</MudTd>
+            <MudTd DataLabel="Date" Style="white-space:nowrap;">@r.EntryDate.ToString("yyyy-MM-dd")</MudTd>
+            <MudTd DataLabel="Status"><StatusChip Status="@r.JEStatus" /></MudTd>
+            <MudTd DataLabel="Project" Style="white-space:nowrap;">@r.ProjectCode</MudTd>
+            <MudTd DataLabel="Budget line">@r.BudgetCode@(string.IsNullOrWhiteSpace(r.BudgetDescription) ? "" : " - " + r.BudgetDescription)</MudTd>
+            <MudTd DataLabel="Office">@r.LocationName</MudTd>
+            <MudTd DataLabel="Account" Style="white-space:nowrap;">@r.AccountCode @r.AccountName</MudTd>
+            <MudTd DataLabel="Description">@r.Description</MudTd>
+            <MudTd DataLabel="Source" Style="white-space:nowrap;">@r.SourceNumber</MudTd>
+            <MudTd DataLabel="Cur.">@r.Currency</MudTd>
+            <MudTd DataLabel="Amount" Style="text-align:right; white-space:nowrap;">@r.Net.ToString("N2")</MudTd>
+            <MudTd DataLabel="Rate" Style="text-align:right;">@r.ExchangeRate.ToString("0.######")</MudTd>
+            <MudTd DataLabel="Amount base" Style="text-align:right; white-space:nowrap;">@r.NetBase.ToString("N2")</MudTd>
+            <MudTd DataLabel="Approved" Style="text-align:right; white-space:nowrap;">@r.BudgetApproved.ToString("N2")</MudTd>
+            <MudTd DataLabel="Committed" Style="text-align:right; white-space:nowrap;">@r.BudgetCommitted.ToString("N2")</MudTd>
+            <MudTd DataLabel="Spent" Style="text-align:right; white-space:nowrap;">@r.BudgetSpent.ToString("N2")</MudTd>
+            <MudTd DataLabel="Available" Style="text-align:right; white-space:nowrap;">@r.BudgetAvailable.ToString("N2")</MudTd>
+        }
+        else
+        {
+            <MudTd DataLabel="Entry" Style="white-space:nowrap;">@r.JENumber</MudTd>
+            <MudTd DataLabel="Date" Style="white-space:nowrap;">@r.EntryDate.ToString("yyyy-MM-dd")</MudTd>
+            <MudTd DataLabel="Type">@r.JEType</MudTd>
+            <MudTd DataLabel="Status"><StatusChip Status="@r.JEStatus" /></MudTd>
+            <MudTd DataLabel="Line">@r.LineNumber</MudTd>
+            <MudTd DataLabel="Account" Style="white-space:nowrap;">@r.AccountCode @r.AccountName</MudTd>
+            <MudTd DataLabel="Description">@r.Description</MudTd>
+            <MudTd DataLabel="Project" Style="white-space:nowrap;">@r.ProjectCode</MudTd>
+            <MudTd DataLabel="Budget line">@r.BudgetCode</MudTd>
+            <MudTd DataLabel="Office">@r.LocationName</MudTd>
+            <MudTd DataLabel="Payee">@r.Payee</MudTd>
+            <MudTd DataLabel="Source" Style="white-space:nowrap;">@r.SourceNumber</MudTd>
+            <MudTd DataLabel="Cur.">@r.Currency</MudTd>
+            <MudTd DataLabel="Debit" Style="text-align:right; white-space:nowrap;">@(r.Debit == 0 ? "" : r.Debit.ToString("N2"))</MudTd>
+            <MudTd DataLabel="Credit" Style="text-align:right; white-space:nowrap;">@(r.Credit == 0 ? "" : r.Credit.ToString("N2"))</MudTd>
+            <MudTd DataLabel="Rate" Style="text-align:right;">@r.ExchangeRate.ToString("0.######")</MudTd>
+            <MudTd DataLabel="Debit base" Style="text-align:right; white-space:nowrap;">@(r.DebitBase == 0 ? "" : r.DebitBase.ToString("N2"))</MudTd>
+            <MudTd DataLabel="Credit base" Style="text-align:right; white-space:nowrap;">@(r.CreditBase == 0 ? "" : r.CreditBase.ToString("N2"))</MudTd>
+        }
+    </RowTemplate>
+    <NoRecordsContent><MudText>No journal lines found.</MudText></NoRecordsContent>
+    <PagerContent><MudTablePager Class="no-print" PageSizeOptions="new[] { 25, 50, 100, 250 }" /></PagerContent>
+</MudTable>
+</div>
+
+@code {
+    private List<JeSheetRow> _rows = new();
+    private List<JeSheetRow> _visible = new();
+    private List<SheetOption> _projects = new();
+    private List<OfficeOption> _branches = new();
+    private OfficeView? _view;
+    private string _status = "";
+    private string _type = "";
+    private DateOnly? _from;
+    private DateOnly? _to;
+    private int _projectId;
+    private int _office = Offices.AllOffices;
+    private string _search = "";
+    private bool _budgetView;
+    private bool _truncated;
+    private bool _loading = true;
+    private string _baseCurrency = "USD";
+
+    /// <summary>A finance officer limited to one location.</summary>
+    private bool Limited => _view is { Fixed: true };
+
+    protected override async Task OnPageInitializedAsync()
+    {
+        _baseCurrency = (await Accounting.GetSettingsAsync())?.BaseCurrency.Trim() ?? "USD";
+        _projects = await Sheet.GetProjectsAsync();
+        _view = await OfficeReports.GetViewAsync(CurrentUserId, _office);
+        if (!_view.Fixed) _branches = await OfficeReports.GetBranchesAsync();
+        await LoadAsync();
+    }
+
+    private JeSheetFilter Filter(bool includeSearch) => new(
+        string.IsNullOrEmpty(_status) ? null : _status,
+        string.IsNullOrEmpty(_type) ? null : _type,
+        _from, _to, _projectId > 0 ? _projectId : null, _office,
+        includeSearch && !string.IsNullOrWhiteSpace(_search) ? _search : null,
+        _budgetView);
+
+    private async Task LoadAsync()
+    {
+        _loading = true;
+        var result = await Sheet.GetAsync(Filter(includeSearch: false), CurrentUserId);
+        _rows = result.Rows;
+        _truncated = result.Truncated;
+        ApplySearch();
+        _loading = false;
+    }
+
+    private void ApplySearch() =>
+        _visible = string.IsNullOrWhiteSpace(_search) ? _rows : _rows.Where(r => JournalSheetService.Matches(r, _search)).ToList();
+
+    private async Task OnFilterAsync(Action apply)
+    {
+        apply();
+        await LoadAsync();
+    }
+
+    private async Task SetViewAsync(bool budgetView)
+    {
+        if (_budgetView == budgetView) return;
+        _budgetView = budgetView;
+        await LoadAsync();
+    }
+
+    private void OnSearch(string text)
+    {
+        _search = text ?? "";
+        ApplySearch();
+    }
+
+    private void Open(JeSheetRow? row)
+    {
+        // the journal entry pages are the main office's
+        if (row is not null && !Limited) Nav.NavigateTo($"/journal/{row.JEId}");
+    }
+
+    private async Task PrintAsync() => await JS.InvokeVoidAsync("print");
+
+    private string CsvUrl
+    {
+        get
+        {
+            var query = new List<string>();
+            if (_budgetView) query.Add("view=budget");
+            if (!string.IsNullOrEmpty(_status)) query.Add("status=" + Uri.EscapeDataString(_status));
+            if (!string.IsNullOrEmpty(_type)) query.Add("type=" + Uri.EscapeDataString(_type));
+            if (_from is DateOnly f) query.Add("fromDate=" + f.ToString("yyyy-MM-dd"));
+            if (_to is DateOnly t) query.Add("toDate=" + t.ToString("yyyy-MM-dd"));
+            if (_projectId > 0) query.Add($"projectId={_projectId}");
+            if (_office != Offices.AllOffices) query.Add($"office={_office}");
+            if (!string.IsNullOrWhiteSpace(_search)) query.Add("q=" + Uri.EscapeDataString(_search));
+            return "/reports/journal-lines.csv" + (query.Count == 0 ? "" : "?" + string.Join("&", query));
+        }
+    }
+}

@@ -1,0 +1,15 @@
+@* Quantities beyond what was asked for or ordered. A warning only: nothing is blocked. *@
+@if (Warnings.Any())
+{
+    <MudAlert Severity="Severity.Warning" Class="mb-3">
+        <b>Quantity warning</b> (you can still continue)
+        @foreach (var w in Warnings)
+        {
+            <div>@w</div>
+        }
+    </MudAlert>
+}
+
+@code {
+    [Parameter, EditorRequired] public IEnumerable<string> Warnings { get; set; } = [];
+}

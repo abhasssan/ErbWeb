@@ -1,0 +1,19 @@
+@* The values of a payroll month, for a new month and on the month's own page. *@
+<MudGrid>
+    @if (ChooseMonth)
+    {
+        <MudItem xs="12" sm="3"><MudText Typo="Typo.caption">Month</MudText><InputDate Type="InputDateType.Month" @bind-Value="Month.MonthStart" class="date-input" aria-label="Month" /></MudItem>
+    }
+    <MudItem xs="12" sm="3">
+        <MudNumericField T="decimal" @bind-Value="Month.ExchangeRate" Min="0m" HideSpinButtons="true" Format="0.######" Disabled="Disabled" Label="@($"{BaseCurrency} for 1 {Month.Currency.Trim()}")" />
+    </MudItem>
+    <MudItem xs="12" sm="3"><MudNumericField T="decimal" @bind-Value="Month.Nissab" Min="0m" HideSpinButtons="true" Format="N2" Disabled="Disabled" Label="@($"Zakat nissab ({BaseCurrency})")" /></MudItem>
+    <MudItem xs="12" sm="3"><MudNumericField T="decimal" @bind-Value="Month.BasicNeeds" Min="0m" HideSpinButtons="true" Format="N2" Disabled="Disabled" Label="@($"Basic needs for zakat ({BaseCurrency})")" /></MudItem>
+</MudGrid>
+
+@code {
+    [Parameter, EditorRequired] public PayrollMonth Month { get; set; } = null!;
+    [Parameter] public string BaseCurrency { get; set; } = "";
+    [Parameter] public bool ChooseMonth { get; set; }
+    [Parameter] public bool Disabled { get; set; }
+}

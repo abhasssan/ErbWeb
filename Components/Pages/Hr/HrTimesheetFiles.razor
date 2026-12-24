@@ -1,0 +1,173 @@
+@page "/hr/timesheets/files"
+@attribute [Authorize(Policy = AppPages.View + AppPages.HrTimesheets)]
+@inherits ErbPageBase
+@inject TimesheetService Sheets
+@inject PrintJobs Jobs
+@inject SchemaStatus Schema
+@inject ISnackbar Snackbar
+
+<PageTitle>Timesheet files</PageTitle>
+
+<div class="d-flex align-center flex-wrap mb-1" style="gap:8px;">
+    <PageHeading Icon="PageIcons.HrTimesheets">Timesheet files <span class="trk-ar" lang="ar" dir="rtl">مرفقات كشوف ساعات العمل</span></PageHeading>
+    <MudSpacer />
+    <MudButton Href="@($"/hr/timesheets?month={_month:yyyy-MM}")" StartIcon="@Icons.Material.Filled.ArrowBack">All timesheets</MudButton>
+</div>
+<MudText Typo="Typo.body2" Class="mb-3">Print the signed timesheets or the leave papers of a month together, and see whose are missing.</MudText>
+
+@if (!_ready)
+{
+    <MudAlert Severity="Severity.Error">@HrSchema.TimesheetMessage</MudAlert>
+    return;
+}
+
+<MudPaper Class="pa-3 mb-3 d-flex align-center flex-wrap" Style="gap:12px;">
+    <MudIconButton Icon="@Icons.Material.Filled.ChevronLeft" Size="Size.Small" OnClick="() => MoveAsync(-1)" title="Previous month" />
+    <div style="width:180px;"><InputDate Type="InputDateType.Month" @bind-Value="_month" @bind-Value:after="LoadAsync" class="date-input" /></div>
+    <MudIconButton Icon="@Icons.Material.Filled.ChevronRight" Size="Size.Small" OnClick="() => MoveAsync(1)" title="Next month" />
+    <div style="width:200px;">
+        <MudSelect T="string" Value="_type" ValueChanged="v => { _type = v; Reset(); }" Label="Type of file">
+            @foreach (var t in TimesheetService.FileTypes) { <MudSelectItem T="string" Value="@t.Code">@t.Label</MudSelectItem> }
+            <MudSelectItem T="string" Value="@All">All types</MudSelectItem>
+        </MudSelect>
+    </div>
+    <div style="width:240px;">
+        <MudSelect T="int" Value="_employee" ValueChanged="v => { _employee = v; Reset(); }" Label="Employee">
+            <MudSelectItem T="int" Value="0">All employees</MudSelectItem>
+            @foreach (var r in _rows) { <MudSelectItem T="int" Value="@r.UserId">@r.Name</MudSelectItem> }
+        </MudSelect>
+    </div>
+    <MudSpacer />
+    <MudButton Variant="Variant.Filled" Color="Color.Primary" StartIcon="@Icons.Material.Filled.Print" OnClick="PrepareAsync" Disabled="@(_busy || Chosen.Count == 0)">
+        @(_busy ? "Preparing..." : $"Prepare for printing ({Chosen.Count})")
+    </MudButton>
+</MudPaper>
+
+@if (_print is not null)
+{
+    <MudAlert Severity="Severity.Success" Class="mb-3">
+        @_print.Files file(s) are in one PDF of @_print.Pages page(s).
+        <MudButton Variant="Variant.Filled" Color="Color.Success" Size="Size.Small" Class="ml-3" Href="@($"/hr-timesheets/print/{_print.Id}")" Target="_blank" StartIcon="@Icons.Material.Filled.OpenInNew">Open to print</MudButton>
+    </MudAlert>
+    @if (_print.Problems.Count > 0)
+    {
+        <MudAlert Severity="Severity.Warning" Class="mb-3"><b>Not in the PDF</b>@foreach (var p in _print.Problems) { <div>@p</div> }</MudAlert>
+    }
+}
+
+@if (_loading) { <MudProgressLinear Indeterminate="true" Class="mb-3" /> }
+else
+{
+    <MudPaper Class="pa-4 mb-3">
+        <MudText Typo="Typo.h6" Class="mb-2">Files to print</MudText>
+        @if (WithFiles.Count == 0) { <MudText Typo="Typo.body2">There are no files of this type in this month.</MudText> }
+        else
+        {
+            <MudSimpleTable Dense="true" Hover="true">
+                <thead><tr><th style="width:48px;"><input type="checkbox" aria-label="All files" checked="@(Chosen.Count == Shown.Count())" @onchange="ToggleAll" /></th><th>Employee</th><th>Office</th><th>Type</th><th>File</th><th>Added</th></tr></thead>
+                <tbody>
+                    @foreach (var (r, f) in Shown)
+                    {
+                        <tr @key="f.FileId">
+                            <td><input type="checkbox" aria-label="@($"{r.Name} {f.Name}")" checked="@(!_off.Contains(f.FileId))" @onchange="() => Toggle(f.FileId)" /></td>
+                            <td>@r.Name (@r.Code)</td>
+                            <td>@r.Office</td>
+                            <td>@TimesheetService.FileTypeLabel(f.Type)</td>
+                            <td><MudLink Href="@($"/hr-timesheets/files/{f.FileId}")" Target="_blank">@f.Name</MudLink></td>
+                            <td>@f.UploadedAt.ToString("yyyy-MM-dd")@(f.UploadedBy is null ? "" : $", {f.UploadedBy}")</td>
+                        </tr>
+                    }
+                </tbody>
+            </MudSimpleTable>
+        }
+    </MudPaper>
+
+    @if (_type == TimesheetService.Signed)
+    {
+        <MudPaper Class="pa-4 mb-3">
+            <MudText Typo="Typo.h6" Class="mb-2">Without a signed timesheet (@Missing.Count)</MudText>
+            @if (Missing.Count == 0) { <MudText Typo="Typo.body2">Everybody has a signed timesheet for this month.</MudText> }
+            else
+            {
+                <MudSimpleTable Dense="true" Hover="true">
+                    <thead><tr><th>Employee</th><th>Office</th><th>Timesheet</th></tr></thead>
+                    <tbody>
+                        @foreach (var r in Missing)
+                        {
+                            <tr @key="r.UserId">
+                                <td>@if (r.Status == "NotStarted") { @($"{r.Name} ({r.Code})") } else { <MudLink Href="@($"/hr/timesheets/{r.UserId}/{_month.Year}/{_month.Month}")">@r.Name (@r.Code)</MudLink> }</td>
+                                <td>@r.Office</td>
+                                <td><StatusChip Status="@r.Status" /></td>
+                            </tr>
+                        }
+                    </tbody>
+                </MudSimpleTable>
+            }
+        </MudPaper>
+    }
+}
+
+@code {
+    private const string All = "All";
+    private List<MonthFiles> _rows = new();
+    private DateOnly _month = new(DateTime.Today.Year, DateTime.Today.Month, 1);
+    private string _type = TimesheetService.Signed;
+    private int _employee;
+    private HashSet<int> _off = new();
+    private PrintResult? _print;
+    private bool _ready;
+    private bool _loading = true;
+    private bool _busy;
+
+    [SupplyParameterFromQuery(Name = "month")] public string? MonthFromQuery { get; set; }
+
+    private IEnumerable<MonthFiles> People => _rows.Where(r => _employee == 0 || r.UserId == _employee);
+    private IEnumerable<(MonthFiles Row, TimesheetFileView File)> Shown => People.SelectMany(r => r.Files.Where(f => _type == All || f.Type == _type).Select(f => (r, f)));
+    private List<MonthFiles> WithFiles => Shown.Select(s => s.Row).Distinct().ToList();
+    private List<int> Chosen => Shown.Where(s => !_off.Contains(s.File.FileId)).Select(s => s.File.FileId).ToList();
+    private List<MonthFiles> Missing => People.Where(r => r.Files.All(f => f.Type != TimesheetService.Signed)).ToList();
+
+    protected override async Task OnPageInitializedAsync()
+    {
+        _ready = Schema.TimesheetsReady();
+        if (!_ready) return;
+        if (DateOnly.TryParseExact(MonthFromQuery ?? "", "yyyy-MM", out var m)) _month = m;
+        await LoadAsync();
+    }
+
+    private Task MoveAsync(int by)
+    {
+        _month = _month.AddMonths(by);
+        return LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        _loading = true;
+        Reset();
+        _rows = await Sheets.GetMonthFilesAsync(_month.Year, _month.Month, CurrentUserId);
+        if (_rows.All(r => r.UserId != _employee)) _employee = 0;
+        _loading = false;
+    }
+
+    private void Reset() { _off.Clear(); _print = null; }
+    private void Toggle(int id) { if (!_off.Remove(id)) _off.Add(id); _print = null; }
+
+    private void ToggleAll()
+    {
+        if (Chosen.Count == Shown.Count()) _off = Shown.Select(s => s.File.FileId).ToHashSet(); else _off.Clear();
+        _print = null;
+    }
+
+    private async Task PrepareAsync()
+    {
+        if (_busy) return;
+        _busy = true;
+        try
+        {
+            (_print, var error) = await Sheets.BuildPrintAsync(Chosen, Jobs, CurrentUserId);
+            if (error is not null) Snackbar.Add(error, Severity.Error);
+        }
+        finally { _busy = false; }
+    }
+}

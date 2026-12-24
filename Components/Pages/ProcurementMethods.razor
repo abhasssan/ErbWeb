@@ -1,0 +1,113 @@
+@page "/admin/procurement-methods"
+@attribute [Authorize(Roles = "Administrator")]
+@inherits ErbPageBase
+@inject PurchasingService Purchasing
+@inject ISnackbar Snackbar
+
+<PageTitle>Procurement methods</PageTitle>
+
+<PageHeading Icon="PageIcons.ProcurementMethods" Class="mb-1">Procurement methods</PageHeading>
+<MudText Typo="Typo.body2" Class="mb-2">
+    The amount range each procurement method is meant for, compared with the purchase order total (with tax). The limits are in
+    the base currency (@(_baseCurrency)); an order in another currency is converted with the exchange rates of its budget lines.
+    Leave a limit empty for no limit. The highest amount itself is still within the limit.
+</MudText>
+<MudText Typo="Typo.body2" Class="mb-4">
+    An order outside the limits of its method is not blocked: the preparer sees a warning while editing and submitting, the warning
+    is recorded in the approval trail, and every approver sees it on the order and in their task.
+</MudText>
+
+@if (!_canChange)
+{
+    <MudAlert Severity="Severity.Info" Class="mb-3">Only the main office can change the limits. You can read them here.</MudAlert>
+}
+
+<MudTable Items="_rows" Dense="true" Hover="true" Loading="_loading" Breakpoint="Breakpoint.None">
+    <HeaderContent>
+        <MudTh>Method</MudTh>
+        <MudTh Style="text-align:right;">Min. quotations</MudTh>
+        <MudTh>Active</MudTh>
+        <MudTh Style="width:190px;">Lowest amount (@_baseCurrency)</MudTh>
+        <MudTh Style="width:190px;">Highest amount (@_baseCurrency)</MudTh>
+        <MudTh>Limit</MudTh>
+        <MudTh></MudTh>
+    </HeaderContent>
+    <RowTemplate Context="r">
+        <MudTd DataLabel="Method">@r.Name</MudTd>
+        <MudTd DataLabel="Min. quotations" Style="text-align:right;">@r.MinQuotations</MudTd>
+        <MudTd DataLabel="Active">@(r.IsActive ? "Yes" : "No")</MudTd>
+        <MudTd DataLabel="Lowest amount">
+            <MudNumericField T="decimal?" @bind-Value="r.Min" Format="N2" HideSpinButtons="true" Clearable="true" Margin="Margin.Dense"
+                             Placeholder="No lower limit" ReadOnly="!_canChange" Min="0" />
+        </MudTd>
+        <MudTd DataLabel="Highest amount">
+            <MudNumericField T="decimal?" @bind-Value="r.Max" Format="N2" HideSpinButtons="true" Clearable="true" Margin="Margin.Dense"
+                             Placeholder="No upper limit" ReadOnly="!_canChange" Min="0" />
+        </MudTd>
+        <MudTd DataLabel="Limit">@(ProcurementLimits.RangeText(r.Min, r.Max, _baseCurrency) ?? "No limit")</MudTd>
+        <MudTd Style="text-align:right; white-space:nowrap;">
+            @if (_canChange)
+            {
+                <MudButton Size="Size.Small" Variant="Variant.Filled" Color="Color.Primary" Disabled="@(_busy || !r.Changed)"
+                           OnClick="() => SaveAsync(r)">Save</MudButton>
+            }
+        </MudTd>
+    </RowTemplate>
+    <NoRecordsContent><MudText>No procurement methods yet.</MudText></NoRecordsContent>
+</MudTable>
+
+@code {
+    private sealed class MethodRow
+    {
+        public int Id { get; init; }
+        public string Name { get; init; } = "";
+        public byte MinQuotations { get; init; }
+        public bool IsActive { get; init; }
+        public decimal? Min { get; set; }
+        public decimal? Max { get; set; }
+        public decimal? SavedMin { get; set; }
+        public decimal? SavedMax { get; set; }
+        public bool Changed => Min != SavedMin || Max != SavedMax;
+    }
+
+    private List<MethodRow> _rows = new();
+    private string _baseCurrency = "";
+    private bool _canChange;
+    private bool _loading = true;
+    private bool _busy;
+
+    protected override async Task OnPageInitializedAsync()
+    {
+        _canChange = await InMainOfficeAsync();
+        _baseCurrency = await Purchasing.GetBaseCurrencyAsync();
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        _loading = true;
+        _rows = (await Purchasing.GetAllMethodsAsync()).Select(m => new MethodRow
+        {
+            Id = m.MethodId, Name = m.MethodName, MinQuotations = m.MinQuotations, IsActive = m.IsActive,
+            Min = m.MinAmount, Max = m.MaxAmount, SavedMin = m.MinAmount, SavedMax = m.MaxAmount
+        }).ToList();
+        _loading = false;
+    }
+
+    private async Task SaveAsync(MethodRow r)
+    {
+        _busy = true;
+        try
+        {
+            var result = await Purchasing.SaveMethodLimitsAsync(r.Id, r.Min, r.Max, CurrentUserId);
+            if (!result.Ok) { Snackbar.Add(result.Error!, Severity.Error); return; }
+            Snackbar.Add($"Limits of \"{r.Name}\" saved.", Severity.Success);
+            // other rows keep what was typed in them and not saved yet
+            var unsaved = _rows.Where(x => x.Id != r.Id && x.Changed).ToDictionary(x => x.Id, x => (x.Min, x.Max));
+            await LoadAsync();
+            foreach (var row in _rows)
+                if (unsaved.TryGetValue(row.Id, out var typed)) (row.Min, row.Max) = typed;
+        }
+        finally { _busy = false; }
+    }
+}

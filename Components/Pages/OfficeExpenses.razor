@@ -1,0 +1,160 @@
+﻿@page "/reports/office-expenses"
+@attribute [Authorize(Policy = AppPages.View + AppPages.OfficeExpenses)]
+@inherits ErbPageBase
+@inject OfficeReportService Reports
+@inject IJSRuntime JS
+
+<PageTitle>Office expenses</PageTitle>
+
+<PageHeading Icon="PageIcons.OfficeExpenses" Class="mb-1">Office expenses</PageHeading>
+<MudText Typo="Typo.body2" Class="mb-3">
+    Expenses from posted journal entries, by the office on each line. A payment appears here after the main office posts its journal entry.
+</MudText>
+
+<MudPaper Class="pa-3 mb-3 no-print">
+    <MudGrid>
+        <MudItem xs="12" sm="6" md="3">
+            @if (_view is { Fixed: true })
+            {
+                <MudTextField T="string" Value="@_view.Name" Label="Office" ReadOnly="true" />
+            }
+            else
+            {
+                <MudSelect T="int" Value="_office" ValueChanged="v => OnFilterAsync(() => _office = v)" Label="Office">
+                    <MudSelectItem T="int" Value="@Offices.AllOffices">All offices</MudSelectItem>
+                    <MudSelectItem T="int" Value="@Offices.MainOffice">@Offices.MainName</MudSelectItem>
+                    @foreach (var o in _branches)
+                    {
+                        <MudSelectItem T="int" Value="@o.Id">@o.Name</MudSelectItem>
+                    }
+                </MudSelect>
+            }
+        </MudItem>
+        <MudItem xs="12" sm="6" md="3">
+            <MudSelect T="int" Value="_projectId" ValueChanged="v => OnFilterAsync(() => _projectId = v)" Label="Project">
+                <MudSelectItem T="int" Value="0">All projects</MudSelectItem>
+                @foreach (var p in _projects)
+                {
+                    <MudSelectItem T="int" Value="@p.Id">@p.Label</MudSelectItem>
+                }
+            </MudSelect>
+        </MudItem>
+        <MudItem xs="6" md="2">
+            <MudText Typo="Typo.caption">From</MudText>
+            <InputDate TValue="DateOnly" Value="_from" ValueChanged="v => OnFilterAsync(() => _from = v)" ValueExpression="() => _from" class="date-input" />
+        </MudItem>
+        <MudItem xs="6" md="2">
+            <MudText Typo="Typo.caption">To</MudText>
+            <InputDate TValue="DateOnly" Value="_to" ValueChanged="v => OnFilterAsync(() => _to = v)" ValueExpression="() => _to" class="date-input" />
+        </MudItem>
+        <MudItem xs="12" md="2" Class="d-flex align-center justify-end">
+            <MudButton Variant="Variant.Outlined" Href="@CsvUrl" data-enhance-nav="false" StartIcon="@Icons.Material.Filled.Download" Class="mr-2">CSV</MudButton>
+            <MudButton Variant="Variant.Outlined" OnClick="PrintAsync" StartIcon="@Icons.Material.Filled.Print">Print</MudButton>
+        </MudItem>
+    </MudGrid>
+</MudPaper>
+
+@if (_loading || _report is null)
+{
+    <MudProgressLinear Indeterminate="true" />
+}
+else if (!_report.Allowed)
+{
+    <MudAlert Severity="Severity.Warning">Only finance officers and administrators can read this report.</MudAlert>
+}
+else
+{
+    <PaperSheet Landscape="true" Title="Office expenses" TitleAr="مصروفات المكاتب" FooterText="Office expenses"
+                Period="@($"{_report.OfficeName}{(_projectId > 0 ? " · " + _projects.FirstOrDefault(p => p.Id == _projectId).Label : "")} · {_from:yyyy-MM-dd} to {_to:yyyy-MM-dd}")">
+    <MudPaper Class="pa-3 mb-3 paper-box" Style="display:inline-block; min-width:260px;">
+        <MudText Typo="Typo.caption">Total expenses · @_report.OfficeName · @_from.ToString("yyyy-MM-dd") to @_to.ToString("yyyy-MM-dd")</MudText>
+        <MudText Typo="Typo.h6">@_report.TotalBase.ToString("N2") @_report.BaseCurrency</MudText>
+    </MudPaper>
+
+    <MudGrid Class="mb-3">
+        <MudItem xs="12" md="6"><ExpenseSummary Title="By month" Label="Month" Currency="@_report.BaseCurrency" Groups="_report.ByMonth" /></MudItem>
+        <MudItem xs="12" md="6"><ExpenseSummary Title="By expense account" Label="Account" Currency="@_report.BaseCurrency" Groups="_report.ByAccount" /></MudItem>
+        <MudItem xs="12" md="6"><ExpenseSummary Title="By project and budget line" Label="Budget line" Currency="@_report.BaseCurrency" Groups="_report.ByBudgetLine" /></MudItem>
+        <MudItem xs="12" md="6"><ExpenseSummary Title="By supplier" Label="Supplier" Currency="@_report.BaseCurrency" Groups="_report.BySupplier" /></MudItem>
+        @if (!_report.OfficeFixed && _office == Offices.AllOffices)
+        {
+            <MudItem xs="12" md="6"><ExpenseSummary Title="By office" Label="Office" Currency="@_report.BaseCurrency" Groups="_report.ByOffice" /></MudItem>
+        }
+    </MudGrid>
+
+    <MudText Typo="Typo.h6" Class="mb-2 paper-section-title">Line details</MudText>
+    <div style="overflow-x:auto;">
+        <MudTable Items="_report.Lines" Dense="true" Hover="true" Breakpoint="Breakpoint.None" Style="min-width:1300px;" RowsPerPage="50">
+            <HeaderContent>
+                <MudTh>Date</MudTh>
+                <MudTh>Entry</MudTh>
+                <MudTh>Office</MudTh>
+                <MudTh>Account</MudTh>
+                <MudTh>Budget line</MudTh>
+                <MudTh>Description</MudTh>
+                <MudTh>Supplier / employee</MudTh>
+                <MudTh>Source</MudTh>
+                <MudTh>Cur.</MudTh>
+                <MudTh Style="text-align:right;">Amount</MudTh>
+                <MudTh Style="text-align:right;">Amount (@_report.BaseCurrency)</MudTh>
+            </HeaderContent>
+            <RowTemplate Context="l">
+                <MudTd Style="white-space:nowrap;">@l.Date.ToString("yyyy-MM-dd")</MudTd>
+                <MudTd Style="white-space:nowrap;">@l.JENumber</MudTd>
+                <MudTd>@l.Office</MudTd>
+                <MudTd>@l.Account</MudTd>
+                <MudTd>@l.BudgetLine</MudTd>
+                <MudTd>@l.Description</MudTd>
+                <MudTd>@(l.Supplier ?? l.Employee)</MudTd>
+                <MudTd Style="white-space:nowrap;">@l.Source</MudTd>
+                <MudTd>@l.Currency</MudTd>
+                <MudTd Style="text-align:right; white-space:nowrap;">@l.Amount.ToString("N2")</MudTd>
+                <MudTd Style="text-align:right; white-space:nowrap;">@l.AmountBase.ToString("N2")</MudTd>
+            </RowTemplate>
+            <NoRecordsContent><MudText>No posted expenses in this period.</MudText></NoRecordsContent>
+            <PagerContent><MudTablePager Class="no-print" /></PagerContent>
+        </MudTable>
+    </div>
+    </PaperSheet>
+}
+
+@code {
+    private ExpenseReport? _report;
+    private OfficeView? _view;
+    private List<OfficeOption> _branches = new();
+    private List<(int Id, string Label)> _projects = new();
+    private int _office = Offices.AllOffices;
+    private int _projectId;
+    private DateOnly _from = new(DateTime.Today.Year, 1, 1);
+    private DateOnly _to = DateOnly.FromDateTime(DateTime.Today);
+    private bool _loading = true;
+
+    protected override async Task OnPageInitializedAsync()
+    {
+        _view = await Reports.GetViewAsync(CurrentUserId, _office);
+        if (!_view.Fixed) _branches = await Reports.GetBranchesAsync();
+        _projects = await Reports.GetProjectsAsync();
+        await LoadAsync();
+    }
+
+    private ExpenseReportFilter Filter => new(_from, _to, _projectId > 0 ? _projectId : null, _office);
+
+    private async Task LoadAsync()
+    {
+        _loading = true;
+        _report = await Reports.GetExpensesAsync(Filter, CurrentUserId);
+        _loading = false;
+    }
+
+    private async Task OnFilterAsync(Action apply)
+    {
+        apply();
+        await LoadAsync();
+    }
+
+    private string CsvUrl =>
+        $"/reports/office-expenses.csv?fromDate={_from:yyyy-MM-dd}&toDate={_to:yyyy-MM-dd}&office={_office}" +
+        (_projectId > 0 ? $"&projectId={_projectId}" : "");
+
+    private async Task PrintAsync() => await JS.InvokeVoidAsync("print");
+}

@@ -1,0 +1,170 @@
+@page "/stock/items"
+@attribute [Authorize(Policy = AppPages.View + AppPages.StockItems)]
+@inherits ErbPageBase
+@inject StockService Stock
+@inject UnitService UnitSvc
+@inject ISnackbar Snackbar
+
+<PageTitle>Stock items</PageTitle>
+
+<PageHeading Icon="PageIcons.StockItems" Class="mb-1">Stock items</PageHeading>
+<MudText Typo="Typo.body2" Class="mb-4">
+    Drugs and non-medical items kept in the stores. Drugs are received with a batch number and expiry date.
+    @(_canEdit ? "" : "Only a store keeper can change this list.")
+</MudText>
+
+@if (_form is not null)
+{
+    <MudPaper Class="pa-4 mb-4">
+        <MudText Typo="Typo.h6" Class="mb-2">@(_form.StockItemId == 0 ? "New item" : "Edit item")</MudText>
+        <MudGrid>
+            <MudItem xs="12" sm="3"><MudTextField @bind-Value="_form.ItemCode" Label="Code" MaxLength="30" /></MudItem>
+            <MudItem xs="12" sm="5"><MudTextField @bind-Value="_form.ItemName" Label="Name (e.g. Paracetamol 500 mg tablets)" MaxLength="200" /></MudItem>
+            <MudItem xs="12" sm="4">
+                <MudSelect T="string" @bind-Value="_form.Category" Label="Category">
+                    @foreach (var c in StockCategories.All)
+                    {
+                        <MudSelectItem T="string" Value="@c">@StockCategories.Name(c)</MudSelectItem>
+                    }
+                </MudSelect>
+            </MudItem>
+            <MudItem xs="6" sm="3">
+                <UnitSelect @key="_form" Units="_units" Value="_form.UnitId" OldText="@_form.Unit" Label="Unit" Margin="Margin.None"
+                            ValueChanged="OnUnitChanged" />
+            </MudItem>
+            <MudItem xs="6" sm="3"><MudNumericField T="decimal" @bind-Value="_form.ReorderLevel" Label="Reorder level" Min="0m" HideSpinButtons="true" /></MudItem>
+            <MudItem xs="12" sm="4"><MudTextField @bind-Value="_form.Notes" Label="Notes" MaxLength="500" /></MudItem>
+            <MudItem xs="12" sm="2"><MudCheckBox T="bool" @bind-Value="_form.IsActive" Label="Active" Color="Color.Primary" /></MudItem>
+            <MudItem xs="12">
+                <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="SaveAsync" Disabled="_busy" Class="mr-2">Save</MudButton>
+                <MudButton OnClick="() => _form = null">Cancel</MudButton>
+            </MudItem>
+        </MudGrid>
+    </MudPaper>
+}
+
+<MudTable Items="_items" Dense="true" Hover="true" Loading="_loading" Breakpoint="Breakpoint.None" Filter="new Func<StockItem, bool>(Matches)">
+    <ToolBarContent>
+        <MudSelect T="string" @bind-Value="_category" Label="Category" Style="max-width:200px;" Class="mr-3">
+            <MudSelectItem T="string" Value="@("")">All</MudSelectItem>
+            @foreach (var c in StockCategories.All)
+            {
+                <MudSelectItem T="string" Value="@c">@StockCategories.Name(c)</MudSelectItem>
+            }
+        </MudSelect>
+        <MudSpacer />
+        <MudTextField @bind-Value="_search" Placeholder="Search" Immediate="true" Adornment="Adornment.Start"
+                      AdornmentIcon="@Icons.Material.Filled.Search" AdornmentColor="Color.Primary" Class="mt-0 mr-3" />
+        @if (_canEdit)
+        {
+            <MudButton Variant="Variant.Filled" Color="Color.Primary" StartIcon="@Icons.Material.Filled.Add" OnClick="New">New item</MudButton>
+        }
+    </ToolBarContent>
+    <HeaderContent>
+        <MudTh>Code</MudTh>
+        <MudTh>Name</MudTh>
+        <MudTh>Category</MudTh>
+        <MudTh>Unit</MudTh>
+        <MudTh Style="text-align:right;">Reorder level</MudTh>
+        <MudTh>Active</MudTh>
+        <MudTh>Notes</MudTh>
+        @if (_canEdit) { <MudTh></MudTh> }
+    </HeaderContent>
+    <RowTemplate Context="i">
+        <MudTd DataLabel="Code">@i.ItemCode</MudTd>
+        <MudTd DataLabel="Name">@i.ItemName</MudTd>
+        <MudTd DataLabel="Category">@StockCategories.Name(i.Category)</MudTd>
+        <MudTd DataLabel="Unit">@i.Unit</MudTd>
+        <MudTd DataLabel="Reorder level" Style="text-align:right;">@i.ReorderLevel.ToString("0.###")</MudTd>
+        <MudTd DataLabel="Active">@(i.IsActive ? "Yes" : "No")</MudTd>
+        <MudTd DataLabel="Notes">@i.Notes</MudTd>
+        @if (_canEdit)
+        {
+            <MudTd Style="text-align:right; white-space:nowrap;">
+                @if (_confirmDeleteId == i.StockItemId)
+                {
+                    <MudButton Size="Size.Small" Color="Color.Error" Variant="Variant.Filled" OnClick="() => DeleteAsync(i.StockItemId)">Confirm delete</MudButton>
+                    <MudButton Size="Size.Small" OnClick="() => _confirmDeleteId = null">Keep</MudButton>
+                }
+                else
+                {
+                    <MudIconButton Icon="@Icons.Material.Filled.Edit" Color="Color.Warning" Size="Size.Small" OnClick="() => Edit(i)" />
+                    <MudIconButton Icon="@Icons.Material.Filled.Delete" Color="Color.Error" Size="Size.Small" OnClick="() => _confirmDeleteId = i.StockItemId" />
+                }
+            </MudTd>
+        }
+    </RowTemplate>
+    <NoRecordsContent><MudText>No items yet.</MudText></NoRecordsContent>
+    <PagerContent><MudTablePager /></PagerContent>
+</MudTable>
+
+@code {
+    private List<StockItem> _items = new();
+    private List<UnitOfMeasure> _units = new();
+    private StockItem? _form;
+    private string _category = "";
+    private string _search = "";
+    private bool _loading = true;
+    private bool _busy;
+    private bool _canEdit;
+    private int? _confirmDeleteId;
+
+    protected override async Task OnPageInitializedAsync()
+    {
+        _canEdit = MayEdit(AppPages.StockItems);
+        _units = await UnitSvc.GetAllAsync();
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        _loading = true;
+        _items = await Stock.GetItemsAsync();
+        _loading = false;
+    }
+
+    private bool Matches(StockItem i) =>
+        (_category == "" || i.Category == _category)
+        && (string.IsNullOrWhiteSpace(_search)
+            || i.ItemCode.Contains(_search, StringComparison.OrdinalIgnoreCase)
+            || i.ItemName.Contains(_search, StringComparison.OrdinalIgnoreCase));
+
+    private void New() => _form = new StockItem { ItemCode = "", ItemName = "", Unit = "", Category = StockCategories.Drug, IsActive = true };
+
+    private void Edit(StockItem i) => _form = new StockItem
+    {
+        StockItemId = i.StockItemId, ItemCode = i.ItemCode, ItemName = i.ItemName, Category = i.Category, Unit = i.Unit, UnitId = i.UnitId,
+        ReorderLevel = i.ReorderLevel, IsActive = i.IsActive, Notes = i.Notes, RowVersion = i.RowVersion
+    };
+
+    private void OnUnitChanged(int? unitId)
+    {
+        if (_form is null) return;
+        _form.UnitId = unitId;
+        _form.Unit = "";   // the server saves the chosen unit's name
+    }
+
+    private async Task SaveAsync()
+    {
+        if (_form is null) return;
+        _busy = true;
+        try
+        {
+            var result = await Stock.SaveItemAsync(_form, StockActor);
+            if (!result.Ok) { Snackbar.Add(result.Error!, Severity.Error); return; }
+            Snackbar.Add("Item saved.", Severity.Success);
+            _form = null;
+            await LoadAsync();
+        }
+        finally { _busy = false; }
+    }
+
+    private async Task DeleteAsync(int id)
+    {
+        _confirmDeleteId = null;
+        var result = await Stock.DeleteItemAsync(id, StockActor);
+        if (!result.Ok) { Snackbar.Add(result.Error!, Severity.Error); return; }
+        Snackbar.Add("Item deleted.", Severity.Success);
+        await LoadAsync();
+    }
+}

@@ -1,0 +1,19 @@
+@* Money used (the bar) against the share the plan expects by now (the dark mark). Plain HTML and CSS: wwwroot/app.css .dash-burn *@
+<div class="dash-burn" title="@($"{Burn:P0} used; the plan expects {Plan:P0} by now")">
+    <div class="@Css" style="width:@Width(Burn)"></div>
+    @if (Plan > 0)
+    {
+        <span class="plan" style="left:@Width(Plan)"></span>
+    }
+</div>
+
+@code {
+    [Parameter] public decimal Burn { get; set; }
+    [Parameter] public decimal Plan { get; set; }
+
+    /// <summary>Red above the budget, orange when well ahead of the plan or well behind it, green otherwise.</summary>
+    private string Css => Burn > 1 ? "over" : Plan > 0 && Math.Abs(Burn - Plan) > 0.20m ? "off" : "ok";
+
+    private static string Width(decimal share) =>
+        Math.Clamp(share * 100, 0, 100).ToString("0.#", System.Globalization.CultureInfo.InvariantCulture) + "%";
+}

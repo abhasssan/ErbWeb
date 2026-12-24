@@ -1,0 +1,153 @@
+@inherits ErbPageBase
+@inject IJSRuntime JS
+@* Monitoring redesign (2026-12-23): the top bar of every Monitoring page. One project picker (only the projects the user may see:
+   the page passes them from ProjectScope) and one quarter chip, both remembered per user in this browser (wwwroot/js/monitoring.js),
+   and the links between the Monitoring pages. Access stays on the server: each page checks the project again. *@
+
+<div class="mon-bar">
+    <nav class="mon-nav" aria-label="Monitoring">
+        @foreach (var (key, href, label, ar, show) in Links())
+        {
+            if (!show) continue;
+            <a class="mon-tab @(Page == key ? "on" : "")" href="@WithProject(href)" aria-current="@(Page == key ? "page" : null)">
+                @label <span class="trk-ar" lang="ar" dir="rtl">@ar</span>
+            </a>
+        }
+    </nav>
+    <div class="mon-pick">
+        @if (ShowProject)
+        {
+            @if (Projects.Count > 1 || AllowAll)
+            {
+                <select class="mon-select" aria-label="Project" @onchange="OnProjectSelected">
+                    @if (AllowAll)
+                    {
+                        <option value="0" selected="@(ProjectId == 0)">All my projects</option>
+                    }
+                    else if (ProjectId == 0)
+                    {
+                        <option value="0" selected>Choose a project</option>
+                    }
+                    @foreach (var p in Projects.Where(p => _showEnded || !ActivityTrackingService.HasEnded(p) || p.ProjectId == ProjectId))
+                    {
+                        <option value="@p.ProjectId" selected="@(p.ProjectId == ProjectId)">@p.ProjectCode - @p.ProjectName@(ActivityTrackingService.HasEnded(p) ? " (ended)" : "")</option>
+                    }
+                </select>
+                @if (Projects.Any(ActivityTrackingService.HasEnded))
+                {
+                    <label class="mon-check"><input type="checkbox" checked="@_showEnded" @onchange="e => _showEnded = e.Value is true" /> Ended projects</label>
+                }
+            }
+            else if (Projects.Count == 1)
+            {
+                <b class="mon-one">@Projects[0].ProjectCode - @Projects[0].ProjectName@(ActivityTrackingService.HasEnded(Projects[0]) ? " (ended)" : "")</b>
+            }
+        }
+        @if (ShowQuarter)
+        {
+            <span class="mon-quarter">
+                <button type="button" class="mon-q-btn" aria-label="Previous quarter" @onclick="() => MoveAsync(-1)">‹</button>
+                <span class="mon-q-txt">Q@(Quarter) @Year · weeks Sun–Thu</span>
+                <button type="button" class="mon-q-btn" aria-label="Next quarter" @onclick="() => MoveAsync(1)">›</button>
+                @if (!IsThisQuarter)
+                {
+                    <button type="button" class="mon-q-now" @onclick="ThisQuarterAsync">This quarter <span class="trk-ar" lang="ar" dir="rtl">هذا الربع</span></button>
+                }
+            </span>
+        }
+    </div>
+</div>
+
+@code {
+    /// <summary>The page shown: hub, workplan, issues, reports or archive.</summary>
+    [Parameter] public string Page { get; set; } = "";
+    /// <summary>The projects the user may see (ProjectScope), already filtered by the page.</summary>
+    [Parameter] public List<Project> Projects { get; set; } = new();
+    [Parameter] public int ProjectId { get; set; }
+    [Parameter] public EventCallback<int> ProjectIdChanged { get; set; }
+    /// <summary>The page took its project from the address (?project=): the remembered one is not used.</summary>
+    [Parameter] public bool FromAddress { get; set; }
+    /// <summary>The issues and reports pages may show every project at once.</summary>
+    [Parameter] public bool AllowAll { get; set; }
+    [Parameter] public bool ShowProject { get; set; } = true;
+    [Parameter] public bool ShowQuarter { get; set; }
+    [Parameter] public int Year { get; set; }
+    [Parameter] public int Quarter { get; set; }
+    [Parameter] public EventCallback<(int Year, int Quarter)> QuarterChanged { get; set; }
+
+    private bool _showEnded;
+    private bool _restored;
+    private string _saved = "";
+
+    private bool IsThisQuarter => Year == DateTime.Today.Year && Quarter == (DateTime.Today.Month - 1) / 3 + 1;
+
+    private IEnumerable<(string Key, string Href, string Label, string Ar, bool Show)> Links()
+    {
+        yield return ("hub", "/monitoring", "Hub", "الرئيسية", Rights.CanView(AppPages.ActivityDashboard));
+        yield return ("workplan", "/monitoring/workplan", "Workplan", "خطة العمل", Rights.CanView(AppPages.ActivityTracker) || Rights.CanView(AppPages.IndicatorTracking));
+        yield return ("issues", "/monitoring/issues", "Issues & requests", "المشكلات والطلبات", Rights.CanView(AppPages.Issues) || Rights.CanView(AppPages.MainOfficeRequests));
+        yield return ("reports", "/monitoring/reports", "Reports", "التقارير", Rights.CanView(AppPages.MyReports) || Rights.CanView(AppPages.ReportsReview));
+        yield return ("archive", "/monitoring/archive", "Archive", "الأرشيف", Rights.CanView(AppPages.ActivitySnapshots));
+    }
+
+    private string WithProject(string href) => ProjectId > 0 ? $"{href}?project={ProjectId}" : href;
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (CurrentUserId == 0) return;
+        try
+        {
+            if (!_restored)
+            {
+                _restored = true;
+                await JS.InvokeAsync<IJSObjectReference>("import", "./js/monitoring.js");   // sets window.erbMon (kept out of App.razor, so the login page is untouched)
+                // the project and quarter chosen last time, unless the address names a project
+                if (ShowProject && !FromAddress && int.TryParse(await JS.InvokeAsync<string>("erbMon.get", CurrentUserId, "project"), out var p)
+                    && p != ProjectId && (Projects.Any(x => x.ProjectId == p) || (AllowAll && p == 0)))
+                    await ProjectIdChanged.InvokeAsync(p);
+                if (ShowQuarter && await JS.InvokeAsync<string>("erbMon.get", CurrentUserId, "quarter") is { Length: > 0 } q
+                    && q.Split('-') is [var ys, var qs] && int.TryParse(ys, out var y) && int.TryParse(qs, out var qq) && qq is >= 1 and <= 4
+                    && (y != Year || qq != Quarter))
+                    await QuarterChanged.InvokeAsync((y, qq));
+                _saved = Key();
+                return;
+            }
+            var now = Key();
+            if (now != _saved)
+            {
+                _saved = now;
+                if (ShowProject && (ProjectId > 0 || AllowAll)) await JS.InvokeVoidAsync("erbMon.set", CurrentUserId, "project", ProjectId.ToString());
+                if (ShowQuarter) await JS.InvokeVoidAsync("erbMon.set", CurrentUserId, "quarter", $"{Year}-{Quarter}");
+            }
+        }
+        catch (JSException) { }          // the browser keeps nothing (private mode): the pickers still work
+        catch (InvalidOperationException) { }   // prerendering: no browser yet
+        catch (JSDisconnectedException) { }
+    }
+
+    private string Key() => $"{ProjectId}|{Year}-{Quarter}";
+
+    private async Task OnProjectSelected(ChangeEventArgs e)
+    {
+        if (!int.TryParse(e.Value?.ToString(), out var id)) return;
+        if (id != 0 && Projects.All(p => p.ProjectId != id)) return;
+        await JS.InvokeVoidAsync("erbMon.set", CurrentUserId, "project", id.ToString());
+        _saved = $"{id}|{Year}-{Quarter}";
+        await ProjectIdChanged.InvokeAsync(id);
+    }
+
+    private async Task MoveAsync(int step)
+    {
+        var q = Year * 4 + (Quarter - 1) + step;
+        await SetQuarterAsync(q / 4, q % 4 + 1);
+    }
+
+    private Task ThisQuarterAsync() => SetQuarterAsync(DateTime.Today.Year, (DateTime.Today.Month - 1) / 3 + 1);
+
+    private async Task SetQuarterAsync(int year, int quarter)
+    {
+        try { await JS.InvokeVoidAsync("erbMon.set", CurrentUserId, "quarter", $"{year}-{quarter}"); } catch (JSException) { }
+        _saved = $"{ProjectId}|{year}-{quarter}";
+        await QuarterChanged.InvokeAsync((year, quarter));
+    }
+}

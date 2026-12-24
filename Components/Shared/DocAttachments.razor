@@ -1,0 +1,93 @@
+@inherits ErbPageBase
+@inject AttachmentService Attachments
+@inject ISnackbar Snackbar
+
+<MudText Typo="Typo.h6" Class="mb-2">Attachments</MudText>
+@foreach (var f in _files)
+{
+    <div class="asset-file">
+        @if (FileStore.IsImage(f.FileName))
+        {
+            <a href="/files/@f.AttachmentId" target="_blank"><img class="asset-photo" src="/files/@f.AttachmentId" alt="@f.FileName" /></a>
+        }
+        else
+        {
+            <MudLink Href="@($"/files/{f.AttachmentId}")" Target="_blank"><MudIcon Icon="@Icons.Material.Filled.PictureAsPdf" Color="Color.Error" /> @f.FileName</MudLink>
+        }
+        <div><MudText Typo="Typo.caption">@f.AttachmentType</MudText></div>
+        @if (CanEdit)
+        {
+            <div class="no-print">
+                @if (_confirmId == f.AttachmentId)
+                {
+                    <MudButton Size="Size.Small" Color="Color.Error" Variant="Variant.Filled" OnClick="() => DeleteAsync(f.AttachmentId)">Remove</MudButton>
+                    <MudButton Size="Size.Small" OnClick="() => _confirmId = null">Keep</MudButton>
+                }
+                else
+                {
+                    <MudIconButton Icon="@Icons.Material.Filled.Delete" Color="Color.Error" Size="Size.Small" OnClick="() => _confirmId = f.AttachmentId" />
+                }
+            </div>
+        }
+    </div>
+}
+@if (_files.Count == 0) { <MudText Typo="Typo.body2" Class="mb-2">No files attached.</MudText> }
+@if (CanEdit)
+{
+    <div class="no-print mt-2">
+        <MudSelect T="string" @bind-Value="_type" Label="Kind of file" Style="max-width:220px;" Class="mb-2">
+            @foreach (var t in AttachmentService.Types)
+            {
+                <MudSelectItem T="string" Value="@t">@t</MudSelectItem>
+            }
+        </MudSelect>
+        <InputFile @key="_uploadKey" OnChange="OnFilesSelected" multiple accept="@FileStore.Accept" />
+        <MudText Typo="Typo.caption" Class="d-block mt-1">
+            JPG, PNG, WEBP, GIF or PDF, up to @(FileStore.MaxBytes / (1024 * 1024)) MB each, at most @AttachmentService.MaxFilesPerOwner files.
+        </MudText>
+    </div>
+}
+
+@code {
+    /// <summary>"Document" (purchase request or order), "PV" (payment voucher) or "AD" (advance) or "SE" (advance settlement).</summary>
+    [Parameter] public string Owner { get; set; } = "Document";
+    [Parameter] public int OwnerId { get; set; }
+    [Parameter] public bool CanEdit { get; set; }
+
+    private List<Attachment> _files = new();
+    private string _type = "Quotation";
+    private int? _confirmId;
+    private int _uploadKey;
+
+    protected override async Task OnParametersSetAsync() => _files = await Attachments.GetAsync(Owner, OwnerId, CurrentUserId);
+
+    private async Task OnFilesSelected(InputFileChangeEventArgs e)
+    {
+        if (!CanEdit) return;
+        IReadOnlyList<IBrowserFile> selected;
+        try { selected = e.GetMultipleFiles(AttachmentService.MaxFilesPerOwner); }
+        catch (InvalidOperationException)
+        {
+            Snackbar.Add($"Select at most {AttachmentService.MaxFilesPerOwner} files at a time.", Severity.Warning);
+            _uploadKey++;
+            return;
+        }
+        var uploaded = 0;
+        foreach (var file in selected)
+        {
+            var result = await Attachments.AddAsync(Owner, OwnerId, _type, file, CurrentUserId);
+            if (result.Ok) uploaded++; else Snackbar.Add(result.Error!, Severity.Error);
+        }
+        if (uploaded > 0) Snackbar.Add($"{uploaded} file(s) uploaded.", Severity.Success);
+        _files = await Attachments.GetAsync(Owner, OwnerId, CurrentUserId);
+        _uploadKey++;
+    }
+
+    private async Task DeleteAsync(int attachmentId)
+    {
+        _confirmId = null;
+        var result = await Attachments.DeleteAsync(Owner, OwnerId, attachmentId, CurrentUserId);
+        if (!result.Ok) { Snackbar.Add(result.Error!, Severity.Error); return; }
+        _files = await Attachments.GetAsync(Owner, OwnerId, CurrentUserId);
+    }
+}

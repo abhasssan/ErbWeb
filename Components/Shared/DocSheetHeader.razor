@@ -1,0 +1,72 @@
+@* Top of a printed-style document: left logo, the document's name in the middle, right logo.
+   The left logo is wwwroot/images/doc-logo-left.png. The right logo is the donor's logo (DonorId, set on the Donors page);
+   without a donor logo it falls back to wwwroot/images/doc-logo-right.png, and a missing file leaves the side empty. *@
+@inject DonorService DonorSvc
+<div class="xdoc-head">
+    <div class="xdoc-logo"><img src="images/doc-logo-left.png" alt="" onerror="this.style.visibility='hidden'" /></div>
+    <div class="xdoc-title">
+        <div class="en">@Title</div>
+        @if (!string.IsNullOrWhiteSpace(TitleAr))
+        {
+            <div class="ar" dir="rtl" lang="ar">@TitleAr</div>
+        }
+        @if (!HasMeta)
+        {
+            <div class="xdoc-no">
+                @if (!string.IsNullOrWhiteSpace(Number)) { <span>No. <b>@Number</b></span> }
+                @if (!string.IsNullOrWhiteSpace(Status)) { <StatusChip Status="@Status" Class="ml-2" /> }
+                @ChildContent
+            </div>
+        }
+    </div>
+    <div class="xdoc-logo right">
+        @if (_donorLogo is not null)
+        {
+            <img class="donor" src="@_donorLogo" alt="Donor logo" />
+        }
+        else
+        {
+            <img src="images/doc-logo-right.png" alt="" onerror="this.style.visibility='hidden'" />
+        }
+    </div>
+    @if (HasMeta)
+    {
+        @* the line under the title: date on the left, number and status in the middle, currency on the right *@
+        <div class="xdoc-meta">
+            <div class="xdoc-meta-start">@Start</div>
+            <div class="xdoc-no">
+                @if (!string.IsNullOrWhiteSpace(Number)) { <span>No. <b>@Number</b></span> }
+                @if (!string.IsNullOrWhiteSpace(Status)) { <StatusChip Status="@Status" Class="ml-2" /> }
+                @ChildContent
+            </div>
+            <div class="xdoc-meta-end">@End</div>
+        </div>
+    }
+</div>
+
+@code {
+    [Parameter, EditorRequired] public string Title { get; set; } = "";
+    [Parameter] public string? TitleAr { get; set; }
+    [Parameter] public string? Number { get; set; }
+    [Parameter] public string? Status { get; set; }
+    /// <summary>The document's donor: its logo prints on the right of the header.</summary>
+    [Parameter] public int? DonorId { get; set; }
+    [Parameter] public RenderFragment? ChildContent { get; set; }
+    /// <summary>Left of the number line under the title, usually the date (use DocMeta).</summary>
+    [Parameter] public RenderFragment? Start { get; set; }
+    /// <summary>Right of the number line under the title, usually the currency (use DocMeta).</summary>
+    [Parameter] public RenderFragment? End { get; set; }
+
+    private bool HasMeta => Start is not null || End is not null;
+    private string? _donorLogo;
+    private int? _loadedDonorId;
+    private bool _loaded;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (_loaded && _loadedDonorId == DonorId) return;
+        _loaded = true;
+        _loadedDonorId = DonorId;
+        _donorLogo = await DonorSvc.GetLogoAsync(DonorId);
+    }
+}

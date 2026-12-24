@@ -1,0 +1,151 @@
+@page "/login"
+@layout EmptyLayout
+
+@using System.ComponentModel.DataAnnotations
+@using Microsoft.AspNetCore.Authentication
+@using Microsoft.AspNetCore.Authentication.Cookies
+
+@inject AuthService Auth
+@inject NavigationManager Navigation
+
+<PageTitle>Sign in</PageTitle>
+
+<style>
+    .login-card { box-sizing: border-box; width: 420px; }
+    .login-header { margin-bottom: 20px; padding-bottom: 16px; border-bottom: 1px solid #e3e8ee; text-align: center; }
+    .login-card .login-header h1 { margin: 0; line-height: 0; }
+    .login-card .login-header h1:focus { outline: none; }
+    .login-header img { display: block; width: 100%; height: auto; }
+    .login-card .login-header .muted { margin: 14px 0 0; }
+</style>
+
+<div class="login-wrap">
+    <div class="login-card">
+        <header class="login-header">
+            <h1><img src="images/logo.png" alt="Deeb Xone ERP - Legend for Computer Technology" /></h1>
+            <p class="muted">Procurement and Finance</p>
+        </header>
+
+        @if (!string.IsNullOrWhiteSpace(_error))
+        {
+            <div class="login-error">@_error</div>
+        }
+
+        <EditForm Model="Input"
+                  method="post"
+                  OnValidSubmit="SignInAsync"
+                  FormName="login">
+
+            <DataAnnotationsValidator />
+
+            <label for="email">Email</label>
+            <InputSelect id="email"
+                         class="form-control"
+                         @bind-Value="Input.Email">
+
+                <option value="">-- Select User --</option>
+
+                @foreach (var email in Emails)
+                {
+                    <option value="@email">@email</option>
+                }
+            </InputSelect>
+
+            <ValidationMessage For="() => Input.Email" />
+
+            <label for="password">Password</label>
+            <InputText id="password"
+                       type="password"
+                       class="form-control"
+                       @bind-Value="Input.Password"
+                       autocomplete="current-password" />
+
+            <ValidationMessage For="() => Input.Password" />
+
+            <label class="remember">
+                <InputCheckbox @bind-Value="Input.RememberMe" />
+                Keep me signed in
+            </label>
+
+            <button type="submit">
+                Sign in
+            </button>
+        </EditForm>
+    </div>
+</div>
+
+@code {
+
+    private string? _error;
+
+    private readonly List<string> Emails =
+    [
+        "admin@demo.org",
+        "ahmed.staff@demo.org",
+        "mona.staff@demo.org",
+        "yousif.am@demo.org",
+        "layla.pm@demo.org",
+        "khalid.budget@demo.org",
+        "huda.procurement@demo.org",
+        "omar.finance@demo.org",
+        "sara.finance@demo.org"
+    ];
+
+    [CascadingParameter]
+    private HttpContext HttpContext { get; set; } = default!;
+
+    [SupplyParameterFromForm]
+    private LoginModel Input { get; set; } = default!;
+
+    [SupplyParameterFromQuery]
+    private string? ReturnUrl { get; set; }
+
+    protected override void OnInitialized()
+    {
+        Input ??= new();
+
+        //  Input.Email = "admin@demo.org";
+        Input.Password = "Demo@12345";
+        Input.RememberMe = true;
+    }
+
+    private async Task SignInAsync()
+    {
+        var result = await Auth.SignInAsync(Input.Email, Input.Password);
+
+        if (!result.Success || result.Principal is null)
+        {
+            _error = result.Error;
+            return;
+        }
+
+        await HttpContext.SignInAsync(
+            CookieAuthenticationDefaults.AuthenticationScheme,
+            result.Principal,
+            new AuthenticationProperties
+            {
+                IsPersistent = Input.RememberMe
+            });
+
+        Navigation.NavigateTo(
+            IsLocal(ReturnUrl) ? ReturnUrl! : "/",
+            forceLoad: true);
+    }
+
+    private static bool IsLocal(string? url) =>
+        !string.IsNullOrEmpty(url)
+        && url.StartsWith('/')
+        && !url.StartsWith("//")
+        && !url.StartsWith("/\\");
+
+    private sealed class LoginModel
+    {
+        [Required(ErrorMessage = "Please select an email.")]
+        public string Email { get; set; } = "";
+
+        [Required(ErrorMessage = "Enter your password.")]
+        public string Password { get; set; } = "";
+
+        public bool RememberMe { get; set; }
+    }
+}

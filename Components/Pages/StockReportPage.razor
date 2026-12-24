@@ -1,0 +1,205 @@
+@page "/reports/stock"
+@attribute [Authorize(Policy = AppPages.View + AppPages.StockReport)]
+@inherits ErbPageBase
+@inject StockService Stock
+@inject MasterDataService Master
+@inject IJSRuntime JS
+
+<PageTitle>Stock report</PageTitle>
+
+<PageHeading Icon="PageIcons.StockReport" Class="mb-1">Stock report</PageHeading>
+
+<MudPaper Class="pa-3 mb-3 no-print">
+    <div class="d-flex align-end flex-wrap" style="gap:16px;">
+        <div>
+            <MudText Typo="Typo.caption">From</MudText>
+            <InputDate @bind-Value="_from" class="date-input" />
+        </div>
+        <div>
+            <MudText Typo="Typo.caption">To</MudText>
+            <InputDate @bind-Value="_to" class="date-input" />
+        </div>
+        <MudSelect T="int?" @bind-Value="_locationId" Label="Store" Clearable="true" Style="width:200px;">
+            @foreach (var l in _locations) { <MudSelectItem T="int?" Value="@((int?)l.LocationId)">@l.LocationName</MudSelectItem> }
+        </MudSelect>
+        <MudSelect T="string" @bind-Value="_category" Label="Category" Style="width:160px;">
+            <MudSelectItem T="string" Value="@("")">All</MudSelectItem>
+            @foreach (var c in StockCategories.All) { <MudSelectItem T="string" Value="@c">@StockCategories.Name(c)</MudSelectItem> }
+        </MudSelect>
+        <MudSelect T="int?" @bind-Value="_itemId" Label="Item" Clearable="true" Style="width:260px;">
+            @foreach (var i in _items) { <MudSelectItem T="int?" Value="@((int?)i.StockItemId)">@i.ItemCode - @i.ItemName</MudSelectItem> }
+        </MudSelect>
+        <MudNumericField T="int" @bind-Value="_expiryDays" Label="Expiring within (days)" Min="0" Max="3650" Style="width:160px;" />
+        <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="LoadAsync" Disabled="_loading">Show</MudButton>
+        <MudButton Variant="Variant.Outlined" StartIcon="@Icons.Material.Filled.Download" IconColor="Color.Success" Href="@CsvUrl" Target="_blank">CSV</MudButton>
+        <MudButton Variant="Variant.Outlined" StartIcon="@Icons.Material.Filled.Print" IconColor="Color.Info" OnClick="PrintAsync">Print</MudButton>
+    </div>
+</MudPaper>
+
+@if (_loading) { <MudProgressLinear Indeterminate="true" Class="mb-2" /> }
+
+@if (_report is not null)
+{
+    <MudText Typo="Typo.body2" Class="mb-2">
+        Period @_from.ToString("yyyy-MM-dd") to @_to.ToString("yyyy-MM-dd")
+        · @(_locationId is int l ? _locations.FirstOrDefault(x => x.LocationId == l)?.LocationName : "all stores")
+        · @(_category == "" ? "all categories" : StockCategories.Name(_category))
+        · <b>@_report.Low.Count</b> low stock · <b>@_report.Expiring.Count(b => b.IsExpired(_today))</b> expired batches · <b>@_report.Expiring.Count(b => !b.IsExpired(_today))</b> expiring within @_expiryDays days
+    </MudText>
+
+    <MudTabs @bind-ActivePanelIndex="_tab" Elevation="1" Rounded="true" PanelClass="pt-3">
+        <MudTabPanel Text="Summary">
+            <MudSimpleTable Dense="true" Hover="true" Striped="true">
+                <thead>
+                    <tr>
+                        <th>Code</th><th>Item</th><th>Category</th><th>Unit</th>
+                        <th style="text-align:right;">Opening</th><th style="text-align:right;">Received</th>
+                        <th style="text-align:right;">Issued</th><th style="text-align:right;">Adjusted</th>
+                        <th style="text-align:right;">Closing</th><th style="text-align:right;">Reorder level</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @foreach (var r in _report.Summary)
+                    {
+                        <tr>
+                            <td>@r.ItemCode</td><td>@r.ItemName</td><td>@StockCategories.Name(r.Category)</td><td>@r.Unit</td>
+                            <td style="text-align:right;">@Q(r.Opening)</td><td style="text-align:right;">@Q(r.Received)</td>
+                            <td style="text-align:right;">@Q(r.Issued)</td><td style="text-align:right;">@Q(r.Adjusted)</td>
+                            <td style="text-align:right; font-weight:600; @(r.Closing <= r.ReorderLevel ? "color:var(--mud-palette-warning);" : "")">@Q(r.Closing)</td>
+                            <td style="text-align:right;">@Q(r.ReorderLevel)</td>
+                        </tr>
+                    }
+                    @if (_report.Summary.Count == 0) { <tr><td colspan="10">No items.</td></tr> }
+                </tbody>
+            </MudSimpleTable>
+            <MudText Typo="Typo.caption" Class="d-block mt-1">Closing = opening + received − issued ± adjusted, including expired stock still in the store.</MudText>
+        </MudTabPanel>
+
+        <MudTabPanel Text="@($"Stock card ({_report.Card.Count})")">
+            @if (_itemId is null) { <MudText Typo="Typo.caption" Class="d-block mb-2">Choose one item to see its running balance.</MudText> }
+            <MudSimpleTable Dense="true" Hover="true" Striped="true">
+                <thead>
+                    <tr>
+                        <th>Date</th><th>Item</th><th>Store</th><th>Type</th><th>Batch</th><th>Expiry</th>
+                        <th style="text-align:right;">Quantity</th>@if (_itemId is not null) { <th style="text-align:right;">Balance</th> }
+                        <th>Reference</th><th>Notes</th><th>By</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @foreach (var r in _report.Card)
+                    {
+                        <tr>
+                            <td>@r.Date.ToString("yyyy-MM-dd")</td><td>@r.ItemCode - @r.ItemName</td><td>@r.Location</td><td>@r.Type</td>
+                            <td>@r.BatchNumber</td><td>@(r.ExpiryDate?.ToString("yyyy-MM-dd"))</td>
+                            <td style="text-align:right; color:@(r.Quantity < 0 ? "var(--mud-palette-error)" : "var(--mud-palette-success)");">@(r.Quantity > 0 ? "+" : "")@Q(r.Quantity)</td>
+                            @if (_itemId is not null) { <td style="text-align:right; font-weight:600;">@Q(r.Balance ?? 0)</td> }
+                            <td>
+                                @if (r.IssueId is int iid) { <MudLink Href="@($"/stock/issues/{iid}")">@r.Reference</MudLink> } else { @r.Reference }
+                            </td>
+                            <td>@r.Notes</td><td>@r.By</td>
+                        </tr>
+                    }
+                    @if (_report.Card.Count == 0) { <tr><td colspan="11">No movements in this period.</td></tr> }
+                </tbody>
+            </MudSimpleTable>
+        </MudTabPanel>
+
+        <MudTabPanel Text="@($"Expiry ({_report.Expiring.Count})")">
+            <MudSimpleTable Dense="true" Hover="true" Striped="true">
+                <thead><tr><th>Code</th><th>Item</th><th>Store</th><th>Batch</th><th>Expiry</th><th style="text-align:right;">Quantity</th><th>Unit</th><th></th></tr></thead>
+                <tbody>
+                    @foreach (var b in _report.Expiring)
+                    {
+                        <tr>
+                            <td>@b.ItemCode</td><td>@b.ItemName</td><td>@b.Location</td><td>@b.BatchNumber</td>
+                            <td>@(b.ExpiryDate?.ToString("yyyy-MM-dd"))</td><td style="text-align:right;">@Q(b.Quantity)</td><td>@b.Unit</td>
+                            <td>
+                                @if (b.IsExpired(_today)) { <MudChip T="string" Size="Size.Small" Color="Color.Error">Expired</MudChip> }
+                                else { <MudChip T="string" Size="Size.Small" Color="Color.Warning">@((b.ExpiryDate!.Value.DayNumber - _today.DayNumber)) days</MudChip> }
+                            </td>
+                        </tr>
+                    }
+                    @if (_report.Expiring.Count == 0) { <tr><td colspan="8">Nothing expires within @_expiryDays days.</td></tr> }
+                </tbody>
+            </MudSimpleTable>
+            <MudText Typo="Typo.caption" Class="d-block mt-1">Stock on hand today. Expired stock is never handed out; the store keeper removes it with an adjustment.</MudText>
+        </MudTabPanel>
+
+        <MudTabPanel Text="@($"Low stock ({_report.Low.Count})")">
+            <MudSimpleTable Dense="true" Hover="true" Striped="true">
+                <thead><tr><th>Code</th><th>Item</th><th>Category</th><th>Unit</th><th style="text-align:right;">Usable now</th><th style="text-align:right;">Reorder level</th></tr></thead>
+                <tbody>
+                    @foreach (var b in _report.Low)
+                    {
+                        <tr>
+                            <td>@b.Item.ItemCode</td><td>@b.Item.ItemName</td><td>@StockCategories.Name(b.Item.Category)</td><td>@b.Item.Unit</td>
+                            <td style="text-align:right; font-weight:600; color:var(--mud-palette-warning);">@Q(b.Usable)</td><td style="text-align:right;">@Q(b.Item.ReorderLevel)</td>
+                        </tr>
+                    }
+                    @if (_report.Low.Count == 0) { <tr><td colspan="6">No item is at or below its reorder level.</td></tr> }
+                </tbody>
+            </MudSimpleTable>
+        </MudTabPanel>
+
+        <MudTabPanel Text="Issued by project">
+            <MudSimpleTable Dense="true" Hover="true" Striped="true">
+                <thead><tr><th>Project</th><th>Code</th><th>Item</th><th>Unit</th><th style="text-align:right;">Issued</th><th style="text-align:right;">Requests</th></tr></thead>
+                <tbody>
+                    @foreach (var r in _report.ByProject)
+                    {
+                        <tr>
+                            <td>@r.Project</td><td>@r.ItemCode</td><td>@r.ItemName</td><td>@r.Unit</td>
+                            <td style="text-align:right;">@Q(r.Issued)</td><td style="text-align:right;">@r.Issues</td>
+                        </tr>
+                    }
+                    @if (_report.ByProject.Count == 0) { <tr><td colspan="6">Nothing was handed out in this period.</td></tr> }
+                </tbody>
+            </MudSimpleTable>
+        </MudTabPanel>
+    </MudTabs>
+}
+
+@code {
+    private static readonly string[] CsvKinds = ["summary", "card", "expiry", "low", "project"];
+    private readonly DateOnly _today = DateOnly.FromDateTime(DateTime.Today);
+    private DateOnly _from;
+    private DateOnly _to;
+    private int? _locationId;
+    private string _category = "";
+    private int? _itemId;
+    private int _expiryDays = 90;
+    private int _tab;
+    private List<Location> _locations = new();
+    private List<StockItem> _items = new();
+    private StockReport? _report;
+    private bool _loading;
+
+    private static string Q(decimal v) => v.ToString("#,0.###");
+
+    private string CsvUrl =>
+        $"/reports/stock.csv?kind={CsvKinds[Math.Clamp(_tab, 0, CsvKinds.Length - 1)]}&fromDate={_from:yyyy-MM-dd}&toDate={_to:yyyy-MM-dd}" +
+        (_locationId is int l ? $"&locationId={l}" : "") + (_category == "" ? "" : $"&category={_category}") +
+        (_itemId is int i ? $"&itemId={i}" : "") + $"&expiryDays={_expiryDays}";
+
+    protected override async Task OnPageInitializedAsync()
+    {
+        _to = _today;
+        _from = new DateOnly(_today.Year, _today.Month, 1);
+        _locations = await MyLocationsAsync(await Master.GetLocationsAsync());
+        _items = await Stock.GetItemsAsync();
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        if (_from > _to) (_from, _to) = (_to, _from);
+        _loading = true;
+        try
+        {
+            _report = await Stock.GetReportAsync(new StockReportFilter(_from, _to, _locationId, _category == "" ? null : _category, _itemId, Math.Clamp(_expiryDays, 0, 3650)), CurrentUserId);
+        }
+        finally { _loading = false; }
+    }
+
+    private async Task PrintAsync() => await JS.InvokeVoidAsync("print");
+}

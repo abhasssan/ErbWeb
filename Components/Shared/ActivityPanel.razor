@@ -1,0 +1,1020 @@
+@* The side panel of the activity tracker (alter_29, issues alter_30, progress alter_33, tracked lines and indicators alter_35): one line
+   (Status with progress, Plan, Reports, Issues, Notes, Money, Indicators) or one group (Status, Issues, Notes, Indicators). *@
+@using System.Globalization
+@inject ActivityTrackingService Tracking
+@inject ISnackbar Snackbar
+@inject IssueService Issues
+@inject IndicatorLinkService IndicatorLinks
+
+<div class="act-panel" role="dialog" aria-label="Activity details">
+    <div class="act-panel-head">
+        <div style="min-width:0;">
+            @if (Line is { } l)
+            {
+                <div class="act-panel-kicker">
+                    <span class="act-panel-code">@l.Code</span>
+                    @if (l.IsTracked)
+                    {
+                        <span class="trk-st nobudget small">No budget</span>
+                        <span class="cap">Tracked line@(l.LinkedCode is { } lc ? " · linked to " + lc : "")</span>
+                    }
+                    else
+                    {
+                        <span class="cap">Budget line@(l.Template?.TemplateName is { } tn ? " · " + tn : "")</span>
+                    }
+                </div>
+                <h2 class="ttl">@l.Title</h2>
+                <span class="@ActivityStatuses.Css(l.Status)" title="@ActivityStatuses.LabelAr(l.Status)">@ActivityStatuses.Label(l.Status)</span>
+                @if (l.AtRisk) { <span class="act-risk">At risk</span> }
+            }
+            else if (Node is { } n)
+            {
+                <div class="act-panel-kicker"><span class="act-panel-code">@n.LevelName</span> <span class="cap">@n.LineCount line@(n.LineCount == 1 ? "" : "s")</span></div>
+                <h2 class="ttl">@n.Title</h2>
+                <span class="@ActivityStatuses.Css(n.Status)" title="@ActivityStatuses.LabelAr(n.Status)">@ActivityStatuses.Label(n.Status)</span>
+                @if (n.CriticalIssue) { <span class="act-risk">Critical issue</span> }
+            }
+        </div>
+        <MudIconButton Icon="@Icons.Material.Filled.Close" Size="Size.Small" OnClick="OnClose" aria-label="Close the panel" />
+    </div>
+
+    @{
+        // every tab is always in view: the strip wraps to a second row on a narrow panel (no hidden overflow arrow). Status comes first.
+        var tabs = Line is { } line ? LineTabs(line) : Node is { } node ? GroupTabs(node) : new List<PanelTab>();
+        var current = Math.Clamp(_tab, 0, Math.Max(0, tabs.Count - 1));
+    }
+    @if (tabs.Count > 0)
+    {
+        <div class="act-tabstrip" role="tablist" aria-label="Sections of this @(Line is null ? "group" : "line")">
+            @for (var i = 0; i < tabs.Count; i++)
+            {
+                var k = i;
+                <button type="button" role="tab" id="act-tab-@k" aria-controls="act-tabpanel" aria-selected="@(k == current ? "true" : "false")"
+                        class="act-tabbtn @(k == current ? "on" : "")" @onclick="() => _tab = k">
+                    <MudIcon Icon="@tabs[k].Icon" Size="Size.Small" /><span>@tabs[k].Label</span>
+                </button>
+            }
+        </div>
+        <div id="act-tabpanel" role="tabpanel" aria-labelledby="act-tab-@current">
+            @tabs[current].Body
+        </div>
+    }
+</div>
+
+@code {
+    [Parameter, EditorRequired] public TrackerData Data { get; set; } = null!;
+    [Parameter] public TrackerLine? Line { get; set; }
+    [Parameter] public TrackerNode? Node { get; set; }
+    /// <summary>Edit on the tracker and the project has not ended: plan, baseline and status of every line.</summary>
+    [Parameter] public bool CanEdit { get; set; }
+
+    /// <summary>
+    /// What the user may change on the open line: everything with Edit on the tracker; as a follower of the line (or the supervisor
+    /// of one) what <see cref="LineRight"/> says. The service checks it again.
+    /// </summary>
+    private LineRight Right => CanEdit ? LineRight.Full
+        : Line is { } l && !ActivityTrackingService.HasEnded(Data.Project) ? Data.RightOn(l.LineKey) : LineRight.None;
+    private bool MayPlan => Right != LineRight.None;
+    /// <summary>A team member (or whoever may edit the tracker) and the project has not ended: notes.</summary>
+    [Parameter] public bool CanNote { get; set; }
+    [Parameter] public int UserId { get; set; }
+    /// <summary>The quarter the tracker shows; the Plan tab starts there.</summary>
+    [Parameter] public int Year { get; set; }
+    [Parameter] public int Quarter { get; set; }
+    [Parameter] public EventCallback OnChanged { get; set; }
+    [Parameter] public EventCallback OnClose { get; set; }
+    /// <summary>The tab to open on (Workplan, monitoring redesign: "Plan" after a click on a week cell); null = the first.</summary>
+    [Parameter] public string? StartTab { get; set; }
+
+    private static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
+
+    private sealed record PanelTab(string Label, string Icon, RenderFragment Body);
+
+    private List<PanelTab> LineTabs(TrackerLine line)
+    {
+        var tabs = new List<PanelTab>
+        {
+            new("Status", Icons.Material.Outlined.Flag, StatusTab(line)),
+            new("Plan", Icons.Material.Outlined.CalendarMonth, PlanTab(line)),
+            new($"Reports ({line.Reports.Count})", Icons.Material.Outlined.Assignment, ReportsTab(line)),
+            new($"Issues ({_issues?.Count(i => i.IsOpen) ?? line.OpenIssues})", Icons.Material.Outlined.ReportProblem, IssuesTab),
+            new($"Notes ({_notes?.Count ?? line.NoteCount})", Icons.Material.Outlined.ChatBubbleOutline, NotesTab),
+            new("Money", Icons.Material.Outlined.Payments, MoneyTab(line))
+        };
+        if (IndicatorLinks.Ready) tabs.Add(new($"Indicators ({Data.IndicatorsOf(line).Count})", Icons.Material.Outlined.TrackChanges, IndicatorsTab(Data.IndicatorsOf(line))));
+        return tabs;
+    }
+
+    private List<PanelTab> GroupTabs(TrackerNode node)
+    {
+        var tabs = new List<PanelTab>
+        {
+            new("Status", Icons.Material.Outlined.Flag, GroupStatus(node)),
+            new($"Issues ({_issues?.Count(i => i.IsOpen) ?? node.GroupIssues})", Icons.Material.Outlined.ReportProblem, IssuesTab),
+            new($"Notes ({_notes?.Count ?? 0})", Icons.Material.Outlined.ChatBubbleOutline, NotesTab)
+        };
+        if (IndicatorLinks.Ready) tabs.Add(new($"Indicators ({Data.IndicatorsOf(node).Count})", Icons.Material.Outlined.TrackChanges, IndicatorsTab(Data.IndicatorsOf(node))));
+        return tabs;
+    }
+    private string _key = "";
+    private object? _source;
+    private int _tab;
+    private bool _busy;
+
+    // plan
+    private sealed class WeekEdit { public bool On; public decimal? Qty; public int? Location; public string? Note; }
+    private int _pYear, _pQuarter;
+    private List<DateOnly> _weeks = new();
+    private readonly Dictionary<DateOnly, WeekEdit> _plan = new();
+    private string _baselineReason = "";
+
+    // notes
+    private List<NoteView>? _notes;
+    private string _newNote = "";
+    private int _editNoteId;
+    private string _editNoteText = "";
+
+    // status
+    private string _status = "";
+    private string _reason = "";
+    private bool _atRisk;
+    private DateOnly? _actualStart, _actualEnd;
+    private List<StatusHistoryEntry>? _history;
+
+    // progress typed on the line (alter_33)
+    private decimal? _progQty, _progPct;
+    /// <summary>The tracking target being typed (alter_34); empty = the budget quantity.</summary>
+    private decimal? _target;
+
+    // issues (alter_30)
+    private List<IssueCard>? _issues;
+
+    // indicators (alter_32)
+    private IndicatorRights _indRights = IndicatorRights.None;
+    private int _indOpen;
+    private string _indPeriod = "", _indNotes = "";
+    private decimal? _indValue;
+
+    private DateOnly Today => DateOnly.FromDateTime(DateTime.Today);
+
+    protected override async Task OnParametersSetAsync()
+    {
+        var key = Line is { } l ? $"L{l.LineKey}" : Node is { } n ? "G" + n.Key : "";
+        var changed = key != _key;
+        if (changed)
+        {
+            _key = key;
+            _tab = StartTab == "Plan" && Line is not null ? 1 : 0;   // Status, Plan, ... (LineTabs)
+            _pYear = Year;
+            _pQuarter = Quarter;
+            _newNote = "";
+            _editNoteId = 0;
+            _baselineReason = "";
+        }
+        // another line was opened or the data was loaded again (after a save): take the saved values.
+        // A re-render of the tracker with the same data keeps what is being typed.
+        if (changed || !ReferenceEquals(_source, (object?)Line ?? Node))
+        {
+            _source = (object?)Line ?? Node;
+            LoadPlan();
+            LoadStatusForm();
+        }
+        if (changed) await LoadSideAsync();
+    }
+
+    private async Task LoadSideAsync()
+    {
+        _notes = await Tracking.GetNotesAsync(Data.Project.ProjectId, Line?.LineKey, Line is null ? Node?.Path : null, UserId);
+        _history = Line is { } l ? await Tracking.GetHistoryAsync(l.LineKey, UserId) : null;
+        _issues = await Issues.GetForTargetAsync(Data.Project.ProjectId, Line?.LineKey, Line is null ? Node?.Path : null, UserId);
+        _indRights = IndicatorLinks.Ready && Data.Indicators.Count > 0 && !ActivityTrackingService.HasEnded(Data.Project)
+            ? await IndicatorLinks.RightsAsync(Data.Project.ProjectId, UserId) : IndicatorRights.None;
+        _mayAddInd = !ActivityTrackingService.HasEnded(Data.Project) && await IndicatorLinks.MayAddAsync(Data.Project.ProjectId, UserId);
+        _indOpen = 0;
+        _addingInd = false;
+        _editingLine = false;
+    }
+
+    private async Task ChangedAsync()
+    {
+        await OnChanged.InvokeAsync();
+        await LoadSideAsync();
+    }
+
+    // ------------------------------------------------------------ plan
+
+    private void LoadPlan()
+    {
+        if (Line is not { } l) return;
+        _weeks = ActivityStatuses.QuarterWeeks(_pYear, _pQuarter);
+        _plan.Clear();
+        foreach (var w in _weeks)
+            _plan[w] = l.Plan.TryGetValue(w, out var p)
+                ? new WeekEdit { On = true, Qty = p.PlannedQuantity, Location = p.LocationId, Note = p.Note }
+                : new WeekEdit();
+    }
+
+    private void MoveQuarter(int step)
+    {
+        var q = _pYear * 4 + (_pQuarter - 1) + step;
+        _pYear = q / 4;
+        _pQuarter = q % 4 + 1;
+        LoadPlan();
+    }
+
+    private async Task SavePlanAsync()
+    {
+        if (Line is not { } l || _busy) return;
+        _busy = true;
+        try
+        {
+            var weeks = _plan.Where(p => p.Value.On).Select(p => new PlanWeekInput(p.Key, p.Value.Qty, p.Value.Location, p.Value.Note)).ToList();
+            var r = await Tracking.SavePlanAsync(Data.Project.ProjectId, l.LineKey, _weeks[0], _weeks[^1], weeks, UserId);
+            if (!r.Ok) { Snackbar.Add(r.Error!, Severity.Error); return; }
+            Snackbar.Add($"Plan saved for Q{_pQuarter} {_pYear}.", Severity.Success);
+            await ChangedAsync();
+        }
+        finally { _busy = false; }
+    }
+
+    private async Task SaveBaselineAsync()
+    {
+        if (Line is not { } l || _busy) return;
+        _busy = true;
+        try
+        {
+            var r = await Tracking.SaveBaselineAsync(Data.Project.ProjectId, l.LineKey, _baselineReason, UserId);
+            if (!r.Ok) { Snackbar.Add(r.Error!, Severity.Error); return; }
+            Snackbar.Add("The plan is saved as the baseline.", Severity.Success);
+            _baselineReason = "";
+            await ChangedAsync();
+        }
+        finally { _busy = false; }
+    }
+
+    private RenderFragment PlanTab(TrackerLine l) => @<div class="act-tab">
+        <div class="d-flex align-center mb-1" style="gap:6px;">
+            <MudIconButton Icon="@Icons.Material.Filled.ChevronLeft" Size="Size.Small" OnClick="() => MoveQuarter(-1)" aria-label="Previous quarter" />
+            <b>Q@_pQuarter @_pYear</b>
+            <MudIconButton Icon="@Icons.Material.Filled.ChevronRight" Size="Size.Small" OnClick="() => MoveQuarter(1)" aria-label="Next quarter" />
+            <MudSpacer />
+            <span class="cap">
+                Planned in all: @l.Plan.Count week@(l.Plan.Count == 1 ? "" : "s")@(l.Plan.Values.Any(p => p.PlannedQuantity is not null) ? $", {l.Plan.Values.Sum(p => p.PlannedQuantity ?? 0):0.##} {l.Unit}" : "")
+                @(l.Target is decimal t ? $" · target {t:0.##} {l.Unit}" : "")
+            </span>
+        </div>
+        <table class="act-plan">
+            <thead><tr><th></th><th>Week (Sun–Thu)</th><th class="num">Quantity</th><th>Location</th><th>Note</th><th title="In the saved baseline">Base</th></tr></thead>
+            <tbody>
+                @foreach (var w in _weeks)
+                {
+                    var e = _plan[w];
+                    <tr class="@(w == ActivityStatuses.WeekOf(Today) ? "now" : "")">
+                        <td><input type="checkbox" checked="@e.On" disabled="@(!MayPlan)" @onchange="ev => e.On = ev.Value is true" aria-label="Plan this week" /></td>
+                        <td class="nowrap">@w.ToString("dd MMM")–@w.AddDays(4).ToString("dd MMM")</td>
+                        <td class="num"><input type="number" min="0" step="any" class="act-in num" value="@(e.Qty?.ToString(Inv))" disabled="@(!MayPlan || !e.On)"
+                                               @onchange="ev => e.Qty = ParseDec(ev.Value)" aria-label="Planned quantity" /></td>
+                        <td>
+                            <select class="act-in" disabled="@(!MayPlan || !e.On)" @onchange="ev => e.Location = int.TryParse(ev.Value?.ToString(), out var id) && id > 0 ? id : null" aria-label="Location">
+                                <option value="0" selected="@(e.Location is null)">—</option>
+                                @foreach (var loc in Data.Locations)
+                                {
+                                    <option value="@loc.LocationId" selected="@(e.Location == loc.LocationId)">@loc.LocationName</option>
+                                }
+                            </select>
+                        </td>
+                        <td><input type="text" class="act-in" maxlength="@ActivityTrackingService.MaxWeekNoteLength" value="@e.Note" disabled="@(!MayPlan || !e.On)"
+                                   @onchange="ev => e.Note = ev.Value?.ToString()" aria-label="Week note" /></td>
+                        <td class="cap">@(l.Baseline.TryGetValue(w, out var b) ? (b.PlannedQuantity?.ToString("0.##") ?? "✓") : "")</td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+        @if (MayPlan)
+        {
+            <div class="d-flex align-center flex-wrap mt-2" style="gap:8px;">
+                <MudButton Variant="Variant.Filled" Color="Color.Primary" Size="Size.Small" OnClick="SavePlanAsync" Disabled="_busy">Save plan for these weeks</MudButton>
+            </div>
+        }
+        <div class="act-box mt-2">
+            @if (l.Tracking?.BaselineSavedAt is DateTime saved)
+            {
+                <div>Baseline saved on @saved.ToString("dd MMM yyyy HH:mm") (@l.Baseline.Count week@(l.Baseline.Count == 1 ? "" : "s")). Weeks moved away from it show as a faint ghost on the timeline.</div>
+            }
+            else
+            {
+                <div>No baseline yet. Save the plan as the baseline once it is agreed; later changes are then measured against it.</div>
+            }
+            @if (MayPlan && Right == LineRight.Follower && l.Tracking?.BaselineSavedAt is not null)
+            {
+                <div class="cap mt-1">A saved baseline can be changed by a project manager or finance officer, or by your supervisor.</div>
+            }
+            else if (MayPlan)
+            {
+                @if (l.Tracking?.BaselineSavedAt is not null)
+                {
+                    <input type="text" class="act-in wide mt-1" placeholder="Reason for changing the baseline (required)" maxlength="@ActivityTrackingService.MaxReasonLength"
+                           value="@_baselineReason" @oninput="ev => _baselineReason = ev.Value?.ToString() ?? string.Empty" aria-label="Reason for changing the baseline" />
+                }
+                <MudButton Class="mt-1" Variant="Variant.Outlined" Size="Size.Small" OnClick="SaveBaselineAsync" Disabled="@(_busy || l.Plan.Count == 0)">
+                    @(l.Tracking?.BaselineSavedAt is null ? "Save the plan as baseline" : "Save the plan as the new baseline")
+                </MudButton>
+                <div class="cap">The baseline copies the saved plan of every week (not only this quarter). Save the plan first.</div>
+            }
+        </div>
+    </div>;
+
+    // ------------------------------------------------------------ reports, money
+
+    private RenderFragment ReportsTab(TrackerLine l) => @<div class="act-tab">
+        <div class="mb-1">
+            Achieved (reviewed reports): <b>@(l.ReportedAchieved?.ToString("0.##") ?? "—")</b>@(l.Target is decimal t ? $" of {t:0.##} {l.Unit}" : "")
+            @if (l.Target is > 0m && l.ReportedAchieved is decimal a)
+            {
+                <span class="cap"> (@((a / l.Target.Value).ToString("P0")))</span>
+            }
+        </div>
+        @if (l.Reports.Count == 0)
+        {
+            <div class="cap">No progress report was sent on this line yet. Team members who follow the line write them on the My progress reports page.</div>
+        }
+        else
+        {
+            <table class="trk-doc-table">
+                <thead><tr><th>Period</th><th>By</th><th>Status</th><th class="num">Achieved</th><th>Comment</th></tr></thead>
+                <tbody>
+                    @foreach (var r in l.Reports)
+                    {
+                        <tr>
+                            <td class="nowrap">@r.PeriodStart.ToString("dd MMM")–@r.PeriodEnd.ToString("dd MMM yy")</td>
+                            <td>@r.WriterName</td>
+                            <td>@(r.Status == "Reviewed" ? "Reviewed" : "Waiting for review")</td>
+                            <td class="num">@(r.Quantity?.ToString("0.##") ?? "")</td>
+                            <td>@r.Narrative</td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        }
+    </div>;
+
+    private RenderFragment MoneyTab(TrackerLine l) => l.IsTracked ? TrackedMoney(l) : BudgetMoney(l);
+
+    /// <summary>A tracked line (alter_35) has no money: a linked budget line's money is shown read only and is not counted again.</summary>
+    private RenderFragment TrackedMoney(TrackerLine l) => @<div class="act-tab">
+        <div class="mb-1"><span class="trk-st nobudget">No budget</span> This tracked line has no budget line of its own: no money, no documents, no procurement stage.</div>
+        @if (l.LinkedCode is { } linkCode)
+        {
+            <div class="act-box">
+                <div class="cap"><b>Linked to @linkCode</b> (read only, for reference)</div>
+                <div>@l.LinkedCurrency: approved <b>@l.LinkedApproved.ToString("N2")</b>, committed <b>@l.LinkedCommitted.ToString("N2")</b>, spent <b>@l.LinkedSpent.ToString("N2")</b></div>
+                <div class="cap">This money belongs to the budget line @linkCode and is counted there only: it is not added to this line or its groups.</div>
+            </div>
+        }
+    </div>;
+
+    private RenderFragment BudgetMoney(TrackerLine l) => @<div class="act-tab">
+        <div class="mb-1">
+            @l.Currency: approved <b>@l.Approved.ToString("N2")</b>, committed <b>@l.Committed.ToString("N2")</b>, spent <b>@l.Spent.ToString("N2")</b>
+            (@((l.Burn * 100).ToString("0"))% used)
+        </div>
+        <div class="mb-1"><span class="@TrackStages.Css(l.Stage)">@TrackStages.Label(l.Stage)</span> <span class="cap">@l.Detail</span></div>
+        @if (l.Docs.Count == 0)
+        {
+            <div class="cap">@(l.HasDocuments ? "The documents on this line belong to another office or were not sent to you, so they are not listed." : "No document on this line yet.")</div>
+        }
+        else
+        {
+            <table class="trk-doc-table">
+                <thead><tr><th>Kind</th><th>Number</th><th>Date</th><th>Status</th><th class="num">Amount</th></tr></thead>
+                <tbody>
+                    @foreach (var d in l.Docs)
+                    {
+                        <tr>
+                            <td>@d.Kind</td>
+                            <td><MudLink Href="@d.Href">@d.Number</MudLink></td>
+                            <td class="nowrap">@d.Date.ToString("dd MMM yyyy")</td>
+                            <td>@d.Status</td>
+                            <td class="num">@(d.Amount?.ToString("N2") ?? "")</td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        }
+    </div>;
+
+    // ------------------------------------------------------------ notes
+
+    private RenderFragment NotesTab => @<div class="act-tab">
+        @if (CanNote)
+        {
+            <textarea class="act-in wide" rows="3" maxlength="@ActivityTrackingService.MaxNoteLength" placeholder="Write a note for the team"
+                      value="@_newNote" @oninput="ev => _newNote = ev.Value?.ToString() ?? string.Empty" aria-label="New note"></textarea>
+            <MudButton Class="mb-2" Variant="Variant.Outlined" Size="Size.Small" OnClick="AddNoteAsync" Disabled="@(_busy || string.IsNullOrWhiteSpace(_newNote))">Add note</MudButton>
+        }
+        @if (_notes is null)
+        {
+            <MudProgressLinear Indeterminate="true" />
+        }
+        else if (_notes.Count == 0)
+        {
+            <div class="cap">No notes yet.</div>
+        }
+        else
+        {
+            @foreach (var n in _notes)
+            {
+                <div class="act-note">
+                    <div class="cap">@n.WriterName · @n.Note.WrittenAt.ToString("dd MMM yyyy HH:mm")@(n.Note.EditedAt is DateTime ed ? $" (changed {ed:dd MMM HH:mm})" : "")</div>
+                    @if (_editNoteId == n.Note.NoteId)
+                    {
+                        <textarea class="act-in wide" rows="3" maxlength="@ActivityTrackingService.MaxNoteLength" value="@_editNoteText"
+                                  @oninput="ev => _editNoteText = ev.Value?.ToString() ?? string.Empty" aria-label="Change the note"></textarea>
+                        <MudButton Size="Size.Small" Variant="Variant.Outlined" OnClick="() => SaveNoteAsync(n.Note)" Disabled="_busy">Save</MudButton>
+                        <MudButton Size="Size.Small" Variant="Variant.Text" OnClick="() => _editNoteId = 0">Cancel</MudButton>
+                    }
+                    else
+                    {
+                        <div class="body">@n.Note.Body</div>
+                        @if (n.Mine && CanNote)
+                        {
+                            <MudButton Size="Size.Small" Variant="Variant.Text" OnClick="() => { _editNoteId = n.Note.NoteId; _editNoteText = n.Note.Body; }">Edit</MudButton>
+                        }
+                    }
+                </div>
+            }
+        }
+    </div>;
+
+    private async Task AddNoteAsync()
+    {
+        if (_busy) return;
+        _busy = true;
+        try
+        {
+            var r = await Tracking.AddNoteAsync(Data.Project.ProjectId, Line?.LineKey, Line is null ? Node?.Path : null, _newNote, UserId);
+            if (!r.Ok) { Snackbar.Add(r.Error!, Severity.Error); return; }
+            _newNote = "";
+            await ChangedAsync();
+        }
+        finally { _busy = false; }
+    }
+
+    private async Task SaveNoteAsync(ActivityNote note)
+    {
+        if (_busy) return;
+        _busy = true;
+        try
+        {
+            var r = await Tracking.EditNoteAsync(note.NoteId, _editNoteText, note.RowVersion, UserId);
+            if (!r.Ok) { Snackbar.Add(r.Error!, Severity.Error); return; }
+            _editNoteId = 0;
+            await LoadSideAsync();
+        }
+        finally { _busy = false; }
+    }
+
+    // ------------------------------------------------------------ status
+
+    private void LoadStatusForm()
+    {
+        if (Line is not { } l) return;
+        _status = l.Override?.ToString() ?? "";
+        _reason = l.Tracking?.StatusSetBy == "User" ? l.Tracking.StatusReason ?? "" : "";
+        _atRisk = l.UserAtRisk;
+        _actualStart = l.Tracking?.ActualStart;
+        _actualEnd = l.Tracking?.ActualEnd;
+        _progQty = l.Entered?.Quantity;
+        _progPct = l.Entered?.Percent;
+        _target = l.Target;
+    }
+
+    private async Task SaveTargetAsync()
+    {
+        if (Line is not { } l || _busy) return;
+        _busy = true;
+        try
+        {
+            var r = await Tracking.SaveTargetAsync(Data.Project.ProjectId, l.LineKey, _target, UserId);
+            if (!r.Ok) { Snackbar.Add(r.Error!, Severity.Error); return; }
+            Snackbar.Add(l.IsTracked ? "Target saved." : "Target saved. The budget line is not changed.", Severity.Success);
+            await ChangedAsync();
+        }
+        finally { _busy = false; }
+    }
+
+    /// <summary>
+    /// The target of the line for tracking (alter_34): it starts at the budget quantity and can be changed here without changing the
+    /// budget line; the budget quantity stays beside it.
+    /// </summary>
+    private RenderFragment TargetBox(TrackerLine l) => @<div class="act-box mb-2">
+        <div class="cap"><b>Target</b></div>
+        <div>
+            @(l.Target is decimal tg ? $"{tg.ToString("#,##0.##", Inv)} {l.Unit}" : "No target")
+            @if (!l.IsTracked)
+            {
+                <span class="cap"> · Budget quantity: @(l.BudgetQuantity is decimal bq ? $"{bq.ToString("#,##0.##", Inv)} {l.Unit}" : "none")</span>
+            }
+            @if (l.TargetDiffers)
+            {
+                <span class="act-risk small" title="The tracking target was changed; the budget line keeps its own quantity">Differs from budget</span>
+            }
+        </div>
+        @if (Data.TargetReady && Right == LineRight.Full)
+        {
+            <div class="d-flex align-center flex-wrap mt-2" style="gap:8px;">
+                <label class="cap" for="act-target">Tracking target (@(l.Unit ?? "quantity"))</label>
+                <input id="act-target" type="number" min="0" step="0.01" class="act-in num" value="@(_target?.ToString(Inv))"
+                       @onchange="ev => _target = ParseDec(ev.Value)" />
+                <MudButton Variant="Variant.Outlined" Color="Color.Primary" Size="Size.Small" OnClick="SaveTargetAsync" Disabled="_busy">Save target</MudButton>
+            </div>
+            <div class="cap">@(l.IsTracked ? "The target of this tracked line. Leave it empty for none (progress is then typed as a %)." : "Leave it empty to follow the budget quantity. This changes only the tracking: the budget line, its quantity and its money stay as they are.")</div>
+        }
+    </div>;
+
+    private async Task SaveProgressAsync()
+    {
+        if (Line is not { } l || _busy) return;
+        _busy = true;
+        try
+        {
+            var r = await Tracking.SaveProgressAsync(Data.Project.ProjectId, l.LineKey, l.HasTarget ? _progQty : null, l.HasTarget ? null : _progPct, UserId);
+            if (!r.Ok) { Snackbar.Add(r.Error!, Severity.Error); return; }
+            Snackbar.Add(Right == LineRight.Full ? "Progress saved." : "Progress saved. It shows as not reviewed until your supervisor or a project manager confirms it.", Severity.Success);
+            await ChangedAsync();
+        }
+        finally { _busy = false; }
+    }
+
+    private async Task ReviewProgressAsync()
+    {
+        if (Line is not { } l || _busy) return;
+        _busy = true;
+        try
+        {
+            var r = await Tracking.ReviewProgressAsync(Data.Project.ProjectId, l.LineKey, UserId);
+            if (!r.Ok) { Snackbar.Add(r.Error!, Severity.Error); return; }
+            Snackbar.Add("Progress confirmed.", Severity.Success);
+            await ChangedAsync();
+        }
+        finally { _busy = false; }
+    }
+
+    /// <summary>The % done of a line or group: a bar, the number and a "not reviewed" mark (shared with the tracker and the dashboard via DoneBar).</summary>
+    private RenderFragment ProgressBox(TrackerLine l) => @<div>
+    @TargetBox(l)
+    <div class="act-box mb-2">
+        <div class="cap"><b>Progress</b></div>
+        @if (l.DonePercent is decimal d)
+        {
+            <DoneBar Percent="d" Unreviewed="l.DoneUnreviewed" Wide="true" />
+            @if (l.HasTarget)
+            {
+                <div>Achieved <b>@(l.Achieved?.ToString("#,##0.##", Inv))</b> of @l.Target!.Value.ToString("#,##0.##", Inv) @l.Unit</div>
+            }
+            <div class="cap">
+                @if (l.DoneSource == "reports")
+                {
+                    <span>From the reviewed progress reports (added together).</span>
+                }
+                else if (l.Entered is { } e)
+                {
+                    <span>Typed by @(e.EnteredBy ?? "?")@(e.EnteredAt is DateTime at ? $" on {at:dd MMM yyyy HH:mm}" : "").</span>
+                    @if (e.Reviewed)
+                    {
+                        <span> Confirmed by @(e.ReviewedBy ?? "?")@(e.ReviewedAt is DateTime rt ? $" on {rt:dd MMM yyyy}" : "").</span>
+                    }
+                    else
+                    {
+                        <span> Not reviewed yet.</span>
+                    }
+                    @if (l.HasTarget && l.ReportedAchieved is decimal rep)
+                    {
+                        <span> The reviewed reports gave @rep.ToString("#,##0.##", Inv) before it.</span>
+                    }
+                }
+            </div>
+        }
+        else
+        {
+            <div class="cap">No progress yet: @(l.HasTarget ? "nothing achieved is reported or typed." : "this line has no target and no % was typed.") The status follows the money and the documents.</div>
+        }
+        @if (!Data.ProgressReady)
+        {
+            <div class="cap mt-1">Typing progress on a line needs ngo_procurement_alter_33_progress_voice.sql on the database.</div>
+        }
+        else if (MayPlan)
+        {
+            <div class="d-flex align-center flex-wrap mt-2" style="gap:8px;">
+                @if (l.HasTarget)
+                {
+                    <label class="cap" for="act-prog">Achieved so far (@(l.Unit ?? "quantity"), target @l.Target!.Value.ToString("#,##0.##", Inv))</label>
+                    <input id="act-prog" type="number" min="0" step="0.01" class="act-in num" value="@(_progQty?.ToString(Inv))"
+                           @onchange="ev => _progQty = ParseDec(ev.Value)" />
+                }
+                else
+                {
+                    <label class="cap" for="act-prog">% done (0 to 100)</label>
+                    <input id="act-prog" type="number" min="0" max="100" step="1" class="act-in num" value="@(_progPct?.ToString(Inv))"
+                           @onchange="ev => _progPct = ParseDec(ev.Value)" />
+                }
+                <MudButton Variant="Variant.Filled" Color="Color.Primary" Size="Size.Small" OnClick="SaveProgressAsync" Disabled="_busy">Save progress</MudButton>
+                @if (Right == LineRight.Full && l.Entered is { Reviewed: false } && (l.Entered.Percent is not null || l.Entered.Quantity is not null))
+                {
+                    <MudButton Variant="Variant.Outlined" Color="Color.Success" Size="Size.Small" OnClick="ReviewProgressAsync" Disabled="_busy">Confirm progress</MudButton>
+                }
+            </div>
+            <div class="cap">
+                @(l.HasTarget ? "Type the total achieved so far, not this week's part." : "Type how far the whole activity is.")
+                @(Right == LineRight.Full ? " What you type counts as reviewed." : " It shows as not reviewed until your supervisor or a project manager confirms it.")
+                A newer reviewed progress report replaces a typed quantity, and a newer typed quantity replaces the reports.
+            </div>
+        }
+    </div>
+    </div>;
+
+    private async Task SaveStatusAsync()
+    {
+        if (Line is not { } l || _busy) return;
+        _busy = true;
+        try
+        {
+            var status = _status.Length == 0 ? (ActivityStatus?)null : ActivityStatuses.Parse(_status);
+            var r = await Tracking.SetStatusAsync(Data.Project.ProjectId, l.LineKey, status, _reason, _atRisk, _actualStart, _actualEnd, UserId);
+            if (!r.Ok) { Snackbar.Add(r.Error!, Severity.Error); return; }
+            Snackbar.Add("Status saved.", Severity.Success);
+            await ChangedAsync();
+        }
+        finally { _busy = false; }
+    }
+
+    private RenderFragment StatusTab(TrackerLine l) => @<div class="act-tab">
+        @if (l.IsTracked) { @TrackedLineBox(l) }
+        @ProgressBox(l)
+        <div class="act-box mb-2">
+            <div class="cap">Proposed by the app</div>
+            <span class="@ActivityStatuses.Css(l.Proposed)">@ActivityStatuses.Label(l.Proposed)</span>
+            <div class="cap mt-1">@l.ProposedWhy</div>
+            @if (l.Override is { } o)
+            {
+                <div class="cap mt-2">Set by a user@(l.Tracking?.StatusSetAt is DateTime at ? $" on {at:dd MMM yyyy HH:mm}" : ""): it stays until cleared</div>
+                <span class="@ActivityStatuses.Css(o)">@ActivityStatuses.Label(o)</span>
+                @if (l.Tracking?.StatusReason is { Length: > 0 } why) { <div class="mt-1">Reason: @why</div> }
+            }
+        </div>
+        @if (MayPlan)
+        {
+            var full = Right == LineRight.Full;
+            var locked = !full && l.Override is { } held && !ActivityStatuses.FollowerMay.Contains(held);
+            <div class="d-flex flex-column" style="gap:6px;">
+                <label class="cap" for="act-status">Status</label>
+                <select id="act-status" class="act-in" disabled="@locked" @onchange="ev => _status = ev.Value?.ToString() ?? string.Empty">
+                    @if (full || l.Override is null)
+                    {
+                        <option value="" selected="@(_status.Length == 0)">Use the proposed status (@ActivityStatuses.Label(l.Proposed))</option>
+                    }
+                    @foreach (var s in ActivityStatuses.All.Where(s => full || ActivityStatuses.FollowerMay.Contains(s) || s == l.Override))
+                    {
+                        <option value="@s" selected="@(_status == s.ToString())">@ActivityStatuses.Label(s)@(ActivityStatuses.NeedsReason(s) ? " (reason needed)" : "")</option>
+                    }
+                </select>
+                @if (!full)
+                {
+                    <div class="cap">
+                        @(locked ? $"{ActivityStatuses.Label(l.Override!.Value)} was set by a project manager, finance officer or supervisor: only they can change it. You can still set the flag and the dates."
+                                 : "As a follower of this line you can set Ongoing, Delayed, On hold or Completed. Cancelled, Postponed, Partially completed and going back to the proposed status are for a project manager, finance officer or your supervisor.")
+                    </div>
+                }
+                <textarea class="act-in wide" rows="2" maxlength="@ActivityTrackingService.MaxReasonLength" placeholder="Reason" disabled="@locked"
+                          value="@_reason" @oninput="ev => _reason = ev.Value?.ToString() ?? string.Empty" aria-label="Reason"></textarea>
+                @if (_status == nameof(ActivityStatus.OnHold) && l.OpenIssues == 0)
+                {
+                    <div class="act-warn">
+                        A line on hold should have an open issue that says what holds it. None is open on this line.
+                        <a href="@RaiseHref()" class="act-link">Raise an issue</a>
+                    </div>
+                }
+                <label><input type="checkbox" checked="@_atRisk" @onchange="ev => _atRisk = ev.Value is true" /> At risk (flag)</label>
+                @if (l.SeriousIssue) { <div class="cap">The line is also at risk because of an open High or Critical issue.</div> }
+                <div class="d-flex flex-wrap" style="gap:12px;">
+                    <label class="cap">Actual start <input type="date" class="act-in" value="@(_actualStart?.ToString("yyyy-MM-dd"))" max="@Today.ToString("yyyy-MM-dd")"
+                                                          @onchange="ev => _actualStart = ParseDate(ev.Value)" /></label>
+                    <label class="cap">Actual end <input type="date" class="act-in" value="@(_actualEnd?.ToString("yyyy-MM-dd"))" max="@Today.ToString("yyyy-MM-dd")"
+                                                        @onchange="ev => _actualEnd = ParseDate(ev.Value)" /></label>
+                </div>
+                <div><MudButton Variant="Variant.Filled" Color="Color.Primary" Size="Size.Small" OnClick="SaveStatusAsync" Disabled="_busy">Save status</MudButton></div>
+                <div class="cap">Completed needs every track of the line's template finished (procurement delivered, payment paid). Reviewed reports set the achieved quantity and the actual start.</div>
+            </div>
+        }
+        <div class="cap mt-3 mb-1"><b>History</b></div>
+        @if (_history is null)
+        {
+            <MudProgressLinear Indeterminate="true" />
+        }
+        else if (_history.Count == 0)
+        {
+            <div class="cap">No change yet.</div>
+        }
+        else
+        {
+            @foreach (var h in _history)
+            {
+                <div class="act-note">
+                    <div class="cap">@h.At.ToString("dd MMM yyyy HH:mm") · @h.Who · @h.Action</div>
+                    @if (h.OldValue is { Length: > 0 }) { <div class="cap">Before: @h.OldValue</div> }
+                    <div>@h.NewValue</div>
+                </div>
+            }
+        }
+    </div>;
+
+    private RenderFragment GroupStatus(TrackerNode n) => @<div class="act-tab">
+        <div class="act-box mb-2">
+            <div class="cap"><b>Progress</b></div>
+            @if (n.DonePercent is decimal d)
+            {
+                <DoneBar Percent="d" Unreviewed="n.DoneUnreviewed" Wide="true" />
+                <div class="cap">@GroupDoneText(n)</div>
+            }
+            else
+            {
+                <div class="cap">No @(n.DoneFromNonBudget ? "" : "budget ")line of this group gives a % done yet.</div>
+            }
+            @if (n.NonBudget > 0 && !n.DoneFromNonBudget)
+            {
+                <div class="cap mt-1">Apart: @n.NonBudgetText. Lines without a budget line are not averaged into the budget-weighted %.</div>
+            }
+        </div>
+        <div class="mb-1">
+            Status of the group: <span class="@ActivityStatuses.Css(n.Status)">@ActivityStatuses.Label(n.Status)</span>
+        </div>
+        <div class="cap mb-2">
+            Completed when every line is completed, partially completed or cancelled; otherwise the most serious status of its open lines
+            (delayed start, delayed, on hold, postponed, started, ongoing, not yet started, not planned).
+        </div>
+        <div class="act-share mb-1">
+            @foreach (var (s, share) in n.StatusShare.OrderBy(x => x.Key))
+            {
+                <div class="@ActivityStatuses.Css(s)" style="width:@((share * 100).ToString("0.##", Inv))%" title="@ActivityStatuses.Label(s): @share.ToString("P0")"></div>
+            }
+        </div>
+        <table class="trk-doc-table">
+            <thead><tr><th>Status</th><th class="num">Lines</th><th class="num">Share @(n.Totals.Count == 1 ? "of the budget" : "of the lines")</th></tr></thead>
+            <tbody>
+                @foreach (var (s, count) in n.Statuses.OrderBy(x => x.Key))
+                {
+                    <tr>
+                        <td><span class="@ActivityStatuses.Css(s)">@ActivityStatuses.Label(s)</span></td>
+                        <td class="num">@count</td>
+                        <td class="num">@n.StatusShare.GetValueOrDefault(s).ToString("P0")</td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+    </div>;
+
+    // ------------------------------------------------------------ tracked line (alter_35): change it or switch it off
+
+    private bool _editingLine;
+    private ProjectTrackedLine? _lineRow;
+    private List<GroupPath> _formGroups = new();
+    private List<UnitOfMeasure> _units = new();
+
+    private async Task StartEditLineAsync(TrackerLine l)
+    {
+        _lineRow = await Tracking.GetTrackedLineAsync(Data.Project.ProjectId, l.TrackedLineId!.Value, UserId);
+        if (_lineRow is null) { Snackbar.Add("This tracked line no longer exists. Reload the page.", Severity.Error); return; }
+        _formGroups = await Tracking.GetGroupsAsync(Data.Project.ProjectId, UserId);
+        if (_units.Count == 0) _units = await Tracking.GetUnitsAsync();
+        _editingLine = true;
+    }
+
+    private async Task LineSavedAsync(int key)
+    {
+        _editingLine = false;
+        await ChangedAsync();
+    }
+
+    private async Task SwitchOffAsync(TrackerLine l)
+    {
+        if (_busy) return;
+        _busy = true;
+        try
+        {
+            var r = await Tracking.SetTrackedLineActiveAsync(Data.Project.ProjectId, l.TrackedLineId!.Value, false, UserId);
+            if (!r.Ok) { Snackbar.Add(r.Error!, Severity.Error); return; }
+            Snackbar.Add($"{l.Code} is switched off: it leaves the tracker; its history is kept.", Severity.Success);
+            await OnChanged.InvokeAsync();
+            await OnClose.InvokeAsync();
+        }
+        finally { _busy = false; }
+    }
+
+    private RenderFragment TrackedLineBox(TrackerLine l) => @<div class="act-box mb-2">
+        <div class="cap"><b>Tracked line</b> · no budget line of its own@(l.LinkedCode is { } lc ? $" · linked to {lc} (its money is shown on the Money tab, never counted again)" : "")</div>
+        @if (l.Note is { Length: > 0 } note) { <div>@note</div> }
+        @if (Data.MayAddLines && !_editingLine)
+        {
+            <div class="d-flex flex-wrap mt-1" style="gap:8px;">
+                <MudButton Size="Size.Small" Variant="Variant.Outlined" OnClick="() => StartEditLineAsync(l)" Disabled="_busy">Change line</MudButton>
+                <MudButton Size="Size.Small" Variant="Variant.Text" Color="Color.Warning" OnClick="() => SwitchOffAsync(l)" Disabled="_busy">Switch off</MudButton>
+            </div>
+            <div class="cap">Switching off removes the line from the tracker; its plan, reports, notes, issues and indicators stay in the history.</div>
+        }
+        @if (_editingLine && _lineRow is not null)
+        {
+            <TrackedLineForm ProjectId="Data.Project.ProjectId" UserId="UserId" Existing="_lineRow" BudgetLines="@Data.Lines.Where(x => !x.IsTracked).ToList()"
+                             Groups="_formGroups" Units="_units" OnSaved="LineSavedAsync" OnCancel="() => _editingLine = false" />
+        }
+    </div>;
+
+    // ------------------------------------------------------------ indicators (alter_35: on lines and groups)
+
+    private bool _mayAddInd;
+    private bool _addingInd;
+    private string _niName = "", _niUnit = "", _niFreq = "";
+    private decimal? _niBaseline, _niTarget;
+
+    private void StartAddIndicator()
+    {
+        _addingInd = true;
+        _niName = "";
+        _niUnit = Line?.Unit ?? "";
+        _niFreq = "";
+        _niBaseline = 0;
+        _niTarget = Line?.Target;
+    }
+
+    private async Task AddIndicatorAsync()
+    {
+        if (_busy) return;
+        _busy = true;
+        try
+        {
+            var input = new IndicatorInput(_niName, _niUnit, _niBaseline ?? 0, _niTarget ?? 0, _niFreq.Length == 0 ? null : _niFreq);
+            var r = await IndicatorLinks.AddIndicatorAsync(Data.Project.ProjectId, Line?.LineKey, Line is null ? Node?.Path : null, input, UserId);
+            if (!r.Ok) { Snackbar.Add(r.Error!, Severity.Error); return; }
+            Snackbar.Add($"Indicator \"{_niName.Trim()}\" added.", Severity.Success);
+            _addingInd = false;
+            await ChangedAsync();
+        }
+        finally { _busy = false; }
+    }
+
+    private void OpenUpdate(LinkedIndicator i)
+    {
+        _indOpen = i.IndicatorId;
+        _indPeriod = IndicatorLinkService.CurrentPeriod(i.Frequency, DateTime.Today);
+        _indValue = null;
+        _indNotes = "";
+    }
+
+    private async Task SaveIndicatorAsync(LinkedIndicator i)
+    {
+        if (_busy) return;
+        _busy = true;
+        try
+        {
+            var r = await IndicatorLinks.AddEntryAsync(Data.Project.ProjectId, i.IndicatorId, _indPeriod, _indValue ?? -1m, _indNotes, UserId);
+            if (!r.Ok) { Snackbar.Add(_indValue is null ? "Enter the value achieved in the period." : r.Error!, Severity.Error); return; }
+            Snackbar.Add($"Progress added to \"{i.Name}\".", Severity.Success);
+            _indOpen = 0;
+            await ChangedAsync();
+        }
+        finally { _busy = false; }
+    }
+
+    private RenderFragment IndicatorsTab(List<LinkedIndicator> list) => @<div class="act-tab">
+        @if (_mayAddInd && !_addingInd)
+        {
+            <div class="mb-2"><MudButton Size="Size.Small" Variant="Variant.Outlined" Color="Color.Primary" StartIcon="@Icons.Material.Filled.Add" OnClick="StartAddIndicator">Add indicator</MudButton></div>
+        }
+        @if (_addingInd)
+        {
+            <div class="act-box mb-2 d-flex flex-column" style="gap:6px;">
+                <div class="cap"><b>New indicator on this @(Line is null ? "group" : "line")</b></div>
+                <input type="text" class="act-in wide" id="ni-name" maxlength="@IndicatorLinkService.MaxNameLength" placeholder="Name, e.g. Number of nets distributed" value="@_niName"
+                       @onchange="ev => _niName = ev.Value?.ToString() ?? string.Empty" aria-label="Indicator name" />
+                <div class="d-flex flex-wrap" style="gap:8px;">
+                    <label class="cap">Unit <input class="act-in" id="ni-unit" maxlength="@IndicatorLinkService.MaxUnitLength" value="@_niUnit" placeholder="Count"
+                                                   @onchange="ev => _niUnit = ev.Value?.ToString() ?? string.Empty" /></label>
+                    <label class="cap">Baseline <input type="number" min="0" step="0.01" class="act-in num" id="ni-baseline" value="@(_niBaseline?.ToString(Inv))"
+                                                       @onchange="ev => _niBaseline = ParseDec(ev.Value)" /></label>
+                    <label class="cap">Target <input type="number" min="0" step="0.01" class="act-in num" id="ni-target" value="@(_niTarget?.ToString(Inv))"
+                                                     @onchange="ev => _niTarget = ParseDec(ev.Value)" /></label>
+                    <label class="cap">Frequency
+                        <select class="act-in" id="ni-freq" value="@_niFreq" @onchange="ev => _niFreq = ev.Value?.ToString() ?? string.Empty">
+                            <option value="">(not said)</option>
+                            @foreach (var fq in IndicatorLinkService.Frequencies) { <option value="@fq">@fq</option> }
+                        </select>
+                    </label>
+                </div>
+                <div class="d-flex" style="gap:8px;">
+                    <MudButton Size="Size.Small" Variant="Variant.Filled" Color="Color.Primary" Disabled="_busy" OnClick="AddIndicatorAsync">Add</MudButton>
+                    <MudButton Size="Size.Small" Variant="Variant.Text" OnClick="() => _addingInd = false">Cancel</MudButton>
+                </div>
+            </div>
+        }
+        @if (list.Count == 0)
+        {
+            <div class="cap">
+                No indicator here yet.@(_mayAddInd ? "" : " Those who may set up indicators (Edit on Indicator tracking, main office) can add one.")
+                Indicators on a group show on the group and on its lines.
+            </div>
+        }
+        @foreach (var i in list)
+        {
+            <div class="act-note">
+                <div class="cap">On @i.Place.Label@(i.PlaceTitle.Length > 0 ? ": " + i.PlaceTitle : "")@(i.Frequency is { } fr ? " · " + fr.ToLowerInvariant() : "")</div>
+                <div><b>@i.Name</b> <span class="cap">(@i.Unit)</span></div>
+                <div class="cap">
+                    Baseline @i.Baseline.ToString("#,##0.##", Inv) · target @i.Target.ToString("#,##0.##", Inv) ·
+                    actual <b>@i.Actual.ToString("#,##0.##", Inv)</b> @(i.LatestPeriod is { } p ? $"(latest {p})" : "(no entry yet)")
+                </div>
+                <div class="d-flex align-center" style="gap:8px;">
+                    <div class="itt-bar" role="progressbar" aria-valuenow="@i.Percent.ToString(Inv)" aria-valuemin="0" aria-valuemax="100" aria-label="@i.Name">
+                        <div class="@(i.Percent >= 80 ? "ok" : i.Percent >= 40 ? "mid" : "low")" style="width:@(Math.Clamp(i.Percent, 0m, 100m).ToString(Inv))%"></div>
+                    </div>
+                    <span class="cap nowrap">@i.Percent.ToString("0.#", Inv)%</span>
+                    @if (_indRights.May(i.IndicatorId) && _indOpen != i.IndicatorId)
+                    {
+                        <MudButton Size="Size.Small" Variant="Variant.Outlined" OnClick="() => OpenUpdate(i)">+ Update</MudButton>
+                    }
+                </div>
+                @if (_indOpen == i.IndicatorId)
+                {
+                    <div class="act-box mt-1 d-flex flex-column" style="gap:6px;">
+                        <div class="d-flex flex-wrap" style="gap:8px;">
+                            <label class="cap">Period <input class="act-in" maxlength="8" value="@_indPeriod" placeholder="@IndicatorLinkService.PeriodHint(i.Frequency)" title="@IndicatorLinkService.PeriodHint(i.Frequency)"
+                                                             @onchange="ev => _indPeriod = ev.Value?.ToString() ?? string.Empty" /></label>
+                            <label class="cap">Achieved in the period (@i.Unit) <input type="number" min="0" step="0.01" class="act-in num" value="@(_indValue?.ToString(Inv))"
+                                                             @onchange="ev => _indValue = ParseDec(ev.Value)" /></label>
+                        </div>
+                        <input type="text" class="act-in wide" maxlength="@IndicatorLinkService.MaxNotesLength" placeholder="Notes / evidence (optional)" value="@_indNotes"
+                               @onchange="ev => _indNotes = ev.Value?.ToString() ?? string.Empty" aria-label="Notes" />
+                        <div class="cap">Enter only what was achieved in this period: the entries are added together.</div>
+                        <div class="d-flex" style="gap:8px;">
+                            <MudButton Size="Size.Small" Variant="Variant.Filled" Color="Color.Primary" Disabled="_busy" OnClick="() => SaveIndicatorAsync(i)">Save</MudButton>
+                            <MudButton Size="Size.Small" Variant="Variant.Text" OnClick="() => _indOpen = 0">Cancel</MudButton>
+                        </div>
+                    </div>
+                }
+            </div>
+        }
+    </div>;
+
+    // ------------------------------------------------------------ issues
+
+    /// <summary>The address of the Raise an issue form for this line or group.</summary>
+    private string RaiseHref()
+    {
+        var href = $"/issues/new?project={Data.Project.ProjectId}";
+        if (Line is { } l) return href + $"&line={l.LineKey}";
+        if (Node is { } n) return href + $"&g1={Uri.EscapeDataString(n.Path.G1)}&g2={Uri.EscapeDataString(n.Path.G2)}&g3={Uri.EscapeDataString(n.Path.G3)}";
+        return href;
+    }
+
+    private RenderFragment IssuesTab => @<div class="act-tab">
+        @if (CanNote)
+        {
+            <div class="mb-2"><MudButton Href="@RaiseHref()" Variant="Variant.Outlined" Size="Size.Small" StartIcon="@Icons.Material.Filled.ReportProblem">Raise an issue</MudButton></div>
+        }
+        @if (_issues is null)
+        {
+            <MudProgressLinear Indeterminate="true" />
+        }
+        else if (_issues.Count == 0)
+        {
+            <div class="cap">No issue was raised here.</div>
+        }
+        else
+        {
+            @foreach (var i in _issues)
+            {
+                <div class="act-note @(i.IsOpen ? "" : "done")">
+                    <div class="d-flex align-center flex-wrap" style="gap:6px;">
+                        <a class="act-link" href="/issues/@i.Issue.IssueId">@i.Issue.IssueNumber</a>
+                        <span class="@IssueTexts.SeverityCss(i.Issue.Severity)">@i.Issue.Severity</span>
+                        <span class="@IssueTexts.StatusCss(i.Issue.Status)">@IssueTexts.StatusLabel(i.Issue.Status)</span>
+                        @if (i.Overdue) { <span class="iss-sev critical">Overdue</span> }
+                    </div>
+                    <div class="body">@i.Issue.Title</div>
+                    <div class="cap">
+                        @IssueTexts.TypeLabel(i.Issue.IssueType) · raised by @i.RaisedByName · @(i.OwnerName is null ? "with " + i.HolderName : "owner " + i.OwnerName)
+                        @(i.Issue.DueDate is DateOnly d && i.IsOpen ? $" · due {d:dd MMM yyyy}" : "")
+                    </div>
+                </div>
+            }
+        }
+    </div>;
+
+    private static string GroupDoneText(TrackerNode n) => n.DoneFromNonBudget
+        ? $"The plain average % done of {n.Measured} of its {n.DoneBase} line{(n.DoneBase == 1 ? "" : "s")} (lines without a budget line). Lines that give no % are left out."
+        : $"The average % done of {n.Measured} of its {n.DoneBase} budget line{(n.DoneBase == 1 ? "" : "s")}, {(n.DoneByMoney ? "weighted by their approved budget" : "as a plain average (other currencies or nothing approved)")}. Lines that give no % are left out.";
+
+    private static decimal? ParseDec(object? value) =>
+        decimal.TryParse(value?.ToString(), NumberStyles.Number, Inv, out var d) ? d : null;
+
+    private static DateOnly? ParseDate(object? value) =>
+        DateOnly.TryParseExact(value?.ToString(), "yyyy-MM-dd", Inv, DateTimeStyles.None, out var d) ? d : null;
+}

@@ -1,0 +1,51 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "erbweb",
+      "runtimeExecutable": "dotnet",
+      "runtimeArgs": ["run", "--project", "ErbWeb.csproj", "--launch-profile", "ErbWeb"],
+      "port": 56731
+    },
+    {
+      "name": "erbweb-test",
+      "runtimeExecutable": "dotnet",
+      "runtimeArgs": ["run", "--project", "ErbWeb.csproj", "--no-launch-profile", "--no-build", "--urls", "http://localhost:56741"],
+      "env": { "ASPNETCORE_ENVIRONMENT": "Development" },
+      "port": 56741
+    },
+    {
+      "name": "erbweb-dvtest",
+      "runtimeExecutable": "dotnet",
+      "runtimeArgs": ["run", "--project", "ErbWeb.csproj", "--no-launch-profile", "--no-build", "--urls", "http://localhost:56742"],
+      "env": {
+        "ASPNETCORE_ENVIRONMENT": "Development",
+        "ConnectionStrings__Erb": "Data Source=localhost;Initial Catalog=ERB6_DVTEST;Integrated Security=True;TrustServerCertificate=True",
+        "Storage__Mode": "Local"
+      },
+      "port": 56742
+    },
+    {
+      "name": "erbweb-demo",
+      "runtimeExecutable": "dotnet",
+      "runtimeArgs": ["run", "--project", "ErbWeb.csproj", "--no-launch-profile", "--no-build", "--urls", "http://localhost:56743"],
+      "env": {
+        "ASPNETCORE_ENVIRONMENT": "Development",
+        "ConnectionStrings__Erb": "Data Source=localhost;Initial Catalog=ERB6;Integrated Security=True;TrustServerCertificate=True",
+        "Storage__Mode": "Local"
+      },
+      "port": 56743
+    },
+    {
+      "name": "erbweb-assettest",
+      "runtimeExecutable": "dotnet",
+      "runtimeArgs": ["run", "--project", "ErbWeb.csproj", "--no-launch-profile", "--no-build", "--urls", "http://localhost:56744"],
+      "env": {
+        "ASPNETCORE_ENVIRONMENT": "Development",
+        "ConnectionStrings__Erb": "Data Source=localhost;Initial Catalog=ERB6_ASSETTEST;Integrated Security=True;TrustServerCertificate=True",
+        "Storage__Mode": "Local"
+      },
+      "port": 56744
+    }
+  ]
+}

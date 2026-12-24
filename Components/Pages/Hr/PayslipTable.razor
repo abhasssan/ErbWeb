@@ -1,0 +1,40 @@
+﻿@* How one month's pay is made up. Used by the pay slip and by the payroll of a month. *@
+<table class="sheet payslip">
+    <thead><tr><th>Pay</th><th class="num">@Cur</th></tr></thead>
+    <tbody>
+        <tr><td class="txt">Monthly salary <span class="slip-ar" lang="ar" dir="rtl">الراتب الشهري</span></td><td class="ro">@N(Sheet.MonthlySalary)</td></tr>
+        <tr><td class="txt">Gross salary for @Sheet.PaidDays of 30 days <span class="slip-ar" lang="ar" dir="rtl">الراتب الإجمالي</span>
+            <span class="cap">basic @N(Sheet.Basic), cost of living @N(Sheet.CostOfLiving), transport @N(Sheet.Transport)</span></td><td class="ro">@N(Sheet.Gross)</td></tr>
+        @foreach (var i in Items(PayrollItem.Allowance))
+        {
+            <tr><td class="txt">@i.Name <span class="slip-ar" lang="ar" dir="rtl">@Ar(i)</span></td><td class="ro">@N(i.Amount)</td></tr>
+        }
+        <tr><td class="txt"><b>Total pay</b> <span class="slip-ar" lang="ar" dir="rtl">إجمالي الاستحقاق</span></td><td class="ro"><b>@N(Sheet.Gross + Sheet.Allowances)</b></td></tr>
+    </tbody>
+    <thead><tr><th>Deductions</th><th class="num">@Cur</th></tr></thead>
+    <tbody>
+        @if (Sheet.EmployeeNsi > 0) { <tr><td class="txt">Social insurance <span class="slip-ar" lang="ar" dir="rtl">التأمين الاجتماعي</span></td><td class="ro">@N(Sheet.EmployeeNsi)</td></tr> }
+        @if (Sheet.TaxToPay > 0)
+        {
+            <tr><td class="txt">Tax <span class="slip-ar" lang="ar" dir="rtl">الضريبة</span>
+                <span class="cap">income tax @N(Sheet.IncomeTax), tax on allowances @N(Sheet.AllowanceTax)@(Sheet.OtherTax > 0 ? $", other tax {N(Sheet.OtherTax)}" : "")@(Sheet.Zakat > 0 ? $", less zakat {N(Sheet.Zakat)}" : "")</span></td><td class="ro">@N(Sheet.TaxToPay)</td></tr>
+        }
+        @if (Sheet.Zakat > 0) { <tr><td class="txt">Zakat <span class="slip-ar" lang="ar" dir="rtl">الزكاة</span></td><td class="ro">@N(Sheet.Zakat)</td></tr> }
+        @foreach (var i in Items(PayrollItem.Deduction))
+        {
+            <tr><td class="txt">@i.Name <span class="slip-ar" lang="ar" dir="rtl">@Ar(i)</span></td><td class="ro">@N(i.Amount)</td></tr>
+        }
+        <tr><td class="txt"><b>Total deductions</b> <span class="slip-ar" lang="ar" dir="rtl">إجمالي الاستقطاعات</span></td><td class="ro"><b>@N(Sheet.TotalDeductions)</b></td></tr>
+    </tbody>
+    <tfoot><tr><td class="txt"><b>Net pay</b> <span class="slip-ar" lang="ar" dir="rtl">صافي الراتب</span></td><td class="ro"><b>@N(Sheet.Net) @Cur</b></td></tr></tfoot>
+</table>
+
+@code {
+    [Parameter, EditorRequired] public PayrollSheet Sheet { get; set; } = null!;
+    [Parameter] public Dictionary<int, string?>? NamesAr { get; set; }
+
+    private string Cur => Sheet.Currency.Trim();
+    private static string N(decimal v) => v.ToString("N2");
+    private IEnumerable<PayrollSheetItem> Items(string kind) => Sheet.Items.Where(i => i.Kind == kind).OrderBy(i => i.ItemId);
+    private string? Ar(PayrollSheetItem i) => NamesAr?.GetValueOrDefault(i.ItemId);
+}

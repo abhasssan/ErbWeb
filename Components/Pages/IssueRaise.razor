@@ -1,0 +1,195 @@
+@page "/issues/new"
+@attribute [Authorize(Policy = AppPages.View + AppPages.Issues)]
+@inherits ErbPageBase
+@inject IssueService IssueSvc
+@inject ActivityTrackingService Tracking
+@inject MasterDataService Data
+@inject SchemaStatus Schema
+@inject NavigationManager Nav
+@inject ISnackbar Snackbar
+@inject ProjectScope Scope
+
+<PageTitle>Raise an issue</PageTitle>
+
+<PageHeading Icon="PageIcons.Issues" Class="mb-1">Raise an issue <span class="trk-ar" lang="ar" dir="rtl">الإبلاغ عن مشكلة</span></PageHeading>
+<MudText Typo="Typo.body2" Class="mb-3">
+    The issue goes to your supervisor on the project team, who accepts it and names who fixes it and by when.
+    A risk is something that may happen; an action point is a task agreed in a meeting.
+</MudText>
+
+@if (_schemaMissing)
+{
+    <MudAlert Severity="Severity.Error" Class="mb-2">
+        The database needs @string.Join(" and ", _schemaScripts) (Database\upgrade_scripts) before this page can open.
+    </MudAlert>
+    return;
+}
+
+@if (_scope.NoTeam || _noAccess)
+{
+    <ProjectAccessNote NoTeam="_scope.NoTeam" NoAccess="_noAccess" />
+    return;
+}
+
+<MudPaper Class="pa-4 iss-raise" Style="max-width:760px;">
+    <div class="d-flex flex-column" style="gap:12px;">
+        @* the projects the user may see (ProjectScope, alter_34); with only one, it is chosen and the picker is hidden *@
+        @if (_projects.Count(p => !ActivityTrackingService.HasEnded(p)) == 1 && _projectId != 0)
+        {
+            <MudText Typo="Typo.body1"><b>Project:</b> @_projects.First(p => p.ProjectId == _projectId).ProjectCode - @_projects.First(p => p.ProjectId == _projectId).ProjectName</MudText>
+        }
+        else
+        {
+            <MudSelect T="int" Value="_projectId" ValueChanged="OnProjectChanged" Label="Project" Required="true">
+                <MudSelectItem T="int" Value="0">Choose a project</MudSelectItem>
+                @foreach (var p in _projects.Where(p => !ActivityTrackingService.HasEnded(p)))
+                {
+                    <MudSelectItem T="int" Value="@p.ProjectId">@p.ProjectCode - @p.ProjectName</MudSelectItem>
+                }
+            </MudSelect>
+        }
+        @if (_data is not null)
+        {
+            <MudSelect T="string" @bind-Value="_target" Label="About">
+                <MudSelectItem T="string" Value="@("")">The whole project</MudSelectItem>
+                @foreach (var g in _groupOptions)
+                {
+                    <MudSelectItem T="string" Value="@("G" + g.Key)">@GroupLabel(g)</MudSelectItem>
+                }
+                @foreach (var l in _data.Lines)
+                {
+                    <MudSelectItem T="string" Value="@("L" + l.LineKey)">Line @l.Code - @l.Title@(l.IsTracked ? " (no budget)" : "")</MudSelectItem>
+                }
+            </MudSelect>
+        }
+        <div class="d-flex flex-wrap iss-raise-row" style="gap:12px;">
+            <MudSelect T="string" @bind-Value="_type" Label="Type" Style="min-width:160px; max-width:200px;">
+                @foreach (var t in IssueTexts.Types)
+                {
+                    <MudSelectItem T="string" Value="@t">@IssueTexts.TypeLabel(t) · @IssueTexts.TypeLabelAr(t)</MudSelectItem>
+                }
+            </MudSelect>
+            <MudSelect T="string" @bind-Value="_category" Label="Category" Style="min-width:220px; max-width:280px;">
+                @foreach (var c in IssueTexts.Categories)
+                {
+                    <MudSelectItem T="string" Value="@c">@IssueTexts.CategoryLabel(c) · @IssueTexts.CategoryLabelAr(c)</MudSelectItem>
+                }
+            </MudSelect>
+            <MudSelect T="string" @bind-Value="_severity" Label="Severity" Style="min-width:160px; max-width:200px;">
+                @foreach (var s in IssueTexts.Severities)
+                {
+                    <MudSelectItem T="string" Value="@s">@s · @IssueTexts.SeverityLabelAr(s)</MudSelectItem>
+                }
+            </MudSelect>
+            @if (_type == "Risk")
+            {
+                <MudSelect T="string" @bind-Value="_likelihood" Label="Likelihood" Style="min-width:140px; max-width:180px;">
+                    @foreach (var s in IssueTexts.Likelihoods)
+                    {
+                        <MudSelectItem T="string" Value="@s">@s</MudSelectItem>
+                    }
+                </MudSelect>
+            }
+        </div>
+        <MudTextField @bind-Value="_title" Label="Title" MaxLength="IssueService.MaxTitleLength" Counter="IssueService.MaxTitleLength" Immediate="true" />
+        <MudTextField @bind-Value="_description" Label="What happened, and what is needed" Lines="5" MaxLength="IssueService.MaxDescriptionLength" />
+        <div>
+            <MudText Typo="Typo.caption">Or say it: a voice note of up to 2 minutes, sent with the issue.</MudText>
+            <VoiceRecorder @ref="_voice" OnIssue="true" Placeholder="Short text with the voice note (optional)" />
+        </div>
+        <MudText Typo="Typo.caption">Due by default in @IssueTexts.DefaultDays(_severity) days (@_severity); the supervisor may change it.</MudText>
+        <div class="d-flex" style="gap:8px;">
+            <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="SaveAsync" Disabled="@(_busy || _projectId == 0)">Raise the issue</MudButton>
+            <MudButton Variant="Variant.Text" Href="/monitoring/issues">Cancel</MudButton>
+        </div>
+    </div>
+</MudPaper>
+
+@code {
+    private bool _schemaMissing, _busy;
+    private List<string> _schemaScripts = new();
+    private VoiceRecorder? _voice;
+    private List<Project> _projects = new();
+    private int _projectId;
+    private ProjectScopeInfo _scope = ProjectScopeInfo.None;
+    /// <summary>The address asked for a project whose team the user is not on (alter_34).</summary>
+    private bool _noAccess;
+    private TrackerData? _data;
+    private List<GroupPath> _groupOptions = new();
+    private string _target = "";
+    private string _type = "Issue", _category = "Other", _severity = "Medium", _likelihood = "Medium";
+    private string? _title, _description;
+
+    [SupplyParameterFromQuery(Name = "project")] public int? ProjectQ { get; set; }
+    [SupplyParameterFromQuery(Name = "line")] public int? LineQ { get; set; }
+    [SupplyParameterFromQuery(Name = "g1")] public string? G1Q { get; set; }
+    [SupplyParameterFromQuery(Name = "g2")] public string? G2Q { get; set; }
+    [SupplyParameterFromQuery(Name = "g3")] public string? G3Q { get; set; }
+    [SupplyParameterFromQuery(Name = "severity")] public string? SeverityQ { get; set; }
+
+    protected override async Task OnPageInitializedAsync()
+    {
+        _schemaScripts = Schema.Missing.Where(s => new[] { "alter_28", "alter_29", "alter_30", "alter_33", "alter_34", "alter_35" }.Any(a => s.Contains(a, StringComparison.OrdinalIgnoreCase))).ToList();
+        _schemaMissing = _schemaScripts.Count > 0;
+        if (_schemaMissing) return;
+        _scope = await Scope.ForUserAsync(CurrentUserId);
+        var all = await Data.GetProjectsAsync();
+        _projects = _scope.Filter(all);
+        _noAccess = ProjectQ is int asked && all.Any(x => x.ProjectId == asked) && !_scope.Can(asked);
+        if (_noAccess) return;
+        if (IssueTexts.Severities.Contains(SeverityQ)) _severity = SeverityQ!;
+        var open = _projects.Where(x => !ActivityTrackingService.HasEnded(x)).ToList();
+        if (ProjectQ is null && open.Count == 1) await OnProjectChanged(open[0].ProjectId);
+        if (ProjectQ is int p && _projects.Any(x => x.ProjectId == p))
+        {
+            await OnProjectChanged(p);
+            if (LineQ is int l && _data?.Lines.Any(x => x.LineKey == l) == true) _target = "L" + l;
+            else if (!string.IsNullOrEmpty(G1Q) || !string.IsNullOrEmpty(G2Q) || !string.IsNullOrEmpty(G3Q))
+            {
+                var key = new GroupPath(G1Q ?? "", G2Q ?? "", G3Q ?? "").Key;
+                if (_groupOptions.Any(g => g.Key == key)) _target = "G" + key;
+            }
+        }
+    }
+
+    private async Task OnProjectChanged(int projectId)
+    {
+        _projectId = projectId;
+        _target = "";
+        _data = projectId == 0 ? null : await Tracking.LoadAsync(projectId, CurrentUserId);
+        _groupOptions = new();
+        if (_data is null) return;
+        foreach (var l in _data.Lines)
+        {
+            if (l.G1.Length + l.G2.Length + l.G3.Length == 0) continue;
+            foreach (var path in new[] { new GroupPath(l.G1, "", ""), new GroupPath(l.G1, l.G2, ""), new GroupPath(l.G1, l.G2, l.G3) })
+            {
+                var last = path.Level switch { 3 => path.G3, 2 => path.G2, _ => path.G1 };
+                if (last.Length > 0 && _groupOptions.All(g => g.Key != path.Key)) _groupOptions.Add(path);
+            }
+        }
+        _groupOptions = _groupOptions.OrderBy(g => g.G1).ThenBy(g => g.G2).ThenBy(g => g.G3).ToList();
+    }
+
+    private static string GroupLabel(GroupPath g) =>
+        (g.Level switch { 1 => "Output", 2 => "Activity", _ => "Sub-activity" }) + ": " + string.Join(" > ", new[] { g.G1, g.G2, g.G3 }.Where(x => x.Length > 0));
+
+    private async Task SaveAsync()
+    {
+        if (_busy) return;
+        _busy = true;
+        try
+        {
+            int? line = _target.StartsWith('L') && int.TryParse(_target[1..], System.Globalization.NumberStyles.AllowLeadingSign, System.Globalization.CultureInfo.InvariantCulture, out var id) ? id : null;   // a tracked line's key is below 0
+            var group = _target.StartsWith('G') ? _groupOptions.FirstOrDefault(g => "G" + g.Key == _target) : null;
+            var (r, issueId) = await IssueSvc.RaiseAsync(new IssueNew(_projectId, line, group, _type, _category, _severity,
+                _type == "Risk" ? _likelihood : null, _title ?? "", _description), CurrentUserId);
+            if (!r.Ok) { Snackbar.Add(r.Error!, Severity.Error); return; }
+            // a recorded voice note goes with it: queued in the browser and sent (again after a dropped connection)
+            var withVoice = _voice is not null && await _voice.TakePendingAsync(issueId);
+            Snackbar.Add(withVoice ? "The issue was raised; its voice note is being sent." : "The issue was raised.", Severity.Success);
+            Nav.NavigateTo($"/issues/{issueId}");
+        }
+        finally { _busy = false; }
+    }
+}

@@ -1,0 +1,7 @@
+@using System.Globalization
+@using Microsoft.EntityFrameworkCore
+@using ErbWeb.Data
+@layout IttLayout
+@attribute [Authorize(Policy = AppPages.View + AppPages.IndicatorTracking)]
+@inherits ErbPageBase
+@inject ProjectScope Scope

@@ -1,0 +1,122 @@
+@page "/sub-budgets"
+@attribute [Authorize(Policy = AppPages.View + AppPages.SubBudgets)]
+@inherits ErbPageBase
+@inject SubBudgetService SubBudgetData
+@inject MasterDataService Data
+
+<PageTitle>Sub-budgets</PageTitle>
+
+<PageHeading Icon="PageIcons.SubBudgets" Class="mb-1">Sub-budgets</PageHeading>
+<MudText Typo="Typo.body2" Class="mb-4">
+    A sub-budget is a named part of a project's <MudLink Href="/budget-lines">master budget</MudLink> for one quarter.
+    Purchase requests, orders and advance settlements choose their budget lines from open sub-budgets.
+</MudText>
+
+<MudPaper Class="pa-3 mb-2">
+    <div class="d-flex align-center flex-wrap" style="gap:12px;">
+        <MudSelect T="int" Value="_projectFilter" ValueChanged="OnProjectFilterChanged"
+                   Label="Project" Style="min-width:260px; max-width:420px;">
+            <MudSelectItem T="int" Value="0">All projects</MudSelectItem>
+            @foreach (var p in _projects)
+            {
+                <MudSelectItem T="int" Value="@p.ProjectId">@p.ProjectCode - @p.ProjectName</MudSelectItem>
+            }
+        </MudSelect>
+        <MudTextField @bind-Value="_search" Placeholder="Search" Immediate="true" Style="max-width:260px;"
+                      Adornment="Adornment.Start" AdornmentIcon="@Icons.Material.Filled.Search" AdornmentColor="Color.Primary" />
+        <MudSpacer />
+        @if (_canEdit)
+        {
+            <MudButton Variant="Variant.Filled" Color="Color.Primary" StartIcon="@Icons.Material.Filled.Add"
+                       Href="/sub-budgets/new">New sub-budget</MudButton>
+        }
+    </div>
+</MudPaper>
+
+@if (_loading)
+{
+    <MudProgressLinear Indeterminate="true" />
+}
+else
+{
+    var visible = _items.Where(Matches).ToList();
+    <MudPaper Class="sheet-wrap mb-2">
+        <table class="sheet">
+            <thead>
+                <tr>
+                    <th>#</th>
+                    <th style="min-width:220px;">Name</th>
+                    <th style="min-width:110px;">Project</th>
+                    <th style="min-width:90px;">Quarter</th>
+                    <th style="min-width:100px;">Status</th>
+                    <th>Lines</th>
+                    <th style="min-width:64px;">Cur.</th>
+                    <th style="min-width:130px;">Amount</th>
+                    <th>Committed</th>
+                    <th>Spent</th>
+                    <th>Not used</th>
+                </tr>
+            </thead>
+            <tbody>
+                @{ var number = 0; }
+                @foreach (var s in visible)
+                {
+                    number++;
+                    var row = s;
+                    <tr @key="row">
+                        <td class="ro">@number</td>
+                        <td class="txt"><MudLink Href="@($"/sub-budgets/{row.SubBudgetId}")">@row.Name</MudLink></td>
+                        <td class="txt">@row.ProjectCode</td>
+                        <td class="txt">@row.Year Q@(row.Quarter)</td>
+                        <td class="txt"><StatusChip Status="@row.Status" /></td>
+                        <td class="ro">@row.Lines</td>
+                        <td class="txt">@foreach (var t in row.Totals) { <div>@t.Currency</div> }</td>
+                        <td class="ro">@foreach (var t in row.Totals) { <div>@t.Amount.ToString("N2")</div> }</td>
+                        <td class="ro">@foreach (var t in row.Totals) { <div>@t.Committed.ToString("N2")</div> }</td>
+                        <td class="ro">@foreach (var t in row.Totals) { <div>@t.Spent.ToString("N2")</div> }</td>
+                        <td class="ro">@foreach (var t in row.Totals) { <div>@((t.Amount - t.Committed - t.Spent).ToString("N2"))</div> }</td>
+                    </tr>
+                }
+                @if (visible.Count == 0)
+                {
+                    <tr><td class="txt" colspan="11">No sub-budgets found.</td></tr>
+                }
+            </tbody>
+        </table>
+    </MudPaper>
+}
+
+@code {
+    private List<SubBudgetListRow> _items = new();
+    private List<Project> _projects = new();
+    private string _search = "";
+    private int _projectFilter;
+    private bool _loading = true;
+    private bool _canEdit;
+
+    protected override async Task OnPageInitializedAsync()
+    {
+        _canEdit = MayEdit(AppPages.SubBudgets) && await InMainOfficeAsync();
+        _projects = await Data.GetProjectsAsync();
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        _loading = true;
+        _items = await SubBudgetData.GetListAsync(_projectFilter);
+        _loading = false;
+    }
+
+    private async Task OnProjectFilterChanged(int projectId)
+    {
+        _projectFilter = projectId;
+        await LoadAsync();
+    }
+
+    private bool Matches(SubBudgetListRow s) =>
+        string.IsNullOrWhiteSpace(_search)
+        || s.Name.Contains(_search, StringComparison.OrdinalIgnoreCase)
+        || s.ProjectCode.Contains(_search, StringComparison.OrdinalIgnoreCase)
+        || $"{s.Year} Q{s.Quarter}".Contains(_search, StringComparison.OrdinalIgnoreCase);
+}

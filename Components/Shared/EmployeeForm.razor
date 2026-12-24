@@ -1,0 +1,111 @@
+@* The form of an employee: a new person, an existing user, or an employee already in HR. Used by the Employees page and the employee file. *@
+@inherits ErbPageBase
+@inject HrService Hr
+@inject MasterDataService Data
+@inject ISnackbar Snackbar
+
+@if (_form is { } f)
+{
+    <MudPaper Class="pa-4 mb-3 no-print">
+        <MudText Typo="Typo.h6" Class="mb-2">@(f.HasProfile ? "Edit employee" : f.UserId == 0 ? "New employee" : $"Add {f.FullName} to the employees")</MudText>
+        @if (f.AccountLocked)
+        {
+            <MudAlert Severity="Severity.Info" Dense="true" Class="mb-2">This person can sign in, so an administrator changes the name, email, office and active state on the Users page.</MudAlert>
+        }
+        <MudGrid>
+            <MudItem xs="6" sm="2"><MudTextField @bind-Value="f.Code" Label="Employee code" MaxLength="20" /></MudItem>
+            <MudItem xs="12" sm="4"><MudTextField @bind-Value="f.FullName" Label="Full name" MaxLength="150" Disabled="f.AccountLocked" /></MudItem>
+            <MudItem xs="12" sm="3">
+                <MudTextField @bind-Value="f.Email" Label="Email (optional)" MaxLength="150" Disabled="f.AccountLocked"
+                              HelperText="@(f.UserId == 0 ? "The new employee cannot sign in until an administrator sets a password." : null)" />
+            </MudItem>
+            <MudItem xs="12" sm="3">
+                <MudSelect T="int?" @bind-Value="f.LocationId" Label="Office" Disabled="f.AccountLocked">
+                    @if (_anyOffice) { <MudSelectItem T="int?" Value="@((int?)null)">(none)</MudSelectItem> }
+                    @foreach (var l in _offices)
+                    {
+                        <MudSelectItem T="int?" Value="@((int?)l.LocationId)">@l.LocationName</MudSelectItem>
+                    }
+                </MudSelect>
+            </MudItem>
+            <MudItem xs="12" sm="3"><MudTextField @bind-Value="f.JobTitle" Label="Job title" MaxLength="150" /></MudItem>
+            <MudItem xs="12" sm="3"><MudTextField @bind-Value="f.Department" Label="Department" MaxLength="150" /></MudItem>
+            <MudItem xs="12" sm="3">
+                <MudSelect T="int?" @bind-Value="f.SupervisorUserId" Label="HR supervisor" HelperText="Approves leave and timesheets">
+                    <MudSelectItem T="int?" Value="@((int?)null)">(none)</MudSelectItem>
+                    @foreach (var s in _supervisors.Where(s => s.UserId != f.UserId || f.UserId == 0))
+                    {
+                        <MudSelectItem T="int?" Value="@((int?)s.UserId)">@s.Name</MudSelectItem>
+                    }
+                    @if (f.SupervisorUserId is int gone && _supervisors.All(s => s.UserId != gone))
+                    {
+                        <MudSelectItem T="int?" Value="@((int?)gone)">(inactive user)</MudSelectItem>
+                    }
+                </MudSelect>
+            </MudItem>
+            <MudItem xs="6" sm="3">
+                <MudSelect T="string" @bind-Value="f.Gender" Label="Gender" Clearable="true">
+                    <MudSelectItem T="string" Value="@("Male")">Male</MudSelectItem>
+                    <MudSelectItem T="string" Value="@("Female")">Female</MudSelectItem>
+                </MudSelect>
+            </MudItem>
+            <MudItem xs="6" sm="3"><MudTextField @bind-Value="f.Phone" Label="Phone" MaxLength="50" /></MudItem>
+            <MudItem xs="6" sm="3"><MudTextField @bind-Value="f.NationalId" Label="National ID" MaxLength="50" /></MudItem>
+            <MudItem xs="6" sm="3"><MudText Typo="Typo.caption">Date of birth</MudText><InputDate @bind-Value="f.DateOfBirth" class="date-input" /></MudItem>
+            <MudItem xs="6" sm="3"><MudText Typo="Typo.caption">Hire date</MudText><InputDate @bind-Value="f.HireDate" class="date-input" /></MudItem>
+            <MudItem xs="6" sm="3"><MudText Typo="Typo.caption">Last working day</MudText><InputDate @bind-Value="f.EndDate" class="date-input" /></MudItem>
+            @if (_editsSalary)
+            {
+                <MudItem xs="6" sm="3"><MudNumericField T="decimal" @bind-Value="f.MonthlySalary" Min="0m" HideSpinButtons="true" Label="Monthly salary" Format="N2" /></MudItem>
+                <MudItem xs="3" sm="2"><MudTextField @bind-Value="f.SalaryCurrency" Label="Currency" MaxLength="3" /></MudItem>
+                <MudItem xs="3" sm="2"><MudNumericField T="decimal" @bind-Value="f.SalaryExchangeRate" Min="0m" HideSpinButtons="true" Label="@($"Rate to {_baseCurrency}")" /></MudItem>
+            }
+            <MudItem xs="6" sm="2"><MudCheckBox T="bool" @bind-Value="f.IsActive" Label="Active" Color="Color.Primary" Disabled="f.AccountLocked" /></MudItem>
+            <MudItem xs="12">
+                <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="SaveAsync" Disabled="_busy" Class="mr-2">Save</MudButton>
+                <MudButton OnClick="OnCancel">Cancel</MudButton>
+            </MudItem>
+        </MudGrid>
+    </MudPaper>
+}
+
+@code {
+    /// <summary>0 = a new person.</summary>
+    [Parameter] public int EmployeeId { get; set; }
+    [Parameter] public EventCallback<int> OnSaved { get; set; }
+    [Parameter] public EventCallback OnCancel { get; set; }
+
+    private EmployeeEdit? _form;
+    private List<Location> _offices = new();
+    private List<HrPerson> _supervisors = new();
+    private string _baseCurrency = "";
+    private bool _anyOffice;
+    private bool _editsSalary;
+    private bool _busy;
+
+    protected override async Task OnPageInitializedAsync()
+    {
+        _form = await Hr.GetEditAsync(EmployeeId, CurrentUserId);
+        if (_form is null) { Snackbar.Add(HrRules.Refused, Severity.Error); await OnCancel.InvokeAsync(); return; }
+        _anyOffice = await InMainOfficeAsync();
+        _offices = await MyLocationsAsync(await Data.GetLocationsAsync());
+        if (EmployeeId == 0) _form.LocationId ??= _offices.FirstOrDefault()?.LocationId;
+        _supervisors = await Hr.GetSupervisorsAsync();
+        _baseCurrency = await Data.GetBaseCurrencyAsync();
+        _editsSalary = MayEdit(AppPages.HrSalaries) && EmployeeId != CurrentUserId;
+    }
+
+    private async Task SaveAsync()
+    {
+        if (_form is null || _busy) return;
+        _busy = true;
+        try
+        {
+            var (result, id) = await Hr.SaveEmployeeAsync(_form, CurrentUserId);
+            if (!result.Ok) { Snackbar.Add(result.Error!, Severity.Error); return; }
+            Snackbar.Add("Employee saved.", Severity.Success);
+            await OnSaved.InvokeAsync(id);
+        }
+        finally { _busy = false; }
+    }
+}

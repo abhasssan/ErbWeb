@@ -1,0 +1,515 @@
+@page "/hr/timesheets/{EmployeeId:int}/{Year:int}/{Month:int}"
+@attribute [Authorize(Policy = AppPages.View + AppPages.HrTimesheets)]
+@inherits ErbPageBase
+@inject TimesheetService Sheets
+@inject SchemaStatus Schema
+@inject ISnackbar Snackbar
+@inject IJSRuntime JS
+@using System.Globalization
+
+<PageTitle>Timesheet</PageTitle>
+
+@if (!_ready)
+{
+    <MudAlert Severity="Severity.Error">@HrSchema.TimesheetMessage</MudAlert>
+    return;
+}
+@if (_d is null)
+{
+    @if (_loading) { <MudProgressLinear Indeterminate="true" /> }
+    else { <MudAlert Severity="Severity.Warning">@(_error ?? HrRules.Refused)</MudAlert> }
+    return;
+}
+
+<div class="d-flex align-center flex-wrap mb-2" style="gap:8px;">
+    <PageHeading Icon="PageIcons.HrTimesheets">Timesheet @MonthName <span class="trk-ar" lang="ar" dir="rtl">كشف ساعات العمل</span></PageHeading>
+    <StatusChip Status="@_d.Sheet.Status" />
+    <MudSpacer />
+    <MudButton Class="no-print" Href="@($"/hr/timesheets?month={Year}-{Month:00}")" StartIcon="@Icons.Material.Filled.ArrowBack">All timesheets</MudButton>
+    <MudButton Class="no-print" StartIcon="@Icons.Material.Filled.Print" OnClick="@(() => JS.InvokeVoidAsync("print"))" Disabled="_dirty">Print</MudButton>
+</div>
+
+<MudPaper Class="pa-3 mb-3">
+    <b>@_d.EmployeeName</b> (@_d.EmployeeCode)@(_d.JobTitle is null ? "" : $", {_d.JobTitle}")@(_d.Office.Length == 0 ? "" : $", {_d.Office}")
+    <MudText Typo="Typo.body2">
+        HR supervisor: @(_d.SupervisorName ?? "none, HR decides")
+        @if (_d.MaySeeSalary) { <text> · Salary of the month: <b>@(_d.Sheet.SalarySnapshot == 0 ? "not entered by HR yet" : $"{_d.Sheet.SalarySnapshot:N2} {_d.Sheet.SalaryCurrency.Trim()}")</b></text> }
+        @if (_d.DecidedBy is not null) { <text> · @(_d.Sheet.Status is "Rejected" ? "Rejected" : "Approved") by @_d.DecidedBy on @_d.Sheet.DecidedAt?.ToString("yyyy-MM-dd")</text> }
+    </MudText>
+</MudPaper>
+
+@if (_error is not null) { <MudAlert Severity="Severity.Warning" Class="mb-3">@_error</MudAlert> }
+@if (_d.Sheet.Status == "Rejected" && _d.Sheet.RejectionComment is not null)
+{
+    <MudAlert Severity="Severity.Warning" Class="mb-3">Sent back: @_d.Sheet.RejectionComment</MudAlert>
+}
+
+<MudPaper Class="pa-4 mb-3">
+    <MudText Typo="Typo.h6" Class="mb-1">Split of the salary</MudText>
+    @if (_d.MayEdit)
+    {
+        <MudText Typo="Typo.body2" Class="mb-2 no-print">Give each project its percent@(_d.MaySeeSalary ? " or amount" : ""). What no project pays goes to the company budget.</MudText>
+    }
+    <div class="sheet-wrap">
+        <table class="sheet" style="max-width:760px;">
+            <thead><tr><th>Project</th><th class="num" style="width:110px;">Percent</th>@if (_d.MaySeeSalary) { <th class="num" style="width:150px;">Amount (@_d.Sheet.SalaryCurrency.Trim())</th> }@if (_d.MayEdit) { <th style="width:40px;"></th> }</tr></thead>
+            <tbody>
+                @foreach (var s in _split)
+                {
+                    <tr @key="s">
+                        @if (_d.MayEdit)
+                        {
+                            <td>
+                                <select value="@s.ProjectId" @onchange="e => ChangeProject(s, e.Value)">
+                                    <option value="0">Choose a project</option>
+                                    @foreach (var p in _projects.Where(p => p.ProjectId == s.ProjectId || _split.All(x => x.ProjectId != p.ProjectId)))
+                                    {
+                                        <option value="@p.ProjectId">@p.ProjectCode - @p.ProjectName</option>
+                                    }
+                                    @if (s.ProjectId != 0 && _projects.All(p => p.ProjectId != s.ProjectId)) { <option value="@s.ProjectId">@CodeOf(s.ProjectId)</option> }
+                                </select>
+                            </td>
+                            <td><input class="num" inputmode="decimal" aria-label="Percent" value="@s.Percentage.ToString("0.##", Inv)" @onchange="e => SetPercent(s, e.Value)" /></td>
+                            @if (_d.MaySeeSalary) { <td><input class="num" inputmode="decimal" aria-label="Amount" value="@AmountOf(s).ToString("0.00", Inv)" @onchange="e => SetAmount(s, e.Value)" /></td> }
+                            <td><MudIconButton Icon="@Icons.Material.Filled.Close" Size="Size.Small" OnClick="() => RemoveProject(s)" title="Remove" /></td>
+                        }
+                        else
+                        {
+                            <td class="txt">@CodeOf(s.ProjectId) - @NameOf(s.ProjectId)</td>
+                            <td class="ro">@s.Percentage.ToString("0.##")%</td>
+                            @if (_d.MaySeeSalary) { <td class="ro">@AmountOf(s).ToString("N2")</td> }
+                        }
+                    </tr>
+                }
+                <tr>
+                    <td class="txt">@CodeOf(_d.CompanyProjectId) - Company budget (the rest)</td>
+                    <td class="ro" style="@(CompanyPercent < 0 ? "color:var(--mud-palette-error);" : "")">@CompanyPercent.ToString("0.##")%</td>
+                    @if (_d.MaySeeSalary) { <td class="ro">@CompanyAmount.ToString("N2")</td> }
+                    @if (_d.MayEdit) { <td></td> }
+                </tr>
+            </tbody>
+        </table>
+    </div>
+    @if (_d.MayEdit)
+    {
+        <MudButton Class="no-print mt-2" Size="Size.Small" StartIcon="@Icons.Material.Filled.Add" OnClick="AddProject">Add a project</MudButton>
+    }
+</MudPaper>
+
+<MudPaper Class="pa-4 mb-3">
+    <div class="d-flex align-center flex-wrap mb-1" style="gap:8px;">
+        <MudText Typo="Typo.h6">Hours</MudText>
+        <MudSpacer />
+        @if (_d.MayEdit) { <MudButton Class="no-print" Size="Size.Small" Variant="Variant.Outlined" StartIcon="@Icons.Material.Filled.AutoFixHigh" OnClick="FillDays">Fill working days from the split</MudButton> }
+    </div>
+    <MudText Typo="Typo.body2" Class="mb-2">
+        Worked <b>@_hours.Values.Sum().ToString("0.##") h</b>@if (_d.Leave.Count > 0) { <text> + leave <b>@LeaveTotal.ToString("0.##") h</b> = <b>@((_hours.Values.Sum() + LeaveTotal).ToString("0.##")) h</b></text> } of a standard @_d.Settings.StandardMonthlyHours.ToString("0.##") h month. Grey days are weekends; L is approved leave.
+    </MudText>
+    <div class="sheet-wrap">
+        <table class="sheet ts-grid">
+            <thead>
+                <tr>
+                    <th>Project</th>
+                    @foreach (var day in DaysOfMonth) { <th class="ts-day @DayClass(day)" title="@day.ToString("dddd", Inv)">@day.Day<br />@day.ToString("ddd", Inv)[..2]@(_d.Leave.ContainsKey(day) ? " L" : "")</th> }
+                    <th class="num">Total</th>
+                </tr>
+            </thead>
+            <tbody>
+                @foreach (var pid in HourProjects)
+                {
+                    <tr @key="pid">
+                        <td class="txt" title="@NameOf(pid)">@CodeOf(pid)</td>
+                        @foreach (var day in DaysOfMonth)
+                        {
+                            <td class="@DayClass(day)">
+                                @if (_d.MayEdit) { <input class="num" inputmode="decimal" aria-label="@($"{CodeOf(pid)} {day:yyyy-MM-dd}")" value="@Cell(pid, day)" @onchange="e => SetHours(pid, day, e.Value)" /> }
+                                else { <span class="ts-ro">@Cell(pid, day)</span> }
+                            </td>
+                        }
+                        <td class="ro" title="Hours of the month, and their part of all hours against the percent of the project">@ProjectHours(pid).ToString("0.##")<span class="cap" style="white-space:nowrap;">@(_hours.Count == 0 ? "" : $"{Share(pid):0.#}% of ")@PercentOf(pid).ToString("0.##")%</span></td>
+                    </tr>
+                }
+                @foreach (var type in LeaveRows)
+                {
+                    <tr @key="type" class="ts-leave-row">
+                        <td class="txt">@TimesheetService.LeaveLabel(type)<span class="cap" lang="ar" dir="rtl">@LeaveArabic(type)</span></td>
+                        @foreach (var day in DaysOfMonth)
+                        {
+                            <td class="@DayClass(day)"><span class="ts-ro">@(_d.Leave.GetValueOrDefault(day) is { } l && l.Type == type ? l.Hours.ToString("0.##", Inv) : "")</span></td>
+                        }
+                        <td class="ro">@if (_d.Leave.Values.Where(l => l.Type == type).ToList() is { Count: > 0 } mine) { @mine.Sum(l => l.Hours).ToString("0.##")<span class="cap" style="white-space:nowrap;">@mine.Count day(s)</span> }</td>
+                    </tr>
+                }
+            </tbody>
+            <tfoot>
+                <tr>
+                    <td class="txt">Total</td>
+                    @foreach (var day in DaysOfMonth) { <td class="ts-sum">@(DayTotal(day) + (_d.Leave.GetValueOrDefault(day)?.Hours ?? 0m) is var sum && sum != 0 ? sum.ToString("0.##") : "")</td> }
+                    <td class="ro">@((_hours.Values.Sum() + LeaveTotal).ToString("0.##"))</td>
+                </tr>
+            </tfoot>
+        </table>
+    </div>
+    <MudText Typo="Typo.body2" Class="mt-1 no-print">
+        The leave rows fill in by themselves from approved requests on the <MudLink Href="/hr/leave">Leave page</MudLink>. Leave does not count in the project percentages.
+    </MudText>
+    @if (_d.LeaveChanges.Count > 0)
+    {
+        <MudAlert Severity="Severity.Warning" Dense="true" Class="mt-2 no-print">
+            <b>Leave changed after this timesheet was submitted</b>
+            @foreach (var c in _d.LeaveChanges) { <div>@c</div> }
+            <div>Send the timesheet back and submit it again to bring it up to date.</div>
+        </MudAlert>
+    }
+    @if (WorkedOnLeave.Count > 0)
+    {
+        <MudText Typo="Typo.body2" Color="Color.Warning" Class="mt-1 no-print">Project hours are entered on days of approved leave: @string.Join(", ", WorkedOnLeave). Remove the hours, or cancel the leave if the employee worked.</MudText>
+    }
+    @foreach (var w in DayWarnings) { <MudText Typo="Typo.body2" Color="Color.Warning" Class="mt-1 no-print">@w</MudText> }
+    @if (MonthDifferences is { Count: > 0 } wrong)
+    {
+        <MudAlert Severity="Severity.Error" Dense="true" Class="mt-2 no-print">
+            <b>The hours of the month do not match the project percentages</b> <span class="trk-ar" lang="ar" dir="rtl">ساعات الشهر لا تطابق نسب المشاريع</span>
+            <div>@(_d.MayEdit ? "The timesheet cannot be submitted while" : "") a project is more than @_d.Settings.WeeklyTolerancePercent.ToString("0.##")% of the hours away from its percent.@(_d.MayEdit ? " You can save the draft." : "")</div>
+            @foreach (var w in wrong) { <div>@w</div> }
+        </MudAlert>
+    }
+    @if (SplitWarnings is { Count: > 0 } off)
+    {
+        <MudAlert Severity="Severity.Warning" Dense="true" Class="mt-2 no-print">
+            <b>Some weeks do not match the project percentages</b> <span class="trk-ar" lang="ar" dir="rtl">بعض الأسابيع لا تطابق نسب المشاريع</span>
+            <div>Checked on the total of each week, with @_d.Settings.WeeklyTolerancePercent.ToString("0.##")% allowed.@(_d.MayEdit ? " This is only a warning: the total of the month decides whether you can submit." : "")</div>
+            @foreach (var w in off.Take(6)) { <div>@w</div> }
+            @if (off.Count > 6) { <div>and @(off.Count - 6) more.</div> }
+        </MudAlert>
+    }
+</MudPaper>
+
+<div class="no-print mb-4">
+    @if (_d.MayEdit)
+    {
+        <MudButton Variant="Variant.Outlined" Color="Color.Primary" OnClick="() => SaveAsync(false)" Disabled="_busy" Class="mr-2">Save draft</MudButton>
+        <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="() => SaveAsync(true)" Disabled="_busy">Submit for approval</MudButton>
+    }
+    @if (_d.MayDecide || _d.MayReopen)
+    {
+        <MudPaper Class="pa-4 mb-3">
+            @if (_d.MayDecide) { <MudButton Variant="Variant.Filled" Color="Color.Success" OnClick="() => DecideAsync(true)" Disabled="_busy" Class="mb-2">Approve</MudButton> }
+            <MudTextField @bind-Value="_comment" Label="@(_d.MayDecide ? "Why is it sent back?" : "Why is it reopened?")" MaxLength="480" Immediate="true" />
+            @if (_d.MayDecide) { <MudButton Variant="Variant.Outlined" Color="Color.Error" OnClick="() => DecideAsync(false)" Disabled="@(_busy || string.IsNullOrWhiteSpace(_comment))" Class="mt-2">Send back</MudButton> }
+            else { <MudButton Variant="Variant.Outlined" Color="Color.Warning" OnClick="ReopenAsync" Disabled="@(_busy || string.IsNullOrWhiteSpace(_comment))" Class="mt-2">Reopen for correction</MudButton> }
+        </MudPaper>
+    }
+    @if (_d.HasCharges) { <MudAlert Severity="Severity.Info" Class="mb-2">This salary is charged to the budget. Reverse the charge on Project salary costs before you reopen the timesheet.</MudAlert> }
+    @if (_d.Sheet.TimesheetId != 0 && (_d.MayUpload || _d.Files.Count > 0 || _d.Sheet.Status is "Approved" or "Locked"))
+    {
+        <MudPaper Class="pa-4 mb-3">
+            <MudText Typo="Typo.h6">Signed timesheet and other files <span class="trk-ar" lang="ar" dir="rtl">الكشف الموقّع والمرفقات</span></MudText>
+            <MudText Typo="Typo.body2" Class="mb-2">
+                @if (_d.Sheet.Status == "Locked") { <text>The timesheet is locked because a signed timesheet is attached. To unlock it, the supervisor or HR deletes the signed timesheets; other files can stay.</text> }
+                else if (_d.MayUpload) { <text>Print the sheet, have it signed, and add the scan. A signed timesheet can be added after approval and locks the sheet.</text> }
+                else { <text>The supervisor adds the signed timesheet after approval. HR does it when there is no supervisor.</text> }
+            </MudText>
+            @if (LiveFiles.Count > 0)
+            {
+                <MudSimpleTable Dense="true" Hover="true" Class="mb-3">
+                    <thead><tr><th>Type</th><th>File</th><th>Added</th>@if (_d.MayDeleteFiles) { <th></th> }</tr></thead>
+                    <tbody>
+                        @foreach (var f in LiveFiles)
+                        {
+                            <tr @key="f.FileId">
+                                <td>@TimesheetService.FileTypeLabel(f.Type)</td>
+                                <td><MudLink Href="@($"/hr-timesheets/files/{f.FileId}")" Target="_blank">@f.Name</MudLink></td>
+                                <td>@f.UploadedAt.ToString("yyyy-MM-dd HH:mm")@(f.UploadedBy is null ? "" : $", {f.UploadedBy}")</td>
+                                @if (_d.MayDeleteFiles)
+                                {
+                                    <td style="text-align:right;">
+                                        @if (_deleting == f.FileId)
+                                        {
+                                            <span class="mr-2">@(IsLastSigned(f) ? "Delete it and unlock the timesheet?" : "Delete this file?")</span>
+                                            <MudButton Size="Size.Small" Variant="Variant.Filled" Color="Color.Error" OnClick="() => DeleteFileAsync(f)" Disabled="_busy" Class="mr-1">Delete</MudButton>
+                                            <MudButton Size="Size.Small" OnClick="() => _deleting = 0">Keep</MudButton>
+                                        }
+                                        else { <MudIconButton Icon="@Icons.Material.Filled.Delete" Size="Size.Small" OnClick="() => _deleting = f.FileId" Disabled="@(_busy || _dirty)" title="Delete" aria-label="@($"Delete {f.Name}")" /> }
+                                    </td>
+                                }
+                            </tr>
+                        }
+                    </tbody>
+                </MudSimpleTable>
+            }
+            @if (_d.MayUpload)
+            {
+                <div class="d-flex align-center flex-wrap" style="gap:12px;">
+                    <select class="date-input" style="width:220px;" aria-label="Type of the file" @bind="_fileType" disabled="@_busy">
+                        <option value="">Choose the type of file</option>
+                        @foreach (var t in TimesheetService.FileTypes)
+                        {
+                            <option value="@t.Code" disabled="@(t.Code == TimesheetService.Signed && _d.Sheet.Status is not ("Approved" or "Locked"))">@t.Label · @t.Arabic</option>
+                        }
+                    </select>
+                    <InputFile @key="_uploadKey" OnChange="UploadAsync" multiple accept="@TimesheetPdf.Accept" disabled="@(_busy || _dirty || _fileType.Length == 0)" />
+                    <MudText Typo="Typo.body2">@(_busy ? "Working..." : _dirty ? "Save the draft before you add files." : "PDF, JPG or PNG, up to 10 MB each. You can choose several files.")</MudText>
+                </div>
+            }
+            @if (_d.Files.Where(f => f.DeletedAt is not null).ToList() is { Count: > 0 } gone)
+            {
+                <div class="mt-3">
+                    @foreach (var f in gone) { <MudText Typo="Typo.caption" Class="d-block">Deleted: @TimesheetService.FileTypeLabel(f.Type), @f.Name, by @f.DeletedBy on @f.DeletedAt?.ToString("yyyy-MM-dd HH:mm")</MudText> }
+                </div>
+            }
+        </MudPaper>
+    }
+</div>
+
+<div class="ts-sign">
+    <div>Employee<br />@_d.EmployeeName</div>
+    <div>Supervisor<br />@(_d.DecidedBy ?? _d.SupervisorName)</div>
+</div>
+
+@code {
+    [Parameter] public int EmployeeId { get; set; }
+    [Parameter] public int Year { get; set; }
+    [Parameter] public int Month { get; set; }
+
+    private static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
+    private TimesheetDetail? _d;
+    private List<Project> _projects = new();
+    private List<SplitEdit> _split = new();
+    private Dictionary<(int ProjectId, DateOnly Day), decimal> _hours = new();
+    private string? _error;
+    private string _comment = "";
+    private bool _ready = true;
+    private bool _loading = true;
+    private bool _busy;
+    private bool _dirty;
+    private int _uploadKey;
+    private string _fileType = "";
+    private int _deleting;
+
+    private string MonthName => new DateOnly(Year, Month, 1).ToString("MMMM yyyy", Inv);
+    private IEnumerable<DateOnly> DaysOfMonth => Enumerable.Range(0, _d!.Days).Select(i => _d.First.AddDays(i));
+
+    protected override async Task OnPageInitializedAsync()
+    {
+        _ready = Schema.TimesheetsReady();
+        if (_ready) await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        _loading = true;
+        (_d, _error) = await Sheets.GetAsync(EmployeeId, Year, Month, CurrentUserId);
+        if (_d is not null)
+        {
+            _projects = await Sheets.GetProjectsAsync(Year, Month);
+            _split = _d.Split.Where(s => !s.IsCompany).Select(s => new SplitEdit { ProjectId = s.ProjectId, Percentage = s.Percentage, Amount = s.Amount }).ToList();
+            _hours = new(_d.Hours);
+        }
+        _dirty = _loading = false;
+        _comment = "";
+    }
+
+    // ---- the split
+    private decimal Salary => _d!.Sheet.SalarySnapshot;
+    private decimal AmountOf(SplitEdit s) => s.Amount ?? Money.Line(Salary, s.Percentage / 100m);
+    private decimal CompanyPercent => 100m - _split.Sum(s => s.Percentage);
+    private decimal CompanyAmount => Salary - _split.Sum(AmountOf);
+    private string CodeOf(int id) => _projects.FirstOrDefault(p => p.ProjectId == id)?.ProjectCode ?? _d!.Split.FirstOrDefault(s => s.ProjectId == id)?.Code ?? (id == _d!.CompanyProjectId ? "COMPANY" : "?");
+    private string NameOf(int id) => _projects.FirstOrDefault(p => p.ProjectId == id)?.ProjectName ?? _d!.Split.FirstOrDefault(s => s.ProjectId == id)?.Name ?? (id == _d!.CompanyProjectId ? "Company budget" : "");
+
+    private void AddProject() { _split.Add(new SplitEdit()); _dirty = true; }
+
+    private void RemoveProject(SplitEdit s)
+    {
+        _split.Remove(s);
+        foreach (var key in _hours.Keys.Where(k => k.ProjectId == s.ProjectId).ToList()) _hours.Remove(key);
+        _dirty = true;
+    }
+
+    private void ChangeProject(SplitEdit s, object? value)
+    {
+        var id = int.TryParse(value?.ToString(), out var v) ? v : 0;
+        foreach (var (key, h) in _hours.Where(h => h.Key.ProjectId == s.ProjectId && s.ProjectId != 0).ToList())
+        {
+            _hours.Remove(key);
+            if (id != 0) _hours[(id, key.Day)] = h;   // the hours move with the row
+        }
+        s.ProjectId = id;
+        _dirty = true;
+    }
+
+    private static decimal? Number(object? value) =>
+        string.IsNullOrWhiteSpace(value?.ToString()) ? 0m : decimal.TryParse(value.ToString()!.Trim().Replace("%", ""), NumberStyles.Number, Inv, out var v) ? v : null;
+
+    private void SetPercent(SplitEdit s, object? value)
+    {
+        if (Number(value) is not decimal v || v < 0 || v > 100) { Snackbar.Add("Enter a percent between 0 and 100.", Severity.Warning); return; }
+        (s.Percentage, s.Amount, _dirty) = (Math.Round(v, 2), null, true);
+    }
+
+    private void SetAmount(SplitEdit s, object? value)
+    {
+        if (Number(value) is not decimal v || v < 0 || v > Salary) { Snackbar.Add("Enter an amount between 0 and the salary.", Severity.Warning); return; }
+        s.Amount = Math.Round(v, 2);
+        s.Percentage = Salary > 0 ? Math.Round(100m * v / Salary, 2, MidpointRounding.AwayFromZero) : 0m;
+        _dirty = true;
+    }
+
+    // ---- the hours
+    private IEnumerable<int> HourProjects
+    {
+        get
+        {
+            var ids = _split.Where(s => s.ProjectId != 0).Select(s => s.ProjectId).ToList();
+            var company = _d!.CompanyProjectId;
+            if (CompanyPercent > 0 || CompanyAmount > 0 || _split.Count == 0 || _hours.Keys.Any(k => k.ProjectId == company)) ids.Add(company);
+            return ids;
+        }
+    }
+
+    private bool Works(DateOnly day) => !_d!.Weekend.Contains(day.DayOfWeek) && !_d.Leave.ContainsKey(day);
+    private string DayClass(DateOnly day) => _d!.Weekend.Contains(day.DayOfWeek) ? "ts-off" : _d.Leave.ContainsKey(day) ? "ts-leave" : "";
+    private string Cell(int project, DateOnly day) => _hours.TryGetValue((project, day), out var h) && h != 0 ? h.ToString("0.##", Inv) : "";
+    private decimal DayTotal(DateOnly day) => _hours.Where(h => h.Key.Day == day).Sum(h => h.Value);
+
+    // ---- approved leave, read only
+    private decimal LeaveTotal => _d!.Leave.Values.Sum(l => l.Hours);
+    /// <summary>The common kinds are always there, so people see where leave goes; the others when they are used.</summary>
+    private IEnumerable<string> LeaveRows => HrService.LeaveTypes.Where(t => t is "Annual" or "Sick" or "Unpaid" || _d!.Leave.Values.Any(l => l.Type == t));
+    private List<int> WorkedOnLeave => DaysOfMonth.Where(d => _d!.Leave.ContainsKey(d) && DayTotal(d) > 0).Select(d => d.Day).ToList();
+    private static string LeaveArabic(string type) => type switch
+    {
+        "Annual" => "إجازة سنوية", "Sick" => "إجازة مرضية", "Unpaid" => "إجازة بدون راتب", "Emergency" => "إجازة طارئة", "Maternity" => "إجازة أمومة", _ => "إجازة أخرى"
+    };
+
+    /// <summary>The hours of a normal working day: the month's standard hours over its working days.</summary>
+    private decimal StandardDay
+    {
+        get
+        {
+            var days = DaysOfMonth.Count(d => !_d!.Weekend.Contains(d.DayOfWeek));
+            return days == 0 ? 0 : _d!.Settings.StandardMonthlyHours / days;
+        }
+    }
+
+    // ---- the hours against the percentages, worked out from what is on the screen
+    private decimal PercentOf(int id) => id == _d!.CompanyProjectId ? Math.Max(0m, CompanyPercent) : _split.Where(s => s.ProjectId == id).Sum(s => s.Percentage);
+    private decimal ProjectHours(int id) => _hours.Where(h => h.Key.ProjectId == id).Sum(h => h.Value);
+    private decimal Share(int id) => _hours.Values.Sum() is var total && total == 0 ? 0m : 100m * ProjectHours(id) / total;
+
+    /// <summary>The percent only has to be reached by the end of the week, so while the sheet is filled in a week counts once its last working day has hours.</summary>
+    private bool WeekIsFilled(DateOnly week)
+    {
+        var last = DaysOfMonth.Where(d => ActivityStatuses.WeekOf(d) == week && Works(d)).Select(d => (DateOnly?)d).LastOrDefault();
+        return last is not DateOnly day || DayTotal(day) > 0;
+    }
+
+    private Dictionary<int, decimal> Percents => HourProjects.Distinct().ToDictionary(id => id, PercentOf);
+    private List<string> SplitWarnings => TimesheetService.WeeklyProblems(
+        _hours.Where(h => !_d!.MayEdit || WeekIsFilled(ActivityStatuses.WeekOf(h.Key.Day))).ToDictionary(h => h.Key, h => h.Value), Percents, _d!.Settings.WeeklyTolerancePercent, CodeOf);
+
+    /// <summary>While the month is being filled in, its difference is shown once the last working day has hours, or after a try to submit.</summary>
+    private bool _triedSubmit;
+    private List<string> MonthDifferences =>
+        !_d!.MayEdit || _triedSubmit || DaysOfMonth.Where(Works).Select(d => (DateOnly?)d).LastOrDefault() is DateOnly last && DayTotal(last) > 0
+            ? TimesheetService.MonthProblems(_hours, Percents, _d.Settings.WeeklyTolerancePercent, CodeOf) : new();
+
+    private void SetHours(int project, DateOnly day, object? value)
+    {
+        if (Number(value) is not decimal v || v < 0 || v > 24) { Snackbar.Add("Enter hours between 0 and 24.", Severity.Warning); return; }
+        if (v == 0) _hours.Remove((project, day)); else _hours[(project, day)] = Math.Round(v, 2);
+        _dirty = true;
+    }
+
+    /// <summary>Puts a normal day on every working day, split like the salary. The last project takes the rounding.</summary>
+    private void FillDays()
+    {
+        var parts = HourProjects.Select(id => (Id: id, Percent: id == _d!.CompanyProjectId ? Math.Max(0m, CompanyPercent) : _split.First(s => s.ProjectId == id).Percentage)).Where(p => p.Percent > 0).ToList();
+        if (parts.Count == 0) { Snackbar.Add("Enter the split first.", Severity.Warning); return; }
+        _hours.Clear();
+        var full = Math.Round(StandardDay, 2);
+        foreach (var day in DaysOfMonth.Where(Works))
+        {
+            var left = full;
+            for (var i = 0; i < parts.Count; i++)
+            {
+                var h = i == parts.Count - 1 ? left : Math.Round(full * parts[i].Percent / 100m, 2);
+                left -= h;
+                if (h > 0) _hours[(parts[i].Id, day)] = h;
+            }
+        }
+        _dirty = true;
+    }
+
+    private IEnumerable<string> DayWarnings
+    {
+        get
+        {
+            if (!_d!.MayEdit || _hours.Count == 0) yield break;
+            var expected = StandardDay;
+            var odd = DaysOfMonth.Where(d => DayTotal(d) is var t && t > 0 && Math.Abs(t - (Works(d) ? expected : 0)) > 1 && !_d.Leave.ContainsKey(d)).Select(d => d.Day).ToList();
+            if (odd.Count > 0) yield return $"More than one hour away from a normal day ({expected:0.#} h; none on weekends): day {string.Join(", ", odd)}. You can still save.";
+            var empty = DaysOfMonth.Where(d => Works(d) && DayTotal(d) == 0 && d <= DateOnly.FromDateTime(DateTime.Today)).Select(d => d.Day).ToList();
+            if (empty.Count > 0) yield return $"Working days without hours: {string.Join(", ", empty)}.";
+        }
+    }
+
+    // ---- actions
+    private async Task RunAsync(Func<Task<Result>> action, string done)
+    {
+        if (_busy) return;
+        _busy = true;
+        try
+        {
+            var result = await action();
+            if (!result.Ok) { Snackbar.Add(result.Error!, Severity.Error); return; }
+            Snackbar.Add(done, Severity.Success);
+            await LoadAsync();
+        }
+        finally { _busy = false; }
+    }
+
+    private Task SaveAsync(bool submit)
+    {
+        _triedSubmit = submit;
+        return RunAsync(() => Sheets.SaveAsync(EmployeeId, Year, Month, _split, _hours, _d!.Sheet.TimesheetId == 0 ? null : _d.Sheet.RowVersion, submit, CurrentUserId),
+            submit ? "Timesheet submitted." : "Draft saved.");
+    }
+
+    private Task DecideAsync(bool approve) => RunAsync(
+        () => Sheets.DecideAsync(_d!.Sheet.TimesheetId, approve, approve ? null : _comment, _d.Sheet.RowVersion, CurrentUserId), approve ? "Timesheet approved." : "Timesheet sent back.");
+
+    private Task ReopenAsync() => RunAsync(() => Sheets.ReopenAsync(_d!.Sheet.TimesheetId, _comment, CurrentUserId), "Timesheet reopened.");
+
+    // ---- the attached files
+    private List<TimesheetFileView> LiveFiles => _d!.Files.Where(f => f.DeletedAt is null).ToList();
+    private bool IsLastSigned(TimesheetFileView f) => _d!.Sheet.Status == "Locked" && f.Type == TimesheetService.Signed && LiveFiles.Count(x => x.Type == TimesheetService.Signed) == 1;
+
+    private async Task UploadAsync(InputFileChangeEventArgs e)
+    {
+        if (_busy) return;
+        if (e.FileCount > 10) { Snackbar.Add("Choose at most 10 files at a time.", Severity.Warning); _uploadKey++; return; }
+        _busy = true;
+        try
+        {
+            var added = 0;
+            foreach (var file in e.GetMultipleFiles(10))
+            {
+                var result = await Sheets.UploadFileAsync(_d!.Sheet.TimesheetId, _fileType, file, CurrentUserId);
+                if (result.Ok) added++; else Snackbar.Add(result.Error!, Severity.Error);
+            }
+            if (added > 0) Snackbar.Add($"{added} file(s) added.{(_fileType == TimesheetService.Signed ? " The timesheet is locked." : "")}", Severity.Success);
+            _uploadKey++;   // only now: the browser still needs the old field while the files are read
+            _fileType = "";
+            await LoadAsync();
+        }
+        finally { _busy = false; }
+    }
+
+    private Task DeleteFileAsync(TimesheetFileView f)
+    {
+        _deleting = 0;
+        return RunAsync(() => Sheets.DeleteFileAsync(f.FileId, CurrentUserId), IsLastSigned(f) ? "File deleted. The timesheet is unlocked." : "File deleted.");
+    }
+}

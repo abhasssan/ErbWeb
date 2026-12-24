@@ -1,0 +1,33 @@
+@* One field of a document: a label cell and a value cell, like two cells of a sheet.
+   The Arabic label sits on the same line as the English one, smaller, at the end of the cell;
+   when the cell is too narrow it wraps under the English word as a small hint.
+   Put a plain input, select or textarea in it to edit, or text (or Value) to show. *@
+<div class="xf-row">
+    <div class="xf-label">
+        <span class="en">@Label@if (Required) { <span class="xf-required" title="Required" style="color:#c62828; font-weight:700;"> *</span> }</span>
+        @if (!string.IsNullOrWhiteSpace(LabelAr)) { <span class="ar" dir="rtl" lang="ar">@LabelAr</span> }
+    </div>
+    <div class="xf-value">
+        @if (ChildContent is not null)
+        {
+            @ChildContent
+        }
+        else
+        {
+            <span class="v">@(string.IsNullOrWhiteSpace(Value) ? "-" : Value)</span>
+        }
+        @if (!string.IsNullOrWhiteSpace(Note)) { <span class="xf-note">@Note</span> }
+    </div>
+</div>
+
+@code {
+    [Parameter, EditorRequired] public string Label { get; set; } = "";
+    [Parameter] public string? LabelAr { get; set; }
+    /// <summary>Text to show when there is no ChildContent.</summary>
+    [Parameter] public string? Value { get; set; }
+    /// <summary>A short hint under the value.</summary>
+    [Parameter] public string? Note { get; set; }
+    /// <summary>Marks the field as required (a red star after the label). The check itself is made when saving.</summary>
+    [Parameter] public bool Required { get; set; }
+    [Parameter] public RenderFragment? ChildContent { get; set; }
+}

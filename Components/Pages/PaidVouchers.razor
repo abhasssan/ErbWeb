@@ -1,0 +1,103 @@
+@page "/accounting/paid-vouchers"
+@attribute [Authorize(Policy = AppPages.View + AppPages.PaidVouchers)]
+@attribute [Authorize(Policy = LocationRules.MainOfficePolicy)]
+@inherits ErbPageBase
+@inject AccountingService Accounting
+@inject NavigationManager Nav
+@inject ISnackbar Snackbar
+
+<PageTitle>Paid vouchers</PageTitle>
+
+<PageHeading Icon="PageIcons.PaidVouchers" Class="mb-1">Paid vouchers and their journal entries</PageHeading>
+<MudText Typo="Typo.body2" Class="mb-4">
+    Accounting is on a cash basis: the expense is recorded when the voucher is paid. "Create journal entry" fills a draft
+    automatically (expense accounts of the budget lines, tax withheld, and the cash or bank account of the payment method).
+    A different person then reviews and posts it.
+</MudText>
+
+<MudTable Items="_items" Dense="true" Hover="true" Loading="_loading" Breakpoint="Breakpoint.None">
+    <ToolBarContent>
+        <MudCheckBox T="bool" Value="_onlyWithout" ValueChanged="OnToggleAsync" Label="Only vouchers without a journal entry" />
+        <MudSpacer />
+        <MudButton Variant="Variant.Outlined" Href="/journal">All journal entries</MudButton>
+    </ToolBarContent>
+    <HeaderContent>
+        <MudTh>Voucher</MudTh>
+        <MudTh>For</MudTh>
+        <MudTh>Payee</MudTh>
+        <MudTh>Paid on</MudTh>
+        <MudTh>Method</MudTh>
+        <MudTh>Cur.</MudTh>
+        <MudTh Style="text-align:right;">Amount</MudTh>
+        <MudTh>Journal entry</MudTh>
+        <MudTh></MudTh>
+    </HeaderContent>
+    <RowTemplate Context="v">
+        <MudTd DataLabel="Voucher">@v.PVNumber</MudTd>
+        <MudTd DataLabel="For">@Kind(v.SourceType)</MudTd>
+        <MudTd DataLabel="Payee">@v.Payee</MudTd>
+        <MudTd DataLabel="Paid on">@v.PaidOn.ToString("yyyy-MM-dd")</MudTd>
+        <MudTd DataLabel="Method">@v.PaymentMethod</MudTd>
+        <MudTd DataLabel="Currency">@v.Currency</MudTd>
+        <MudTd DataLabel="Amount" Style="text-align:right;">@v.Amount.ToString("N2")</MudTd>
+        <MudTd DataLabel="Journal entry">
+            @if (v.JEId is int jeId)
+            {
+                <MudLink Href="@($"/journal/{jeId}")">@v.JENumber (@v.JEStatus)</MudLink>
+            }
+            else
+            {
+                <MudText Typo="Typo.body2" Color="Color.Warning">None yet</MudText>
+            }
+        </MudTd>
+        <MudTd Style="text-align:right; white-space:nowrap;">
+            @if (v.JEId is null)
+            {
+                <MudButton Size="Size.Small" Variant="Variant.Filled" Color="Color.Primary"
+                           Disabled="@(_busyId == v.PVId)" OnClick="() => CreateAsync(v.PVId)">Create journal entry</MudButton>
+            }
+        </MudTd>
+    </RowTemplate>
+    <NoRecordsContent><MudText>No paid vouchers found.</MudText></NoRecordsContent>
+    <PagerContent><MudTablePager /></PagerContent>
+</MudTable>
+
+@code {
+    private List<VoucherQueueRow> _items = new();
+    private bool _onlyWithout = true;
+    private bool _loading = true;
+    private int? _busyId;
+
+    protected override async Task OnPageInitializedAsync() => await LoadAsync();
+
+    private async Task LoadAsync()
+    {
+        _loading = true;
+        _items = await Accounting.GetVoucherQueueAsync(_onlyWithout);
+        _loading = false;
+    }
+
+    private async Task OnToggleAsync(bool value)
+    {
+        _onlyWithout = value;
+        await LoadAsync();
+    }
+
+    private static string Kind(string sourceType) => sourceType switch
+    {
+        "PO" => "Purchase order",
+        "DP" => "Direct purchase",
+        "DV" => "Direct payment",
+        "AD" => "Advance",
+        _ => sourceType
+    };
+
+    private async Task CreateAsync(int pvId)
+    {
+        _busyId = pvId;
+        var (result, jeId) = await Accounting.CreateFromVoucherAsync(pvId, CurrentUserId);
+        _busyId = null;
+        if (!result.Ok) { Snackbar.Add(result.Error!, Severity.Error); return; }
+        Nav.NavigateTo($"/journal/{jeId}");
+    }
+}

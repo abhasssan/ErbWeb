@@ -1,0 +1,288 @@
+@page "/stock"
+@attribute [Authorize(Policy = AppPages.View + AppPages.StockOnHand)]
+@inherits ErbPageBase
+@inject StockService Stock
+@inject MasterDataService Master
+@inject ISnackbar Snackbar
+
+<PageTitle>Stock on hand</PageTitle>
+
+<PageHeading Icon="PageIcons.StockOnHand" Class="mb-1">Stock on hand</PageHeading>
+<MudText Typo="Typo.body2" Class="mb-4">
+    To take items from a store, make a <MudLink Href="/stock/issues/new">stock issue request</MudLink>. A Project Manager approves it, then the store keeper hands the items out.
+</MudText>
+
+@if (_canManage)
+{
+    <div class="mb-3 no-print">
+        <MudButton Variant="Variant.Filled" Color="Color.Primary" StartIcon="@Icons.Material.Filled.MoveToInbox" OnClick="OpenReceive" Class="mr-2">Receive stock</MudButton>
+        <MudButton Variant="Variant.Outlined" Color="Color.Warning" StartIcon="@Icons.Material.Filled.Tune" OnClick="OpenAdjust">Adjust stock</MudButton>
+    </div>
+}
+
+@if (_receive is not null)
+{
+    <MudPaper Class="pa-4 mb-4">
+        <MudText Typo="Typo.h6" Class="mb-2">Receive stock</MudText>
+        <MudGrid>
+            <MudItem xs="12" sm="3">
+                <MudSelect T="int?" @bind-Value="_receive.LocationId" Label="Store">
+                    @foreach (var l in _locations) { <MudSelectItem T="int?" Value="@((int?)l.LocationId)">@l.LocationName</MudSelectItem> }
+                </MudSelect>
+            </MudItem>
+            <MudItem xs="6" sm="2">
+                <MudText Typo="Typo.caption">Date received</MudText>
+                <InputDate @bind-Value="_receive.MovementDate" class="date-input" />
+            </MudItem>
+            <MudItem xs="6" sm="3"><MudTextField @bind-Value="_receive.Reference" Label="Reference (PO, delivery note, donor)" MaxLength="100" /></MudItem>
+            <MudItem xs="12" sm="4"><MudTextField @bind-Value="_receive.Notes" Label="Notes" MaxLength="500" /></MudItem>
+        </MudGrid>
+        <MudSimpleTable Dense="true" Class="mt-3">
+            <thead><tr><th>Item</th><th>Batch number</th><th>Expiry date</th><th style="text-align:right;">Quantity</th><th></th></tr></thead>
+            <tbody>
+                @foreach (var line in _receive.Lines)
+                {
+                    var item = ItemOf(line.StockItemId);
+                    <tr>
+                        <td style="min-width:280px;">
+                            <MudSelect T="int?" @bind-Value="line.StockItemId" Dense="true" Placeholder="Choose item">
+                                @foreach (var i in _activeItems) { <MudSelectItem T="int?" Value="@((int?)i.StockItemId)">@i.ItemCode - @i.ItemName (@i.Unit)</MudSelectItem> }
+                            </MudSelect>
+                        </td>
+                        <td><MudTextField @bind-Value="line.BatchNumber" Dense="true" MaxLength="50" Placeholder="@(item?.Category == StockCategories.Drug ? "required" : "optional")" /></td>
+                        <td><InputDate TValue="DateOnly?" @bind-Value="line.ExpiryDate" class="date-input" /></td>
+                        <td style="max-width:140px;"><MudNumericField T="decimal" @bind-Value="line.Quantity" Min="0m" HideSpinButtons="true" Dense="true" /></td>
+                        <td><MudIconButton Icon="@Icons.Material.Filled.Delete" Size="Size.Small" Color="Color.Error" OnClick="() => _receive.Lines.Remove(line)" /></td>
+                    </tr>
+                }
+            </tbody>
+        </MudSimpleTable>
+        <MudButton Size="Size.Small" StartIcon="@Icons.Material.Filled.Add" OnClick="() => _receive.Lines.Add(new())" Class="mt-2">Add line</MudButton>
+        <div class="mt-3">
+            <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="ReceiveAsync" Disabled="_busy" Class="mr-2">Save receipt</MudButton>
+            <MudButton OnClick="() => _receive = null">Cancel</MudButton>
+        </div>
+    </MudPaper>
+}
+
+@if (_adjust is not null)
+{
+    <MudPaper Class="pa-4 mb-4">
+        <MudText Typo="Typo.h6" Class="mb-2">Adjust stock</MudText>
+        <MudText Typo="Typo.body2" Class="mb-2">Use a negative quantity to take stock out (damaged, expired and destroyed, count shortage), a positive one to add (count surplus).</MudText>
+        <MudGrid>
+            <MudItem xs="12" sm="4">
+                <MudSelect T="int?" Value="_adjust.StockItemId" ValueChanged="OnAdjustItemChangedAsync" Label="Item">
+                    @foreach (var i in _items) { <MudSelectItem T="int?" Value="@((int?)i.StockItemId)">@i.ItemCode - @i.ItemName (@i.Unit)</MudSelectItem> }
+                </MudSelect>
+            </MudItem>
+            <MudItem xs="12" sm="3">
+                <MudSelect T="int?" Value="_adjust.LocationId" ValueChanged="OnAdjustStoreChangedAsync" Label="Store">
+                    @foreach (var l in _locations) { <MudSelectItem T="int?" Value="@((int?)l.LocationId)">@l.LocationName</MudSelectItem> }
+                </MudSelect>
+            </MudItem>
+            <MudItem xs="12" sm="3">
+                <MudAutocomplete T="string" @bind-Value="_adjust.BatchNumber" Label="Batch" CoerceValue="true" Clearable="true"
+                                 SearchFunc="SearchBatches" MaxLength="50" />
+                @if (_adjustBatches.Count > 0)
+                {
+                    <MudText Typo="Typo.caption">In stock: @string.Join(", ", _adjustBatches.Select(b => $"{b.BatchNumber ?? "no batch"} = {b.Quantity:0.###}"))</MudText>
+                }
+            </MudItem>
+            <MudItem xs="6" sm="2">
+                <MudText Typo="Typo.caption">Expiry (new batch only)</MudText>
+                <InputDate TValue="DateOnly?" @bind-Value="_adjust.ExpiryDate" class="date-input" />
+            </MudItem>
+            <MudItem xs="6" sm="2"><MudNumericField T="decimal" @bind-Value="_adjust.Quantity" Label="Quantity (+ / -)" HideSpinButtons="true" /></MudItem>
+            <MudItem xs="6" sm="2">
+                <MudText Typo="Typo.caption">Date</MudText>
+                <InputDate @bind-Value="_adjust.MovementDate" class="date-input" />
+            </MudItem>
+            <MudItem xs="12" sm="8"><MudTextField @bind-Value="_adjust.Reason" Label="Reason" MaxLength="500" /></MudItem>
+            <MudItem xs="12">
+                <MudButton Variant="Variant.Filled" Color="Color.Warning" OnClick="AdjustAsync" Disabled="_busy" Class="mr-2">Save adjustment</MudButton>
+                <MudButton OnClick="() => _adjust = null">Cancel</MudButton>
+            </MudItem>
+        </MudGrid>
+    </MudPaper>
+}
+
+<MudTable Items="_balances" Dense="true" Hover="true" Loading="_loading" Breakpoint="Breakpoint.None" Filter="new Func<StockItemBalance, bool>(Matches)"
+          OnRowClick="(TableRowClickEventArgs<StockItemBalance> e) => ToggleBatches(e.Item)">
+    <ToolBarContent>
+        <MudSelect T="int?" Value="_locationId" ValueChanged="OnStoreChangedAsync" Label="Store" Clearable="true" Style="max-width:220px;" Class="mr-3">
+            @foreach (var l in _locations) { <MudSelectItem T="int?" Value="@((int?)l.LocationId)">@l.LocationName</MudSelectItem> }
+        </MudSelect>
+        <MudSelect T="string" Value="_category" ValueChanged="OnCategoryChangedAsync" Label="Category" Style="max-width:180px;" Class="mr-3">
+            <MudSelectItem T="string" Value="@("")">All</MudSelectItem>
+            @foreach (var c in StockCategories.All) { <MudSelectItem T="string" Value="@c">@StockCategories.Name(c)</MudSelectItem> }
+        </MudSelect>
+        <MudSwitch T="bool" @bind-Value="_lowOnly" Label="Low stock only" Color="Color.Warning" />
+        <MudSpacer />
+        <MudTextField @bind-Value="_search" Placeholder="Search" Immediate="true" Adornment="Adornment.Start"
+                      AdornmentIcon="@Icons.Material.Filled.Search" AdornmentColor="Color.Primary" Class="mt-0" />
+    </ToolBarContent>
+    <HeaderContent>
+        <MudTh>Code</MudTh>
+        <MudTh>Item</MudTh>
+        <MudTh>Category</MudTh>
+        <MudTh Style="text-align:right;">Usable</MudTh>
+        <MudTh Style="text-align:right;">Expired</MudTh>
+        <MudTh>Unit</MudTh>
+        <MudTh>Next expiry</MudTh>
+        <MudTh Style="text-align:right;">Reorder level</MudTh>
+        <MudTh></MudTh>
+    </HeaderContent>
+    <RowTemplate Context="b">
+        <MudTd DataLabel="Code">@b.Item.ItemCode</MudTd>
+        <MudTd DataLabel="Item">@b.Item.ItemName @(b.Item.IsActive ? "" : "(inactive)")</MudTd>
+        <MudTd DataLabel="Category">@StockCategories.Name(b.Item.Category)</MudTd>
+        <MudTd DataLabel="Usable" Style="text-align:right; font-weight:600;">@b.Usable.ToString("0.###")</MudTd>
+        <MudTd DataLabel="Expired" Style="text-align:right;">@(b.Expired == 0 ? "" : b.Expired.ToString("0.###"))</MudTd>
+        <MudTd DataLabel="Unit">@b.Item.Unit</MudTd>
+        <MudTd DataLabel="Next expiry">
+            @if (b.NextExpiry is DateOnly e)
+            {
+                <span style="@(e <= _today.AddDays(90) ? "color:var(--mud-palette-warning); font-weight:600;" : "")">@e.ToString("yyyy-MM-dd")</span>
+            }
+        </MudTd>
+        <MudTd DataLabel="Reorder level" Style="text-align:right;">@b.Item.ReorderLevel.ToString("0.###")</MudTd>
+        <MudTd>
+            @if (b.IsLow) { <MudChip T="string" Size="Size.Small" Color="Color.Warning">Low</MudChip> }
+            @if (b.Expired > 0) { <MudChip T="string" Size="Size.Small" Color="Color.Error">Expired stock</MudChip> }
+        </MudTd>
+    </RowTemplate>
+    <ChildRowContent Context="b">
+        @if (_expandedItemId == b.Item.StockItemId)
+        {
+            <td colspan="9" style="background:var(--mud-palette-background-gray);">
+                <MudSimpleTable Dense="true" Class="ma-2">
+                    <thead><tr><th>Store</th><th>Batch</th><th>Expiry</th><th style="text-align:right;">Quantity</th></tr></thead>
+                    <tbody>
+                        @foreach (var r in _batches.Where(x => x.StockItemId == b.Item.StockItemId))
+                        {
+                            <tr style="@(r.IsExpired(_today) ? "color:var(--mud-palette-error);" : "")">
+                                <td>@r.Location</td><td>@r.BatchNumber</td>
+                                <td>@(r.ExpiryDate?.ToString("yyyy-MM-dd")) @(r.IsExpired(_today) ? "(expired)" : "")</td>
+                                <td style="text-align:right;">@r.Quantity.ToString("0.###")</td>
+                            </tr>
+                        }
+                    </tbody>
+                </MudSimpleTable>
+            </td>
+        }
+    </ChildRowContent>
+    <NoRecordsContent><MudText>No stock items. A store keeper adds them on the Stock items page.</MudText></NoRecordsContent>
+    <PagerContent><MudTablePager /></PagerContent>
+</MudTable>
+<MudText Typo="Typo.caption" Class="d-block mt-2">Click a row to see its batches.</MudText>
+
+@code {
+    private readonly DateOnly _today = DateOnly.FromDateTime(DateTime.Today);
+    private List<StockItemBalance> _balances = new();
+    private List<StockBatchRow> _batches = new();
+    private List<StockItem> _items = new();
+    private List<StockItem> _activeItems = new();
+    private List<Location> _locations = new();
+    private int? _locationId;
+    private string _category = "";
+    private string _search = "";
+    private bool _lowOnly;
+    private bool _loading = true;
+    private bool _busy;
+    private bool _canManage;
+    private int? _expandedItemId;
+    private StockReceiptEdit? _receive;
+    private StockAdjustEdit? _adjust;
+    private List<StockBatchRow> _adjustBatches = new();
+
+    protected override async Task OnPageInitializedAsync()
+    {
+        _canManage = MayEdit(AppPages.StockOnHand);
+        _locations = await MyLocationsAsync(await Master.GetLocationsAsync());
+        _items = await Stock.GetItemsAsync();
+        _activeItems = _items.Where(i => i.IsActive).ToList();
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        _loading = true;
+        _balances = await Stock.GetBalancesAsync(_locationId, _category == "" ? null : _category, CurrentUserId);
+        _batches = await Stock.GetBatchesAsync(CurrentUserId, _locationId);
+        _loading = false;
+    }
+
+    private StockItem? ItemOf(int? id) => id is int v ? _items.FirstOrDefault(i => i.StockItemId == v) : null;
+
+    private bool Matches(StockItemBalance b) =>
+        (!_lowOnly || b.IsLow)
+        && (string.IsNullOrWhiteSpace(_search)
+            || b.Item.ItemCode.Contains(_search, StringComparison.OrdinalIgnoreCase)
+            || b.Item.ItemName.Contains(_search, StringComparison.OrdinalIgnoreCase));
+
+    private async Task OnStoreChangedAsync(int? id) { _locationId = id; await LoadAsync(); }
+    private async Task OnCategoryChangedAsync(string c) { _category = c; await LoadAsync(); }
+
+    private void ToggleBatches(StockItemBalance? b)
+    {
+        if (b is null) return;
+        _expandedItemId = _expandedItemId == b.Item.StockItemId ? null : b.Item.StockItemId;
+    }
+
+    private void OpenReceive()
+    {
+        _adjust = null;
+        _receive = new StockReceiptEdit { LocationId = _locationId ?? (_locations.Count == 1 ? _locations[0].LocationId : null) };
+    }
+
+    private void OpenAdjust()
+    {
+        _receive = null;
+        _adjustBatches = new();
+        _adjust = new StockAdjustEdit { LocationId = _locationId ?? (_locations.Count == 1 ? _locations[0].LocationId : null) };
+    }
+
+    private async Task ReceiveAsync()
+    {
+        if (_receive is null) return;
+        _busy = true;
+        try
+        {
+            var result = await Stock.ReceiveAsync(_receive, StockActor);
+            if (!result.Ok) { Snackbar.Add(result.Error!, Severity.Error); return; }
+            Snackbar.Add("Stock received.", Severity.Success);
+            _receive = null;
+            await LoadAsync();
+        }
+        finally { _busy = false; }
+    }
+
+    private async Task OnAdjustItemChangedAsync(int? id) { _adjust!.StockItemId = id; await LoadAdjustBatchesAsync(); }
+    private async Task OnAdjustStoreChangedAsync(int? id) { _adjust!.LocationId = id; await LoadAdjustBatchesAsync(); }
+
+    private async Task LoadAdjustBatchesAsync()
+    {
+        _adjustBatches = _adjust is { StockItemId: int i, LocationId: int l } ? await Stock.GetBatchesAsync(CurrentUserId, l, i) : new();
+        if (_adjustBatches.Count == 1) _adjust!.BatchNumber = _adjustBatches[0].BatchNumber;
+    }
+
+    private Task<IEnumerable<string>> SearchBatches(string? text, CancellationToken _) =>
+        Task.FromResult(_adjustBatches.Select(b => b.BatchNumber).OfType<string>()
+            .Where(b => string.IsNullOrWhiteSpace(text) || b.Contains(text, StringComparison.OrdinalIgnoreCase)));
+
+    private async Task AdjustAsync()
+    {
+        if (_adjust is null) return;
+        _busy = true;
+        try
+        {
+            var result = await Stock.AdjustAsync(_adjust, StockActor);
+            if (!result.Ok) { Snackbar.Add(result.Error!, Severity.Error); return; }
+            Snackbar.Add("Adjustment saved.", Severity.Success);
+            _adjust = null;
+            await LoadAsync();
+        }
+        finally { _busy = false; }
+    }
+}

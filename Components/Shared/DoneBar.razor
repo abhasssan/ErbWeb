@@ -1,0 +1,22 @@
+@* % done of a tracker line or group (alter_33): a small bar, the number and a "not reviewed" mark. Money used is shown elsewhere (Burn). *@
+@using System.Globalization
+
+<span class="done @(Wide ? "wide" : "")" title="@Title">
+    <span class="done-bar" role="progressbar" aria-valuenow="@Percent.ToString("0.#", CultureInfo.InvariantCulture)" aria-valuemin="0" aria-valuemax="100"
+          aria-label="% done"><span class="@Css" style="width:@(Math.Clamp(Percent, 0m, 100m).ToString("0.#", CultureInfo.InvariantCulture))%"></span></span>
+    <span class="done-pct">@Percent.ToString("0.#", CultureInfo.InvariantCulture)%</span>
+    @if (Unreviewed)
+    {
+        <span class="done-unrev">not reviewed</span>
+    }
+</span>
+
+@code {
+    [Parameter] public decimal Percent { get; set; }
+    /// <summary>The % comes from a value a follower typed that was not confirmed yet.</summary>
+    [Parameter] public bool Unreviewed { get; set; }
+    [Parameter] public bool Wide { get; set; }
+
+    private string Css => Percent >= 100m ? "full" : Percent >= 50m ? "mid" : "low";
+    private string Title => $"{Percent:0.#}% done" + (Unreviewed ? " (typed by a follower, not reviewed yet)" : "");
+}

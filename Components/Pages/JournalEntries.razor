@@ -1,0 +1,126 @@
+@page "/journal"
+@attribute [Authorize(Policy = AppPages.View + AppPages.JournalEntries)]
+@attribute [Authorize(Policy = LocationRules.MainOfficePolicy)]
+@inherits ErbPageBase
+@inject AccountingService Accounting
+@inject NavigationManager Nav
+
+<PageTitle>Journal entries</PageTitle>
+
+<PageHeading Icon="PageIcons.JournalEntries" Class="mb-4">Journal entries</PageHeading>
+
+<MudPaper Class="pa-3 mb-4">
+    <MudGrid>
+        <MudItem xs="6" md="2">
+            <MudSelect T="string" Value="_status" ValueChanged="v => OnFilterAsync(() => _status = v)" Label="Status">
+                <MudSelectItem T="string" Value="@("")">All</MudSelectItem>
+                <MudSelectItem T="string" Value="@("Draft")">Draft</MudSelectItem>
+                <MudSelectItem T="string" Value="@("Posted")">Posted</MudSelectItem>
+                <MudSelectItem T="string" Value="@("Reversed")">Reversed</MudSelectItem>
+            </MudSelect>
+        </MudItem>
+        <MudItem xs="6" md="2">
+            <MudSelect T="string" Value="_type" ValueChanged="v => OnFilterAsync(() => _type = v)" Label="Type">
+                <MudSelectItem T="string" Value="@("")">All</MudSelectItem>
+                <MudSelectItem T="string" Value="@("Payment")">Payment</MudSelectItem>
+                <MudSelectItem T="string" Value="@("Settlement")">Settlement</MudSelectItem>
+                <MudSelectItem T="string" Value="@("Reversal")">Reversal</MudSelectItem>
+                @foreach (var t in AccountingService.ManualTypes)
+                {
+                    <MudSelectItem T="string" Value="@t">@t</MudSelectItem>
+                }
+            </MudSelect>
+        </MudItem>
+        <MudItem xs="6" md="2">
+            <MudText Typo="Typo.caption">From</MudText>
+            <InputDate TValue="DateOnly?" Value="_from" ValueChanged="v => OnFilterAsync(() => _from = v)" ValueExpression="() => _from" class="date-input" />
+        </MudItem>
+        <MudItem xs="6" md="2">
+            <MudText Typo="Typo.caption">To</MudText>
+            <InputDate TValue="DateOnly?" Value="_to" ValueChanged="v => OnFilterAsync(() => _to = v)" ValueExpression="() => _to" class="date-input" />
+        </MudItem>
+        <MudItem xs="12" md="4" Class="d-flex align-center justify-end">
+            <MudButton Variant="Variant.Outlined" Href="/accounting/paid-vouchers" Class="mr-2">Paid vouchers</MudButton>
+            @if (MayEdit(AppPages.JournalEntries))
+            {
+                <MudButton Variant="Variant.Filled" Color="Color.Primary" StartIcon="@Icons.Material.Filled.Add"
+                           Href="/journal/new">New entry</MudButton>
+            }
+        </MudItem>
+    </MudGrid>
+</MudPaper>
+
+<MudTable Items="_items" Dense="true" Hover="true" Loading="_loading" Breakpoint="Breakpoint.None"
+          OnRowClick="(TableRowClickEventArgs<JeListRow> e) => Open(e.Item)"
+          Filter="new Func<JeListRow, bool>(Matches)">
+    <ToolBarContent>
+        <MudSpacer />
+        <MudTextField @bind-Value="_search" Placeholder="Search number or description" Immediate="true"
+                      Adornment="Adornment.Start" AdornmentIcon="@Icons.Material.Filled.Search" AdornmentColor="Color.Primary" Class="mt-0" />
+    </ToolBarContent>
+    <HeaderContent>
+        <MudTh>Number</MudTh>
+        <MudTh>Date</MudTh>
+        <MudTh>Type</MudTh>
+        <MudTh>Description</MudTh>
+        <MudTh Style="text-align:right;">Amount (@_baseCurrency)</MudTh>
+        <MudTh>Status</MudTh>
+        <MudTh>Prepared by</MudTh>
+        <MudTh>Posted by</MudTh>
+    </HeaderContent>
+    <RowTemplate Context="j">
+        <MudTd DataLabel="Number">@j.JENumber</MudTd>
+        <MudTd DataLabel="Date">@j.EntryDate.ToString("yyyy-MM-dd")</MudTd>
+        <MudTd DataLabel="Type">@j.JEType</MudTd>
+        <MudTd DataLabel="Description">@j.Description</MudTd>
+        <MudTd DataLabel="Amount" Style="text-align:right;">@j.TotalDebit.ToString("N2")</MudTd>
+        <MudTd DataLabel="Status">@j.Status</MudTd>
+        <MudTd DataLabel="Prepared by">@j.CreatedBy</MudTd>
+        <MudTd DataLabel="Posted by">@j.PostedBy</MudTd>
+    </RowTemplate>
+    <NoRecordsContent><MudText>No journal entries found.</MudText></NoRecordsContent>
+    <PagerContent><MudTablePager /></PagerContent>
+</MudTable>
+
+@code {
+    private List<JeListRow> _items = new();
+    private string _status = "";
+    private string _type = "";
+    private DateOnly? _from;
+    private DateOnly? _to;
+    private string _search = "";
+    private string _baseCurrency = "USD";
+    private bool _loading = true;
+
+    protected override async Task OnPageInitializedAsync()
+    {
+        _baseCurrency = (await Accounting.GetSettingsAsync())?.BaseCurrency.Trim() ?? "USD";
+        await LoadAsync();
+    }
+
+    private async Task OnFilterAsync(Action apply)
+    {
+        apply();
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        _loading = true;
+        _items = await Accounting.GetEntriesAsync(new JeFilter(
+            string.IsNullOrEmpty(_status) ? null : _status,
+            string.IsNullOrEmpty(_type) ? null : _type,
+            _from, _to));
+        _loading = false;
+    }
+
+    private bool Matches(JeListRow j) =>
+        string.IsNullOrWhiteSpace(_search)
+        || j.JENumber.Contains(_search, StringComparison.OrdinalIgnoreCase)
+        || (j.Description?.Contains(_search, StringComparison.OrdinalIgnoreCase) ?? false);
+
+    private void Open(JeListRow? row)
+    {
+        if (row is not null) Nav.NavigateTo($"/journal/{row.JEId}");
+    }
+}

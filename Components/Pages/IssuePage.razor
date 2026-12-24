@@ -1,0 +1,473 @@
+@page "/issues/{IssueId:int}"
+@attribute [Authorize(Policy = AppPages.View + AppPages.Issues)]
+@inherits ErbPageBase
+@inject IssueService IssueSvc
+@inject SchemaStatus Schema
+@inject ISnackbar Snackbar
+@inject IJSRuntime JS
+@inject IssueVoiceService Voices
+@inject MainOfficeRequestService Requests
+
+<PageTitle>Issue</PageTitle>
+
+@if (_schemaMissing)
+{
+    <MudAlert Severity="Severity.Error" Class="mb-2">
+        The database needs @string.Join(" and ", _schemaScripts) (Database\upgrade_scripts) before this page can open.
+    </MudAlert>
+    return;
+}
+@if (_loading)
+{
+    <MudProgressLinear Indeterminate="true" />
+    return;
+}
+@if (_d is null && _noAccess)
+{
+    <ProjectAccessNote NoAccess="true" />
+    <MudLink Href="/monitoring/issues">Back to the issues</MudLink>
+    return;
+}
+@if (_d is null)
+{
+    <MudAlert Severity="Severity.Warning">This issue does not exist, or it is not one you may open.</MudAlert>
+    <MudLink Href="/monitoring/issues">Back to the issues</MudLink>
+    return;
+}
+
+@{ var i = _d.Issue; }
+<PageHeading Icon="PageIcons.Issues" Class="mb-1">@i.IssueNumber · @i.Title</PageHeading>
+<div class="d-flex align-center flex-wrap mb-2" style="gap:8px;">
+    <span class="@IssueTexts.SeverityCss(i.Severity)" title="@IssueTexts.SeverityLabelAr(i.Severity)">@i.Severity</span>
+    <span class="@IssueTexts.StatusCss(i.Status)" title="@IssueTexts.StatusLabelAr(i.Status)">@IssueTexts.StatusLabel(i.Status)</span>
+    @if (_d.Overdue) { <span class="iss-sev critical">Overdue</span> }
+    @if (i.EscalationLevel > 0) { <span class="iss-st escalated">Escalation level @i.EscalationLevel</span> }
+    <MudSpacer />
+    <MudLink Href="/monitoring/issues">All issues</MudLink>
+</div>
+
+@if (_d.Ended)
+{
+    <MudAlert Severity="Severity.Warning" Class="mb-2">The project ended on @_d.Project.EndDate?.ToString("dd MMM yyyy"): this issue can be read but not changed.</MudAlert>
+}
+
+<div class="iss-detail @(_headOpen ? "" : "head-closed") @(_actionsOpen ? "" : "actions-closed")">
+    <MudPaper Class="pa-3 iss-info">
+        @* phones: the details fold away so that the conversation comes first *@
+        <button type="button" class="iss-phone-only iss-fold" aria-expanded="@(_headOpen ? "true" : "false")" @onclick="() => _headOpen = !_headOpen">
+            @(_headOpen ? "Hide the details" : "Details: owner, due date, files") <span aria-hidden="true">@(_headOpen ? "▲" : "▼")</span>
+        </button>
+        <div class="iss-info-body">
+        <table class="iss-fields">
+            <tr><th>Type</th><td>@IssueTexts.TypeLabel(i.IssueType) <span class="cap" lang="ar" dir="rtl">@IssueTexts.TypeLabelAr(i.IssueType)</span>@(i.Likelihood is { } lk ? $" · likelihood {lk}" : "")</td></tr>
+            <tr><th>Category</th><td>@IssueTexts.CategoryLabel(i.Category) <span class="cap" lang="ar" dir="rtl">@IssueTexts.CategoryLabelAr(i.Category)</span></td></tr>
+            <tr><th>Project</th><td><MudLink Href="@($"/monitoring/workplan?project={i.ProjectId}")">@_d.Project.ProjectCode - @_d.Project.ProjectName</MudLink></td></tr>
+            <tr><th>About</th><td>@_d.Target</td></tr>
+            <tr><th>Raised</th><td>@_d.RaisedByName, @i.RaisedAt.ToString("dd MMM yyyy HH:mm")</td></tr>
+            <tr><th>With</th><td>@(_d.HolderName ?? "—") <span class="cap">(accepts and assigns@(_d.EscalationOn ? ", may escalate" : ""))</span></td></tr>
+            <tr><th>Owner</th><td>@(_d.OwnerName ?? "Not named yet")</td></tr>
+            <tr><th>Due</th><td>@(i.DueDate?.ToString("dd MMM yyyy") ?? "—")</td></tr>
+            @if (i.Resolution is { Length: > 0 } res)
+            {
+                <tr><th>Resolution</th><td>@res <span class="cap">(@_d.ResolvedByName, @i.ResolvedAt?.ToString("dd MMM yyyy"))</span></td></tr>
+            }
+            @if (i.ClosedAt is DateTime closed)
+            {
+                <tr><th>@(i.Status == "WontFix" ? "Won't fix" : "Closed")</th><td>@_d.ClosedByName, @closed.ToString("dd MMM yyyy")</td></tr>
+            }
+        </table>
+        @if (i.Description is { Length: > 0 } desc)
+        {
+            <div class="iss-desc mt-2">@desc</div>
+        }
+        @foreach (var v in _d.Voices(null))
+        {
+            <VoicePlayer Note="v" CurrentUserId="CurrentUserId" Listeners="@_d.Listens.GetValueOrDefault(v.AttachmentId, new())"
+                         MayDelete="@(v.UploadedById == CurrentUserId && !_d.Ended)" Delete="DeleteVoiceAsync" />
+        }
+
+        <div class="cap mt-3 mb-1"><b>Files</b></div>
+        @foreach (var f in _d.Documents)
+        {
+            <div class="d-flex align-center" style="gap:6px;">
+                <MudLink Href="@($"/issue-files/{f.AttachmentId}")" Target="_blank">@f.FileName</MudLink>
+                <span class="cap">@f.UploadedAt.ToString("dd MMM yyyy")</span>
+                @if (f.UploadedById == CurrentUserId && !_d.Ended)
+                {
+                    <MudIconButton Icon="@Icons.Material.Filled.Delete" Size="Size.Small" OnClick="() => DeleteFileAsync(f.AttachmentId)" aria-label="Remove the file" />
+                }
+            </div>
+        }
+        @if (!_d.Documents.Any()) { <div class="cap">No file.</div> }
+        @if (_d.MayComment && _d.Documents.Count() < IssueService.MaxFiles)
+        {
+            <InputFile OnChange="UploadAsync" class="mt-1" disabled="@_busy" />
+        }
+        </div>
+    </MudPaper>
+
+    <MudPaper Class="pa-3 iss-talk">
+        @if (ActionCount > 0)
+        {
+            <button type="button" class="iss-phone-only iss-fold" aria-expanded="@(_actionsOpen ? "true" : "false")" @onclick="() => _actionsOpen = !_actionsOpen">
+                @(_actionsOpen ? "Hide the actions" : $"Actions: {ActionNames}") <span aria-hidden="true">@(_actionsOpen ? "▲" : "▼")</span>
+            </button>
+        }
+        <div class="iss-actions">
+        @if (_d.MayAccept)
+        {
+            <div class="act-box mb-2">
+                <b>@(IssueTexts.AwaitsHolder(i.Status) ? "Accept and assign" : "Change the owner or due date")</b>
+                <div class="d-flex flex-wrap mt-1" style="gap:10px;">
+                    <label class="cap">Owner
+                        <select class="act-in" @onchange="e => _owner = int.TryParse(e.Value?.ToString(), out var v) ? v : 0">
+                            @foreach (var p in OwnerChoices())
+                            {
+                                <option value="@p.UserId" selected="@(_owner == p.UserId)">@p.Name</option>
+                            }
+                        </select>
+                    </label>
+                    <label class="cap">Due <input type="date" class="act-in" value="@(_due?.ToString("yyyy-MM-dd"))" min="@DateTime.Today.ToString("yyyy-MM-dd")"
+                                                  @onchange="e => _due = DateOnly.TryParse(e.Value?.ToString(), System.Globalization.CultureInfo.InvariantCulture, out var d) ? d : null" /></label>
+                    <label class="cap">Severity
+                        <select class="act-in" @onchange="ChangeSeverity">
+                            @foreach (var s in IssueTexts.Severities)
+                            {
+                                <option value="@s" selected="@(_severity == s)">@s</option>
+                            }
+                        </select>
+                    </label>
+                </div>
+                <textarea class="act-in wide mt-1" rows="2" placeholder="@(_severity != i.Severity ? "Why the severity changes (required)" : "Comment (optional)")"
+                          value="@_acceptNote" @oninput="e => _acceptNote = e.Value?.ToString() ?? string.Empty"></textarea>
+                <MudButton Variant="Variant.Filled" Color="Color.Primary" Size="Size.Small" Disabled="_busy"
+                           OnClick="AcceptAsync">
+                    @(IssueTexts.AwaitsHolder(i.Status) ? "Accept" : "Save")
+                </MudButton>
+            </div>
+        }
+        @if (_d.MayResolve)
+        {
+            <div class="act-box mb-2">
+                <b>Resolve</b>
+                <textarea class="act-in wide mt-1" rows="2" placeholder="How it was resolved (required)" value="@_resolution" @oninput="e => _resolution = e.Value?.ToString() ?? string.Empty"></textarea>
+                <MudButton Variant="Variant.Filled" Color="Color.Success" Size="Size.Small" Disabled="_busy"
+                           OnClick="ResolveAsync">Resolve</MudButton>
+            </div>
+        }
+        @if (_d.MayClose || _d.MayReopen)
+        {
+            <div class="act-box mb-2">
+                <b>@(_d.MayClose ? "Close or reopen" : "Reopen")</b>
+                <textarea class="act-in wide mt-1" rows="2" placeholder="@(_d.MayClose ? "Comment (required to reopen)" : "Why it is reopened (required)")" value="@_closeNote"
+                          @oninput="e => _closeNote = e.Value?.ToString() ?? string.Empty"></textarea>
+                @if (_d.MayClose)
+                {
+                    <MudButton Variant="Variant.Filled" Color="Color.Primary" Size="Size.Small" Disabled="_busy" Class="mr-2"
+                               OnClick="CloseAsync">Close</MudButton>
+                }
+                <MudButton Variant="Variant.Outlined" Size="Size.Small" Disabled="_busy"
+                           OnClick="ReopenAsync">Reopen</MudButton>
+            </div>
+        }
+        @if (_d.MayReassign)
+        {
+            @* alter_39: escalation is off, so a project manager gives the issue to someone else instead *@
+            <div class="act-box mb-2">
+                <b>Give to someone else</b> <span class="cap">(project manager)</span>
+                <div class="d-flex flex-wrap align-center mt-1" style="gap:8px;">
+                    <select class="act-in" id="iss-reassign" value="@_reassignTo" @onchange="e => _reassignTo = int.TryParse(e.Value?.ToString(), out var v) ? v : 0" aria-label="New holder">
+                        <option value="0">Choose a team member</option>
+                        @foreach (var p in _d.Team.Where(p => p.UserId != _d.Issue.CurrentHolderId))
+                        {
+                            <option value="@p.UserId">@p.Name</option>
+                        }
+                    </select>
+                </div>
+                <textarea class="act-in wide mt-1" rows="2" placeholder="Note (optional)" value="@_reassignNote" @oninput="e => _reassignNote = e.Value?.ToString() ?? string.Empty"></textarea>
+                <MudButton Variant="Variant.Outlined" Color="Color.Primary" Size="Size.Small" Disabled="@(_busy || _reassignTo == 0)" OnClick="ReassignAsync">Give the issue</MudButton>
+                <div class="cap">Escalation is off: an overdue issue stays with its holder until it is given to someone else. The new holder gets a new due date.</div>
+            </div>
+        }
+        @if (_d.MayAskPm)
+        {
+            @* alter_40: the holder passes the issue to a project manager of the project; never automatic *@
+            <div class="act-box mb-2">
+                <b>Ask the project manager</b>
+                @if (_d.ManagersToAsk.Count == 0)
+                {
+                    <div class="cap">This project has no project manager on its team, so the issue cannot be passed on. Add one on the Project team page.</div>
+                }
+                else
+                {
+                    <div class="d-flex flex-wrap align-center mt-1" style="gap:8px;">
+                        <select class="act-in" id="iss-askpm" aria-label="Project manager" @onchange="e => _askPm = int.TryParse(e.Value?.ToString(), out var v) ? v : 0">
+                            @foreach (var p in _d.ManagersToAsk)
+                            {
+                                <option value="@p.UserId" selected="@(_askPm == p.UserId)">@p.Name</option>
+                            }
+                        </select>
+                    </div>
+                    <textarea class="act-in wide mt-1" rows="2" placeholder="Why you need the project manager (required)" value="@_askPmNote" @oninput="e => _askPmNote = e.Value?.ToString() ?? string.Empty"></textarea>
+                    <MudButton Variant="Variant.Outlined" Color="Color.Primary" Size="Size.Small" Disabled="@(_busy || _askPm == 0)" OnClick="AskPmAsync">Ask the project manager</MudButton>
+                    <div class="cap">The issue goes to the project manager, who accepts it. You can still follow it here.</div>
+                }
+            </div>
+        }
+        @if (_maySend || _requests.Count > 0)
+        {
+            @* alter_40: only project managers of the project and the administrator see this box *@
+            <div class="act-box mb-2">
+                <b>Main office</b> <span class="cap">(project managers)</span>
+                @if (_requests.Count > 0)
+                {
+                    <div class="cap mt-1">Requests sent from this issue</div>
+                    @foreach (var q in _requests)
+                    {
+                        <div class="d-flex align-center flex-wrap" style="gap:6px;">
+                            <MudLink Href="@($"/main-office-requests/{q.Request.RequestId}")">@q.Request.RequestNumber</MudLink>
+                            <span>@q.Request.Title</span>
+                            <span class="@RequestTexts.StatusCss(q.Request.Status)">@q.Request.Status</span>
+                            @if (q.Overdue) { <span class="iss-sev critical">Past needed-by</span> }
+                            <span class="cap">to @q.RecipientName</span>
+                        </div>
+                    }
+                }
+                @if (_maySend)
+                {
+                    <div class="mt-1">
+                        <MudButton Variant="Variant.Outlined" Size="Size.Small" Href="@($"/main-office-requests/new?issue={IssueId}")">Send to main office</MudButton>
+                    </div>
+                    <div class="cap">You write a new request in your own words: nothing of this issue (its text, comments, files or names) is sent.</div>
+                }
+            </div>
+        }
+        @if (_d.MayEscalate || _d.MayWontFix)
+        {
+            <div class="act-box mb-2">
+                <b>@(_d.MayEscalate ? "Escalate" + (_d.MayWontFix ? " or decide not to fix" : "") : "Decide not to fix")</b>
+                <textarea class="act-in wide mt-1" rows="2" placeholder="Why (required)" value="@_escalateNote" @oninput="e => _escalateNote = e.Value?.ToString() ?? string.Empty"></textarea>
+                @if (_d.MayEscalate)
+                {
+                    <MudButton Variant="Variant.Outlined" Color="Color.Warning" Size="Size.Small" Disabled="_busy" Class="mr-2"
+                               OnClick="EscalateAsync">Escalate one level up</MudButton>
+                }
+                @if (_d.MayWontFix)
+                {
+                    <MudButton Variant="Variant.Text" Size="Size.Small" Disabled="_busy"
+                               OnClick="WontFixAsync">Won't fix</MudButton>
+                }
+            </div>
+        }
+        </div>
+
+        @if (_d.MayComment)
+        {
+            <div class="act-box mb-2 iss-composer @(_moreOpen || _comment.Length > 0 ? "open" : "")">
+                <b class="iss-desk-only">Comment</b>
+                <textarea class="act-in wide mt-1" rows="3" maxlength="@IssueService.MaxCommentLength" placeholder="Write a comment" value="@_comment"
+                          @oninput="e => _comment = e.Value?.ToString() ?? string.Empty"></textarea>
+                <div class="d-flex flex-wrap align-center iss-composer-more" style="gap:10px;">
+                    @if (_d.MayWork)
+                    {
+                        <label class="cap">Status
+                            <select class="act-in" @onchange="e => _newStatus = e.Value?.ToString() ?? string.Empty">
+                                <option value="" selected="@(_newStatus.Length == 0)">Keep (@IssueTexts.StatusLabel(i.Status))</option>
+                                <option value="InProgress" selected="@(_newStatus == "InProgress")">In progress</option>
+                                <option value="Waiting" selected="@(_newStatus == "Waiting")">Waiting</option>
+                            </select>
+                        </label>
+                    }
+                    <div class="iss-mentions">
+                        <span class="cap">Mention (they get a notice):</span>
+                        @foreach (var p in _d.Team.Where(p => p.UserId != CurrentUserId))
+                        {
+                            <label class="cap nowrap"><input type="checkbox" checked="@_mentions.Contains(p.UserId)"
+                                   @onchange="e => { if (e.Value is true) _mentions.Add(p.UserId); else _mentions.Remove(p.UserId); }" /> @p.Name</label>
+                        }
+                    </div>
+                    <MudButton Variant="Variant.Filled" Color="Color.Primary" Size="Size.Small" Disabled="_busy"
+                               OnClick="CommentAsync">Add comment</MudButton>
+                </div>
+                <div class="d-flex align-center" style="gap:8px;">
+                    <VoiceRecorder IssueId="IssueId" Sent="VoiceSentAsync" />
+                    <button type="button" class="iss-phone-only vn-btn iss-more-btn" aria-expanded="@(_moreOpen ? "true" : "false")"
+                            @onclick="() => _moreOpen = !_moreOpen">@(_moreOpen ? "Less" : "Status, mentions")</button>
+                </div>
+            </div>
+        }
+
+        <div class="cap mt-2 mb-1 iss-desk-only"><b>Timeline</b></div>
+        <div class="iss-timeline">
+        @foreach (var e in Enumerable.Reverse(_d.Events))
+        {
+            <div class="act-note @(e.ById == CurrentUserId ? "mine" : "") @(e.ById is null ? "system" : "")">
+                <div class="cap">
+                    @e.At.ToString("dd MMM yyyy HH:mm") · @e.Who
+                    @if (e.StatusChangedTo is { } st) { <span class="@IssueTexts.StatusCss(st) small">@IssueTexts.StatusLabel(st)</span> }
+                </div>
+                <div class="body">@e.Body</div>
+                @foreach (var v in _d.Voices(e.CommentId))
+                {
+                    <VoicePlayer Note="v" CurrentUserId="CurrentUserId" Listeners="@_d.Listens.GetValueOrDefault(v.AttachmentId, new())"
+                                 MayDelete="@(v.UploadedById == CurrentUserId && !_d.Ended)" Delete="DeleteVoiceAsync" />
+                }
+                @if (e.Mentions.Count > 0) { <div class="cap">Mentioned: @string.Join(", ", e.Mentions)</div> }
+            </div>
+        }
+        </div>
+    </MudPaper>
+</div>
+
+@code {
+    [Parameter] public int IssueId { get; set; }
+
+    private bool _schemaMissing, _loading = true, _busy, _headOpen, _actionsOpen, _moreOpen;
+    private List<string> _schemaScripts = new();
+
+    /// <summary>The issue's project is not one the user may see (ProjectScope, alter_34).</summary>
+    private bool _noAccess;
+
+    private IEnumerable<string> ActionList()
+    {
+        if (_d is null) yield break;
+        if (_d.MayAccept) yield return IssueTexts.AwaitsHolder(_d.Issue.Status) ? "Accept" : "Owner/due";
+        if (_d.MayResolve) yield return "Resolve";
+        if (_d.MayClose) yield return "Close";
+        if (_d.MayReopen) yield return "Reopen";
+        if (_d.MayEscalate) yield return "Escalate";
+        if (_d.MayReassign) yield return "Give to someone else";
+        if (_d.MayAskPm && _d.ManagersToAsk.Count > 0) yield return "Ask the project manager";
+        if (_maySend) yield return "Send to main office";
+        if (_d.MayWontFix && !_d.MayEscalate) yield return "Won't fix";
+    }
+    private int ActionCount => ActionList().Count();
+    private string ActionNames => string.Join(", ", ActionList());
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        // the voice players (speed buttons, "listened") need the script even when this person cannot record
+        if (!firstRender || _schemaMissing) return;
+        try { await JS.InvokeAsync<IJSObjectReference>("import", "./js/voice-notes.js?v=2"); }
+        catch (JSDisconnectedException) { }
+        catch (JSException) { }
+    }
+
+    private async Task VoiceSentAsync()
+    {
+        await LoadAsync();
+        StateHasChanged();
+    }
+
+    private async Task DeleteVoiceAsync(int attachmentId)
+    {
+        var r = await Voices.DeleteAsync(attachmentId, CurrentUserId);
+        if (!r.Ok) { Snackbar.Add(r.Error!, Severity.Error); return; }
+        Snackbar.Add("Voice note deleted.", Severity.Success);
+        await LoadAsync();
+    }
+    private IssueDetail? _d;
+    private int _owner;
+    private DateOnly? _due;
+    private string _severity = "Medium";
+    private string _acceptNote = "", _resolution = "", _closeNote = "", _escalateNote = "", _comment = "", _newStatus = "";
+    private readonly HashSet<int> _mentions = new();
+    private int _reassignTo;
+    private string _reassignNote = "";
+    private int _askPm;
+    private string _askPmNote = "";
+    private bool _maySend;
+    private List<RequestRow> _requests = new();
+
+    protected override async Task OnPageInitializedAsync()
+    {
+        // alter_33 adds columns that this page reads with the files of the issue
+        _schemaScripts = Schema.Missing.Where(s => new[] { "alter_30", "alter_33", "alter_35" }.Any(a => s.Contains(a, StringComparison.OrdinalIgnoreCase))).ToList();
+        _schemaMissing = _schemaScripts.Count > 0;
+        if (_schemaMissing) return;
+        await IssueSvc.EscalateOverdueAsync();
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        _d = await IssueSvc.GetAsync(IssueId, CurrentUserId);
+        _noAccess = _d is null && await IssueSvc.OutOfScopeAsync(IssueId, CurrentUserId);
+        _loading = false;
+        if (_d is null) return;
+        var i = _d.Issue;
+        _owner = i.OwnerUserId ?? OwnerChoices().FirstOrDefault()?.UserId ?? CurrentUserId;
+        _severity = i.Severity;
+        _due = IssueTexts.AwaitsHolder(i.Status) && i.OwnerUserId is null
+            ? DateOnly.FromDateTime(DateTime.Today).AddDays(IssueTexts.DefaultDays(i.Severity))
+            : i.DueDate;
+        _acceptNote = _resolution = _closeNote = _escalateNote = _comment = _newStatus = _reassignNote = "";
+        _reassignTo = 0;
+        _askPmNote = "";
+        _askPm = _d.ManagersToAsk.FirstOrDefault()?.UserId ?? 0;
+        var requestsReady = !Schema.Missing.Any(s => s.Contains("alter_40", StringComparison.OrdinalIgnoreCase));
+        _requests = requestsReady ? await Requests.ForIssueAsync(IssueId, CurrentUserId) : new();
+        _maySend = requestsReady && !_d.Ended && IssueTexts.IsOpen(i.Status) && await Requests.MaySendAsync(i.ProjectId, CurrentUserId);
+        _mentions.Clear();
+    }
+
+    /// <summary>The project team, the current owner and the holder (who may own it too).</summary>
+    private List<IssuePerson> OwnerChoices()
+    {
+        var list = _d!.Team.ToList();
+        if (list.All(p => p.UserId != CurrentUserId)) list.Insert(0, new IssuePerson(CurrentUserId, "Me"));
+        return list;
+    }
+
+    private void ChangeSeverity(ChangeEventArgs e)
+    {
+        _severity = e.Value?.ToString() ?? _severity;
+        if (_d is not null && IssueTexts.AwaitsHolder(_d.Issue.Status) && _d.Issue.OwnerUserId is null)
+            _due = DateOnly.FromDateTime(DateTime.Today).AddDays(IssueTexts.DefaultDays(_severity));
+    }
+
+    private Task AcceptAsync() => RunAsync(() => IssueSvc.AcceptAsync(IssueId, _owner, _due, _severity, _acceptNote, _d!.Issue.RowVersion, CurrentUserId),
+        IssueTexts.AwaitsHolder(_d!.Issue.Status) ? "Accepted." : "Saved.");
+    private Task ResolveAsync() => RunAsync(() => IssueSvc.ResolveAsync(IssueId, _resolution, _d!.Issue.RowVersion, CurrentUserId), "Resolved.");
+    private Task CloseAsync() => RunAsync(() => IssueSvc.CloseAsync(IssueId, _closeNote, _d!.Issue.RowVersion, CurrentUserId), "Closed.");
+    private Task ReopenAsync() => RunAsync(() => IssueSvc.ReopenAsync(IssueId, _closeNote, _d!.Issue.RowVersion, CurrentUserId), "Reopened.");
+    private Task EscalateAsync() => RunAsync(() => IssueSvc.EscalateAsync(IssueId, _escalateNote, _d!.Issue.RowVersion, CurrentUserId), "Escalated.");
+    private Task AskPmAsync() => RunAsync(() => IssueSvc.AskProjectManagerAsync(IssueId, _askPm, _askPmNote, _d!.Issue.RowVersion, CurrentUserId), "The issue went to the project manager.");
+    private Task ReassignAsync() => RunAsync(() => IssueSvc.ReassignAsync(IssueId, _reassignTo, _reassignNote, _d!.Issue.RowVersion, CurrentUserId), "The issue was given to someone else.");
+    private Task WontFixAsync() => RunAsync(() => IssueSvc.WontFixAsync(IssueId, _escalateNote, _d!.Issue.RowVersion, CurrentUserId), "Marked won't fix.");
+    private Task CommentAsync() => RunAsync(() => IssueSvc.CommentAsync(IssueId, _comment, _newStatus, _mentions.ToList(), _d!.Issue.RowVersion, CurrentUserId), "Comment added.");
+
+    private async Task RunAsync(Func<Task<Result>> action, string done)
+    {
+        if (_busy) return;
+        _busy = true;
+        try
+        {
+            var r = await action();
+            if (!r.Ok) { Snackbar.Add(r.Error!, Severity.Error); return; }
+            Snackbar.Add(done, Severity.Success);
+            await LoadAsync();
+        }
+        finally { _busy = false; }
+    }
+
+    private async Task UploadAsync(InputFileChangeEventArgs e)
+    {
+        if (_busy) return;
+        _busy = true;
+        try
+        {
+            var r = await IssueSvc.AddFileAsync(IssueId, e.File, CurrentUserId);
+            if (!r.Ok) { Snackbar.Add(r.Error!, Severity.Error); return; }
+            await LoadAsync();
+        }
+        finally { _busy = false; }
+    }
+
+    private async Task DeleteFileAsync(int attachmentId)
+    {
+        var r = await IssueSvc.DeleteFileAsync(attachmentId, CurrentUserId);
+        if (!r.Ok) { Snackbar.Add(r.Error!, Severity.Error); return; }
+        await LoadAsync();
+    }
+}

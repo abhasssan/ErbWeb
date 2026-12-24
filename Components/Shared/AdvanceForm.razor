@@ -1,0 +1,381 @@
+@inherits ErbPageBase
+@inject AdvanceService Advances
+@inject WorkflowService Workflow
+@inject MasterDataService Master
+@inject FileStore Files
+@inject NavigationManager Nav
+@inject ISnackbar Snackbar
+@inject IJSRuntime JS
+
+<PageTitle>@(_detail is null ? "Advance" : $"Advance {_detail.Advance.AdvanceNumber}")</PageTitle>
+
+@if (!Embedded)
+{
+    <MudButton Variant="Variant.Text" Href="/advances" StartIcon="@Icons.Material.Filled.ArrowBack" IconColor="Color.Primary" Class="mb-2 no-print">Advances</MudButton>
+}
+
+@if (_loading)
+{
+    <MudProgressLinear Indeterminate="true" />
+}
+else if (Id != 0 && _detail is null)
+{
+    <MudAlert Severity="Severity.Warning">This advance does not exist, or you cannot see it.</MudAlert>
+}
+else
+{
+    <PageHeading Icon="PageIcons.Advances" ShowIcon="!Embedded" Class="mb-1">
+        @(_detail is null ? "New advance" : $"Advance {_detail.Advance.AdvanceNumber}")
+        @if (_detail is not null) { <StatusChip Status="@_detail.Advance.Status" Class="ml-2" /> }
+    </PageHeading>
+
+    @if (_detail is not null)
+    {
+        <MudText Typo="Typo.body2" Class="mb-3">
+            For @_detail.Requester · @_detail.Advance.AdvanceDate.ToString("yyyy-MM-dd")
+            @if (_detail.Holder is not null) { <text> · with @_detail.Holder</text> }
+            @if (_detail.VoucherNumber is not null)
+            {
+                <text> · voucher </text><MudLink Href="@($"/pv/{_detail.VoucherId}")">@_detail.VoucherNumber</MudLink><text> </text><StatusChip Status="@(_detail.VoucherStatus!)" />
+            }
+        </MudText>
+
+        @if (!Embedded && _detail.PendingTaskId is int taskId && _detail.PendingAssigneeId == CurrentUserId)
+        {
+            <MudAlert Severity="Severity.Info" Class="mb-3 no-print">
+                @if (_detail.PendingAssigneeId == _detail.Advance.RequesterId)
+                {
+                    <text>This advance was returned to you for changes. Edit it, then submit it again.</text>
+                }
+                else
+                {
+                    <text>This advance is waiting for your decision.</text>
+                    <MudButton Href="@($"/inbox/{taskId}")" Size="Size.Small" Variant="Variant.Filled" Color="Color.Primary" Class="ml-3">Open in inbox</MudButton>
+                }
+            </MudAlert>
+        }
+    }
+
+    @if (_edit is not null && _canEdit)
+    {
+        @* ---------------------------------------------------------- editable *@
+        <MudPaper Class="pa-4 mb-4">
+            <MudGrid>
+                <MudItem xs="6" sm="3">
+                    <MudText Typo="Typo.caption">Date</MudText>
+                    <InputDate @bind-Value="_edit.AdvanceDate" class="date-input" />
+                </MudItem>
+                <MudItem xs="6" sm="3">
+                    <MudText Typo="Typo.caption">Needed by</MudText>
+                    <InputDate TValue="DateOnly?" @bind-Value="_edit.RequiredByDate" class="date-input" />
+                </MudItem>
+                <MudItem xs="6" sm="3">
+                    <MudSelect T="string" @bind-Value="_edit.Priority" Label="Priority">
+                        <MudSelectItem T="string" Value="@("Normal")">Normal</MudSelectItem>
+                        <MudSelectItem T="string" Value="@("Urgent")">Urgent</MudSelectItem>
+                    </MudSelect>
+                </MudItem>
+                <MudItem xs="6" sm="3">
+                    <MudSelect T="int?" @bind-Value="_edit.LocationId" Label="Location" Clearable="@(!_limited)" Disabled="@_limited">
+                        @foreach (var l in _locations)
+                        {
+                            <MudSelectItem T="int?" Value="@((int?)l.LocationId)">@l.LocationName</MudSelectItem>
+                        }
+                    </MudSelect>
+                </MudItem>
+                <MudItem xs="12" sm="6">
+                    <MudSelect T="int?" @bind-Value="_edit.ProjectId" Label="Project (for information; sets the currency)" Clearable="true">
+                        @foreach (var p in _projects)
+                        {
+                            <MudSelectItem T="int?" Value="@((int?)p.Id)">@p.Label</MudSelectItem>
+                        }
+                    </MudSelect>
+                </MudItem>
+                <MudItem xs="12" sm="3">
+                    <MudNumericField T="decimal" @bind-Value="_edit.Amount" Label="@($"Amount ({EditCurrency})")" Min="0m" HideSpinButtons="true" />
+                </MudItem>
+                <MudItem xs="12">
+                    <MudTextField @bind-Value="_edit.Purpose" Label="What is the advance for?" Lines="5" MaxLength="4000" />
+                </MudItem>
+            </MudGrid>
+            <MudText Typo="Typo.caption" Class="d-block mt-2">
+                An advance does not use a budget line and does not change the budget. The amount is in the project's currency, or in @_baseCurrency when no project is chosen.
+            </MudText>
+        </MudPaper>
+
+        <div class="mt-3 no-print">
+            <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="SaveAsync" Disabled="_busy" Class="mr-2">Save</MudButton>
+            @if (_detail is not null && _detail.CanSubmit)
+            {
+                <MudButton Variant="Variant.Filled" Color="Color.Success" OnClick="OpenSubmitAsync" Disabled="_busy" Class="mr-2">Submit for approval</MudButton>
+            }
+            @if (_detail is not null && _detail.CanDelete)
+            {
+                @if (_confirmDelete)
+                {
+                    <MudButton Color="Color.Error" Variant="Variant.Filled" OnClick="DeleteAsync">Confirm delete</MudButton>
+                    <MudButton OnClick="() => _confirmDelete = false">Keep</MudButton>
+                }
+                else
+                {
+                    <MudButton Color="Color.Error" OnClick="() => _confirmDelete = true">Delete draft</MudButton>
+                }
+            }
+        </div>
+    }
+    else if (_detail is not null)
+    {
+        @* ---------------------------------------------------------- read only *@
+        var a = _detail.Advance;
+        <PaperSheet Kind="AD" DocumentId="Id" Version="_version" PreparedBy="@_detail.Requester" PreparedOn="@a.AdvanceDate.ToDateTime(TimeOnly.MinValue)"
+                    Signatures="@(new[] { "Received by (employee)" })" FooterText="@($"Advance request {a.AdvanceNumber}")">
+            <DocSheetHeader Title="Advance request" TitleAr="طلب سلفة" Number="@a.AdvanceNumber" Status="@a.Status">
+                <Start><DocMeta Label="Date" LabelAr="التاريخ" Value="@a.AdvanceDate.ToString("yyyy-MM-dd")" /></Start>
+                <End><DocMeta Label="Currency" LabelAr="العملة" Value="@a.Currency.Trim()" /></End>
+            </DocSheetHeader>
+            <DocFields>
+                <Left>
+                    <DocField Label="Location" LabelAr="الموقع" Value="@_detail.Location" />
+                    <DocField Label="Needed by" LabelAr="مطلوب بتاريخ" Value="@a.RequiredByDate?.ToString("yyyy-MM-dd")" />
+                    <DocField Label="Priority" LabelAr="الأولوية" Value="@a.Priority" />
+                </Left>
+                <Right>
+                    <DocField Label="Project" LabelAr="المشروع" Value="@_detail.Project" />
+                    <DocField Label="Employee" LabelAr="الموظف" Value="@_detail.Requester" />
+                    @if (_detail.VoucherNumber is not null) { <DocField Label="Payment voucher" LabelAr="سند الصرف" Value="@_detail.VoucherNumber" /> }
+                </Right>
+                <Wide>
+                    <DocField Label="Purpose" LabelAr="الغرض"><span class="v" style="white-space:pre-wrap;">@a.Purpose</span></DocField>
+                </Wide>
+            </DocFields>
+            <div class="xdoc-section mb-2">Amount<span class="ar">المبلغ</span></div>
+            <div class="sheet-wrap">
+                <table class="sheet">
+                    <tfoot>
+                        <tr>
+                            <td class="txt"><b>Amount requested</b></td>
+                            <td class="txt num" style="width:220px;"><b>@a.Amount.ToString("N2") @a.Currency.Trim()</b></td>
+                        </tr>
+                    </tfoot>
+                </table>
+            </div>
+        </PaperSheet>
+
+        @if (_detail.SettlementId is not null)
+        {
+            <MudText Class="mb-3">
+                Settlement <MudLink Href="@($"/settlements/{_detail.SettlementId}")">@_detail.SettlementNumber</MudLink> <StatusChip Status="@(_detail.SettlementStatus!)" />
+            </MudText>
+        }
+        else if (a.Status == "Paid" && !Embedded)
+        {
+            <MudAlert Severity="Severity.Warning" Class="mb-3 no-print">
+                This advance has been paid and is not settled yet. @(_detail.CanSettle ? "Settle it with the expenses and receipts, and give back what is left." : "The employee who received it has to settle it.")
+            </MudAlert>
+        }
+
+        <div class="no-print mb-3">
+            <MudButton Variant="Variant.Outlined" StartIcon="@Icons.Material.Filled.Print" IconColor="Color.Info" OnClick="PrintAsync" Class="mr-2">Print</MudButton>
+            @if (_detail.CanSettle && !Embedded)
+            {
+                <MudButton Variant="Variant.Filled" Color="Color.Primary" Href="@($"/settlements/new?advance={a.AdvanceId}")" Class="mr-2">Settle this advance</MudButton>
+            }
+            @if (_detail.CanPrepareVoucher && !Embedded)
+            {
+                <MudButton Variant="Variant.Filled" Color="Color.Primary" Href="@($"/pv/new?advance={a.AdvanceId}")" Class="mr-2">Prepare payment voucher</MudButton>
+            }
+        </div>
+    }
+
+    @if (_detail is not null)
+    {
+        @if (_detail.CanCancel && !Embedded)
+        {
+            <div class="mt-3 no-print">
+                @if (_confirmCancel)
+                {
+                    <MudButton Color="Color.Error" Variant="Variant.Filled" OnClick="CancelAdvanceAsync" Disabled="_busy">Confirm: cancel this advance</MudButton>
+                    <MudButton OnClick="() => _confirmCancel = false">Keep</MudButton>
+                }
+                else
+                {
+                    <MudButton Color="Color.Error" Variant="Variant.Outlined" OnClick="() => _confirmCancel = true">Cancel this advance</MudButton>
+                }
+            </div>
+        }
+
+        @if (_showSubmit && _plan is not null)
+        {
+            <MudPaper Class="pa-4 my-4 no-print">
+                <MudText Typo="Typo.h6" Class="mb-2">Submit for approval</MudText>
+                @if (_plan.Error is not null)
+                {
+                    <MudAlert Severity="Severity.Error" Class="mb-3">@_plan.Error</MudAlert>
+                }
+                else
+                {
+                    <MudText Typo="Typo.body2" Class="mb-2">Route: @string.Join(" → ", _plan.StepNames)</MudText>
+                    @if (_plan.SignsNowAs is not null)
+                    {
+                        <MudText Typo="Typo.body2" Class="mb-2">Submitting signs the step "@_plan.SignsNowAs" with your signature.</MudText>
+                        @if (_plan.SignatureMissing)
+                        {
+                            <MudAlert Severity="Severity.Warning" Class="mb-3">You have no signature image. Ask an administrator to add it on the Users page.</MudAlert>
+                        }
+                    }
+                    @if (_plan.NextStepName is not null)
+                    {
+                        <MudSelect T="int?" @bind-Value="_nextUserId" Label="@($"Send to ({_plan.NextStepName})")" Style="max-width:420px;" Class="mb-3">
+                            @foreach (var c in _plan.Candidates)
+                            {
+                                <MudSelectItem T="int?" Value="@((int?)c.UserId)">@c.FullName (@c.RoleName)</MudSelectItem>
+                            }
+                        </MudSelect>
+                    }
+                    <MudButton Variant="Variant.Filled" Color="Color.Success" OnClick="SubmitAsync" Disabled="_busy || _plan.SignatureMissing" Class="mr-2">Sign and send</MudButton>
+                }
+                <MudButton OnClick="() => _showSubmit = false">Close</MudButton>
+            </MudPaper>
+        }
+
+        <MudDivider Class="my-4 no-print" />
+        <WorkflowTrail Kind="AD" DocumentId="Id" Version="_version" />
+
+        <MudDivider Class="my-4 no-print" />
+        <DocAttachments Owner="AD" OwnerId="Id" CanEdit="_detail.CanAttach" />
+    }
+    else
+    {
+        <MudText Typo="Typo.caption" Class="d-block mt-3">Save the advance first; then you can attach files and submit it for approval.</MudText>
+    }
+}
+
+@code {
+    [Parameter] public int Id { get; set; }
+    /// <summary>Shown inside the inbox task page: no back link and no advance-level actions.</summary>
+    [Parameter] public bool Embedded { get; set; }
+
+    private AdvanceDetail? _detail;
+    private AdvanceEdit? _edit;
+    private List<AdvanceProjectOption> _projects = new();
+    private List<Location> _locations = new();
+    private string _baseCurrency = "USD";
+    private SubmitPlan? _plan;
+    private int? _nextUserId;
+    private int _version;
+    private bool _loading = true;
+    private bool _busy;
+    private bool _canEdit;
+    private bool _limited;
+    private bool _showSubmit;
+    private bool _confirmDelete;
+    private bool _confirmCancel;
+
+    private string EditCurrency => _edit?.ProjectId is int pid && _projects.FirstOrDefault(p => p.Id == pid) is { } p ? p.Currency : _baseCurrency;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        _loading = true;
+        _showSubmit = _confirmDelete = _confirmCancel = false;
+        _detail = null;
+        _edit = null;
+        _canEdit = false;
+
+        _projects = await Advances.GetProjectOptionsAsync();
+        var allLocations = await Master.GetLocationsAsync();
+        var scope = await Access.ScopeAsync(CurrentUserId);
+        _limited = !scope.Unlimited;
+        _baseCurrency = await Advances.GetBaseCurrencyAsync();
+
+        if (Id == 0)
+        {
+            _canEdit = true;
+            _edit = new AdvanceEdit { AdvanceDate = DateOnly.FromDateTime(DateTime.Today), LocationId = scope.LocationId };
+        }
+        else
+        {
+            _detail = await Advances.GetDetailAsync(Id, Actor);
+            if (_detail is not null)
+            {
+                _edit = await Advances.GetEditAsync(Id);
+                _canEdit = _detail.Editable && _edit is not null;
+            }
+        }
+        _locations = allLocations.Where(l => !_limited || l.LocationId == scope.LocationId || l.LocationId == _edit?.LocationId).ToList();
+        _loading = false;
+    }
+
+    private async Task<bool> SaveCoreAsync()
+    {
+        if (_edit is null) return false;
+        var (result, advanceId) = await Advances.SaveAsync(_edit, Actor);
+        if (!result.Ok) { Snackbar.Add(result.Error!, Severity.Error); return false; }
+        if (Id == 0) Nav.NavigateTo($"/advances/{advanceId}", replace: true);
+        else _version++;
+        return true;
+    }
+
+    private async Task SaveAsync()
+    {
+        _busy = true;
+        try
+        {
+            if (!await SaveCoreAsync()) return;
+            Snackbar.Add("Advance saved.", Severity.Success);
+            if (Id != 0) await OnParametersSetAsync();
+        }
+        finally { _busy = false; }
+    }
+
+    private async Task OpenSubmitAsync()
+    {
+        _busy = true;
+        try
+        {
+            if (!await SaveCoreAsync()) return;
+            await OnParametersSetAsync();
+            _plan = await Workflow.GetSubmitPlanAsync("AD", Id, CurrentUserId);
+            _nextUserId = _plan.Candidates.Count == 1 ? _plan.Candidates[0].UserId : null;
+            _showSubmit = true;
+        }
+        finally { _busy = false; }
+    }
+
+    private async Task SubmitAsync()
+    {
+        _busy = true;
+        try
+        {
+            var result = await Advances.SubmitAsync(Id, Actor, _nextUserId);
+            if (!result.Ok) { Snackbar.Add(result.Error!, Severity.Error); return; }
+            Snackbar.Add("Submitted for approval.", Severity.Success);
+            _version++;
+            await OnParametersSetAsync();
+        }
+        finally { _busy = false; }
+    }
+
+    private async Task DeleteAsync()
+    {
+        var result = await Advances.DeleteDraftAsync(Id, Actor, Files);
+        if (!result.Ok) { Snackbar.Add(result.Error!, Severity.Error); return; }
+        Snackbar.Add("Draft deleted.", Severity.Success);
+        Nav.NavigateTo("/advances");
+    }
+
+    private async Task CancelAdvanceAsync()
+    {
+        _busy = true;
+        try
+        {
+            var result = await Advances.CancelAsync(Id, Actor);
+            if (!result.Ok) { Snackbar.Add(result.Error!, Severity.Error); return; }
+            Snackbar.Add("Advance cancelled.", Severity.Success);
+            _version++;
+            await OnParametersSetAsync();
+        }
+        finally { _busy = false; }
+    }
+
+    private async Task PrintAsync() => await JS.InvokeVoidAsync("print");
+}

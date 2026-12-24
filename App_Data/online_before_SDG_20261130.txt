@@ -1,0 +1,8 @@
+CONNECTED: Legendtechn_Data/S630361\SQL2019
+tbl | id | code | Currency | ExchangeRate | amount
+Projects | 1 | PHF-2026 | SGD | 1.000000 | NULL
+Projects | 2 | EDU-2026 | EUR | 1.080000 | NULL
+Projects | 3 | ADM-2026 | USD | 1.000000 | NULL
+Advances | 1 | AD-2026-0001 | SGD | 1.000000 | 50000.00
+PaymentVouchers | 2 | PV-2026-0002 | SGD | NULL | 50000.00
+---

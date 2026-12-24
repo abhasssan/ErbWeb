@@ -1,0 +1,202 @@
+@page "/hr/payroll/{Id:int}"
+@attribute [Authorize(Policy = AppPages.View + AppPages.HrPayroll)]
+@inherits ErbPageBase
+@inject PayrollService Pay
+@inject SchemaStatus Schema
+@inject ISnackbar Snackbar
+@inject NavigationManager Nav
+
+<PageTitle>Payroll of a month</PageTitle>
+
+@if (!_ready)
+{
+    <MudAlert Severity="Severity.Error">@HrSchema.PayrollMessage</MudAlert>
+    return;
+}
+@if (_run is null)
+{
+    @if (_loading) { <MudProgressLinear Indeterminate="true" /> }
+    else { <MudAlert Severity="Severity.Warning">This payroll does not exist, or your role may not open it. @PayrollService.Refused</MudAlert> }
+    return;
+}
+
+<div class="d-flex align-center flex-wrap mb-2" style="gap:8px;">
+    <PageHeading Icon="PageIcons.HrPayroll">Payroll @PayrollService.MonthName(_run.Month.MonthStart) <span class="trk-ar" lang="ar" dir="rtl">الرواتب</span></PageHeading>
+    <StatusChip Status="@_run.Month.Status" />
+    <MudSpacer />
+    <MudButton Href="/hr/payroll" StartIcon="@Icons.Material.Filled.ArrowBack">All months</MudButton>
+    <MudButton Href="@($"/hr/payroll/reports?month={_run.Month.MonthStart:yyyy-MM}")" StartIcon="@Icons.Material.Filled.TableChart" Disabled="_run.Sheets.Count == 0">Reports</MudButton>
+</div>
+
+<MudPaper Class="pa-4 mb-3">
+    <PayrollMonthFields Month="_run.Month" BaseCurrency="@_run.BaseCurrency" Disabled="@(!Open || !_canEdit)" />
+    <MudText Typo="Typo.body2" Class="mt-2">
+        @if (_run.CalculatedBy is not null) { <text>Calculated by @_run.CalculatedBy on @_run.Month.CalculatedAt?.ToString("yyyy-MM-dd HH:mm"). </text> }
+        @if (_run.ApprovedBy is not null) { <text>Approved by @_run.ApprovedBy on @_run.Month.ApprovedAt?.ToString("yyyy-MM-dd HH:mm"). </text> }
+        @if (_run.Month.ReopenReason is not null) { <text>Reopened by @_run.ReopenedBy on @_run.Month.ReopenedAt?.ToString("yyyy-MM-dd"): @_run.Month.ReopenReason</text> }
+    </MudText>
+    @if (Open)
+    {
+        <div class="d-flex flex-wrap mt-3" style="gap:8px;">
+            @if (_canEdit)
+            {
+                <MudButton Variant="Variant.Filled" Color="Color.Primary" StartIcon="@Icons.Material.Filled.Calculate" OnClick="CalculateAsync" Disabled="_busy">@(_run.Sheets.Count == 0 ? "Calculate" : "Calculate again")</MudButton>
+                <MudButton Href="@($"/hr/payroll/amounts?month={_run.Month.MonthStart:yyyy-MM}")">Allowances and deductions</MudButton>
+                @if (_confirmDelete)
+                {
+                    <MudButton Variant="Variant.Filled" Color="Color.Error" OnClick="DeleteAsync" Disabled="_busy">Delete this month</MudButton>
+                    <MudButton OnClick="() => _confirmDelete = false">Keep</MudButton>
+                }
+                else { <MudButton Color="Color.Error" OnClick="() => _confirmDelete = true">Delete</MudButton> }
+            }
+            @if (_mayApprove && _run.Month.Status == PayrollMonth.Calculated)
+            {
+                <MudButton Variant="Variant.Filled" Color="Color.Success" StartIcon="@Icons.Material.Filled.CheckCircle" OnClick="ApproveAsync"
+                           Disabled="@(_busy || _run.Problems.Count > 0 || _run.Outdated || _run.Month.CalculatedById == CurrentUserId)">Approve and lock</MudButton>
+            }
+        </div>
+        @if (_mayApprove && _run.Month.Status == PayrollMonth.Calculated && _run.Month.CalculatedById == CurrentUserId)
+        {
+            <MudText Typo="Typo.caption" Class="d-block mt-2">You calculated this payroll, so another person approves it.</MudText>
+        }
+    }
+    else
+    {
+        <div class="d-flex align-end flex-wrap mt-3" style="gap:12px;">
+            @if (Rights.CanView(AppPages.HrProjectCosts)) { <MudButton Href="/hr/project-costs" StartIcon="@Icons.Material.Filled.PriceCheck">Charge to the projects</MudButton> }
+            @if (Rights.CanView(AppPages.HrPayslips)) { <MudButton Href="@($"/hr/payslips?month={_run.Month.MonthStart:yyyy-MM}&all=true")" StartIcon="@Icons.Material.Filled.ReceiptLong">Pay slips</MudButton> }
+            @if (_mayApprove && !_run.Charged)
+            {
+                <MudTextField @bind-Value="_reason" Label="Reason to reopen" MaxLength="500" Immediate="true" Style="max-width:300px;" />
+                <MudButton Variant="Variant.Outlined" Color="Color.Error" OnClick="ReopenAsync" Disabled="@(_busy || string.IsNullOrWhiteSpace(_reason))">Reopen</MudButton>
+            }
+            @if (_run.Charged) { <MudText Typo="Typo.body2">Charged to the budgets. To correct it, reverse the charges on the Project salary costs page first.</MudText> }
+        </div>
+    }
+</MudPaper>
+
+@if (_run.Outdated) { <MudAlert Severity="Severity.Warning" Class="mb-2">Something was changed after the calculation. Calculate again to see the new figures.</MudAlert> }
+@foreach (var p in _run.Problems) { <MudAlert Severity="Severity.Error" Dense="true" Class="mb-2">@p</MudAlert> }
+@foreach (var n in _run.Notes) { <MudAlert Severity="Severity.Info" Dense="true" Class="mb-2">@n</MudAlert> }
+
+@if (_run.Sheets.Count > 0)
+{
+    <MudPaper Class="pa-4">
+        <div class="d-flex align-center flex-wrap mb-2" style="gap:12px;">
+            <MudText Typo="Typo.h6">@_run.Sheets.Count employees</MudText>
+            <MudSpacer />
+            <MudTextField @bind-Value="_search" Placeholder="Name, code or office" Immediate="true" Clearable="true" Adornment="Adornment.Start" AdornmentIcon="@Icons.Material.Filled.Search" Style="max-width:260px;" />
+        </div>
+        <div class="sheet-wrap">
+            <table class="sheet">
+                <thead>
+                    <tr><th>Employee</th><th>Office</th><th class="num">Days</th><th class="num">Gross</th><th class="num">Allowances</th><th class="num">Insurance</th><th class="num">Tax to pay</th><th class="num">Zakat</th><th class="num">Other deductions</th><th class="num">Net pay</th><th class="num">Employer insurance</th><th class="num">Cost</th><th>Currency</th></tr>
+                </thead>
+                <tbody>
+                    @foreach (var s in Shown)
+                    {
+                        <tr class="click" @key="s.SheetId" @onclick="() => _openId = _openId == s.SheetId ? 0 : s.SheetId">
+                            <td class="txt">@s.EmployeeName<span class="cap">@s.EmployeeCode@(s.JobTitle is null ? "" : $", {s.JobTitle}")</span></td>
+                            <td class="txt">@OfficeOf(s)</td>
+                            <td class="ro">@s.PaidDays</td><td class="ro">@N(s.Gross)</td><td class="ro">@N(s.Allowances)</td><td class="ro">@N(s.EmployeeNsi)</td><td class="ro">@N(s.TaxToPay)</td>
+                            <td class="ro">@N(s.Zakat)</td><td class="ro">@N(s.OtherDeductions)</td><td class="ro"><b>@N(s.Net)</b></td><td class="ro">@N(s.EmployerNsi)</td><td class="ro">@N(s.Cost)</td><td class="txt">@s.Currency.Trim()</td>
+                        </tr>
+                        @if (_openId == s.SheetId)
+                        {
+                            <tr><td class="txt" colspan="13"><div style="max-width:760px; padding:8px 4px;"><PayslipTable Sheet="s" /></div></td></tr>
+                        }
+                    }
+                </tbody>
+                <tfoot>
+                    @foreach (var g in Shown.GroupBy(s => s.Currency.Trim()).OrderBy(g => g.Key))
+                    {
+                        <tr>
+                            <td class="txt" colspan="3">Total @g.Key</td><td class="ro">@N(g.Sum(s => s.Gross))</td><td class="ro">@N(g.Sum(s => s.Allowances))</td><td class="ro">@N(g.Sum(s => s.EmployeeNsi))</td><td class="ro">@N(g.Sum(s => s.TaxToPay))</td>
+                            <td class="ro">@N(g.Sum(s => s.Zakat))</td><td class="ro">@N(g.Sum(s => s.OtherDeductions))</td><td class="ro"><b>@N(g.Sum(s => s.Net))</b></td><td class="ro">@N(g.Sum(s => s.EmployerNsi))</td><td class="ro">@N(g.Sum(s => s.Cost))</td><td class="txt">@g.Key</td>
+                        </tr>
+                    }
+                </tfoot>
+            </table>
+        </div>
+        <MudText Typo="Typo.caption" Class="d-block mt-2">Click an employee to see how the pay is made up.</MudText>
+    </MudPaper>
+}
+
+@code {
+    [Parameter] public int Id { get; set; }
+
+    private PayrollRun? _run;
+    private string? _search;
+    private string _reason = "";
+    private int _openId;
+    private bool _ready;
+    private bool _loading = true;
+    private bool _busy;
+    private bool _canEdit;
+    private bool _mayApprove;
+    private bool _confirmDelete;
+    // the values as loaded: they are saved before calculating when they were edited
+    private (decimal, decimal, decimal) _loaded;
+
+    private bool Open => _run!.Month.Status != PayrollMonth.Approved;
+    private string OfficeOf(PayrollSheet s) => s.LocationId is int l ? _run!.Offices.GetValueOrDefault(l, "") : "";
+    private static string N(decimal v) => v == 0 ? "" : v.ToString("N2");
+    private List<PayrollSheet> Shown => string.IsNullOrWhiteSpace(_search) ? _run!.Sheets : _run!.Sheets.Where(s =>
+        $"{s.EmployeeName} {s.EmployeeCode} {OfficeOf(s)}".Contains(_search.Trim(), StringComparison.OrdinalIgnoreCase)).ToList();
+
+    protected override async Task OnPageInitializedAsync()
+    {
+        _ready = Schema.PayrollReady();
+        if (!_ready) return;
+        _canEdit = MayEdit(AppPages.HrPayroll);
+        _mayApprove = Rights.CanView(AppPages.HrPayrollApprove);
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        _run = await Pay.GetRunAsync(Id, CurrentUserId);
+        _confirmDelete = false;
+        if (_run is not null) _loaded = Values;
+        _loading = false;
+    }
+
+    private (decimal, decimal, decimal) Values => (_run!.Month.ExchangeRate, _run.Month.Nissab, _run.Month.BasicNeeds);
+
+    private async Task RunAsync(Func<Task<Result>> action, string done)
+    {
+        if (_busy) return;
+        _busy = true;
+        try
+        {
+            var result = await action();
+            if (!result.Ok) { Snackbar.Add(result.Error!, Severity.Error); return; }
+            Snackbar.Add(done, Severity.Success);
+            await LoadAsync();
+        }
+        finally { _busy = false; }
+    }
+
+    private Task CalculateAsync() => RunAsync(async () =>
+    {
+        if (Values != _loaded && await Pay.SaveMonthAsync(_run!.Month, CurrentUserId) is { Ok: false } refused) return refused;
+        return await Pay.CalculateAsync(Id, CurrentUserId);
+    }, "Payroll calculated.");
+
+    private Task ApproveAsync() => RunAsync(() => Pay.ApproveAsync(Id, _run!.Month.RowVersion, CurrentUserId), "Payroll approved and locked.");
+
+    private Task ReopenAsync() => RunAsync(async () =>
+    {
+        var result = await Pay.ReopenAsync(Id, _reason, CurrentUserId);
+        if (result.Ok) _reason = "";
+        return result;
+    }, "Payroll reopened. Correct it and calculate it again.");
+
+    private async Task DeleteAsync()
+    {
+        _busy = true;
+        var result = await Pay.DeleteMonthAsync(Id, CurrentUserId);
+        _busy = false;
+        if (result.Ok) Nav.NavigateTo("/hr/payroll"); else Snackbar.Add(result.Error!, Severity.Error);
+    }
+}

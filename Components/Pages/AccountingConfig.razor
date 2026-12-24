@@ -1,0 +1,238 @@
+@page "/accounting/settings"
+@attribute [Authorize(Policy = AppPages.View + AppPages.AccountingSettings)]
+@attribute [Authorize(Policy = LocationRules.MainOfficePolicy)]
+@inherits ErbPageBase
+@inject AccountingService Accounting
+@inject OfficeReportService OfficeReports
+@inject ISnackbar Snackbar
+
+<PageTitle>Accounting settings</PageTitle>
+
+<PageHeading Icon="PageIcons.AccountingSettings" Class="mb-4">Accounting settings</PageHeading>
+
+@if (_settings is null)
+{
+    <MudAlert Severity="Severity.Warning">The accounting settings row is missing. Run the database script again.</MudAlert>
+}
+else
+{
+    <MudPaper Class="pa-4 mb-6">
+        <MudText Typo="Typo.h6" Class="mb-2">Books</MudText>
+        <MudGrid>
+            <MudItem xs="12" sm="3">
+                <MudTextField @bind-Value="_settings.BaseCurrency" Label="Base currency" MaxLength="3"
+                              HelperText="Cannot change once journal entries exist." />
+            </MudItem>
+            <MudItem xs="12" sm="9">
+                <MudCheckBox T="bool" @bind-Value="_settings.RequireSeparatePoster"
+                             Label="A journal entry must be posted by a different person than the one who prepared it" />
+            </MudItem>
+            <MudItem xs="12" sm="6">
+                <MudSelect T="int?" @bind-Value="_settings.AdvancesAccountId" Label="Employee advances account (asset)" Clearable="true">
+                    @foreach (var a in Of("Asset")) { <MudSelectItem T="int?" Value="@((int?)a.AccountId)">@a.AccountCode - @a.AccountName</MudSelectItem> }
+                </MudSelect>
+            </MudItem>
+            <MudItem xs="12" sm="6">
+                <MudSelect T="int?" @bind-Value="_settings.WithholdingTaxAccountId" Label="Withholding tax payable (liability)" Clearable="true">
+                    @foreach (var a in Of("Liability")) { <MudSelectItem T="int?" Value="@((int?)a.AccountId)">@a.AccountCode - @a.AccountName</MudSelectItem> }
+                </MudSelect>
+            </MudItem>
+            <MudItem xs="12" sm="6">
+                <MudSelect T="int?" @bind-Value="_settings.FxGainAccountId" Label="Exchange gain (income)" Clearable="true">
+                    @foreach (var a in Of("Income")) { <MudSelectItem T="int?" Value="@((int?)a.AccountId)">@a.AccountCode - @a.AccountName</MudSelectItem> }
+                </MudSelect>
+            </MudItem>
+            <MudItem xs="12" sm="6">
+                <MudSelect T="int?" @bind-Value="_settings.FxLossAccountId" Label="Exchange loss (expense)" Clearable="true">
+                    @foreach (var a in Of("Expense")) { <MudSelectItem T="int?" Value="@((int?)a.AccountId)">@a.AccountCode - @a.AccountName</MudSelectItem> }
+                </MudSelect>
+            </MudItem>
+            @if (_canEdit)
+            {
+                <MudItem xs="12">
+                    <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="SaveSettingsAsync">Save settings</MudButton>
+                </MudItem>
+            }
+        </MudGrid>
+    </MudPaper>
+}
+
+<MudText Typo="Typo.h6" Class="mb-1">Accounts of the asset categories</MudText>
+<MudText Typo="Typo.body2" Class="mb-2">
+    When a request or order item is marked as a fixed asset owned by the organisation, the journal entry of its paid voucher
+    debits the category's asset account (one line per asset) instead of the budget line's expense account.
+    Assets owned by the donor stay an expense. The depreciation accounts will be used by the monthly depreciation run.
+</MudText>
+<MudPaper Class="pa-3 mb-6">
+    <MudSimpleTable Dense="true" Hover="true">
+        <thead>
+            <tr><th>Category</th><th>Asset account</th><th>Accumulated depreciation</th><th>Depreciation expense</th><th></th></tr>
+        </thead>
+        <tbody>
+            @foreach (var c in _assetCategories)
+            {
+                <tr>
+                    <td>@c.CategoryName @if (!c.IsActive) { <span class="muted">(inactive)</span> }</td>
+                    <td>
+                        <MudSelect T="int?" @bind-Value="c.AssetAccountId" Dense="true" Clearable="true" Placeholder="(none)">
+                            @foreach (var a in Of("Asset")) { <MudSelectItem T="int?" Value="@((int?)a.AccountId)">@a.AccountCode - @a.AccountName</MudSelectItem> }
+                        </MudSelect>
+                    </td>
+                    <td>
+                        <MudSelect T="int?" @bind-Value="c.AccumDepAccountId" Dense="true" Clearable="true" Placeholder="(none)">
+                            @foreach (var a in Of("Asset")) { <MudSelectItem T="int?" Value="@((int?)a.AccountId)">@a.AccountCode - @a.AccountName</MudSelectItem> }
+                        </MudSelect>
+                    </td>
+                    <td>
+                        <MudSelect T="int?" @bind-Value="c.DepExpenseAccountId" Dense="true" Clearable="true" Placeholder="(none)">
+                            @foreach (var a in Of("Expense")) { <MudSelectItem T="int?" Value="@((int?)a.AccountId)">@a.AccountCode - @a.AccountName</MudSelectItem> }
+                        </MudSelect>
+                    </td>
+                    <td style="text-align:right;">
+                        @if (_canEdit)
+                        {
+                            <MudButton Size="Size.Small" Variant="Variant.Outlined" Color="Color.Primary" OnClick="() => SaveCategoryAsync(c)">Save</MudButton>
+                        }
+                    </td>
+                </tr>
+            }
+        </tbody>
+    </MudSimpleTable>
+</MudPaper>
+
+<MudText Typo="Typo.h6" Class="mb-1">Cash and bank account of each payment method</MudText>
+<MudText Typo="Typo.body2" Class="mb-2">
+    The journal entry of a paid voucher credits the account set here for its payment method and currency.
+    Bank transfer, cheque and mobile money accounts are shared. Cash has one row for the main office, and one row for each
+    branch cash box: choose the branch and give it its own cash account under 1100 Cash and Bank.
+</MudText>
+
+@if (_canEdit)
+{
+<MudPaper Class="pa-3 mb-3">
+    <MudGrid>
+        <MudItem xs="12" sm="2">
+            <MudSelect T="string" @bind-Value="_newMethod" Label="Payment method">
+                @foreach (var m in AccountingService.PaymentMethods) { <MudSelectItem T="string" Value="@m">@m</MudSelectItem> }
+            </MudSelect>
+        </MudItem>
+        <MudItem xs="6" sm="2">
+            <MudTextField @bind-Value="_newCurrency" Label="Currency" MaxLength="3" />
+        </MudItem>
+        <MudItem xs="12" sm="3">
+            @if (_newMethod == CashBoxes.Method)
+            {
+                <MudSelect T="int" @bind-Value="_newOfficeId" Label="Whose cash">
+                    <MudSelectItem T="int" Value="0">@Offices.MainName</MudSelectItem>
+                    @foreach (var o in _branches)
+                    {
+                        <MudSelectItem T="int" Value="@o.Id">@o.Name</MudSelectItem>
+                    }
+                </MudSelect>
+            }
+            else
+            {
+                <MudTextField T="string" Value="@("Shared")" Label="Office" ReadOnly="true" />
+            }
+        </MudItem>
+        <MudItem xs="12" sm="3">
+            <MudSelect T="int" @bind-Value="_newAccountId" Label="Cash or bank account">
+                @foreach (var a in Of("Asset")) { <MudSelectItem T="int" Value="@a.AccountId">@a.AccountCode - @a.AccountName</MudSelectItem> }
+            </MudSelect>
+        </MudItem>
+        <MudItem xs="6" sm="2" Class="d-flex align-center">
+            <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="AddPaymentAccountAsync">Add</MudButton>
+        </MudItem>
+    </MudGrid>
+</MudPaper>
+}
+
+<MudTable Items="_paymentAccounts" Dense="true" Hover="true">
+    <HeaderContent>
+        <MudTh>Payment method</MudTh>
+        <MudTh>Currency</MudTh>
+        <MudTh>Office</MudTh>
+        <MudTh>Account</MudTh>
+        <MudTh></MudTh>
+    </HeaderContent>
+    <RowTemplate Context="p">
+        <MudTd DataLabel="Method">@p.PaymentMethod</MudTd>
+        <MudTd DataLabel="Currency">@p.Currency</MudTd>
+        <MudTd DataLabel="Office">@OfficeText(p)</MudTd>
+        <MudTd DataLabel="Account">@AccountText(p.AccountId)</MudTd>
+        <MudTd Style="text-align:right;">
+            @if (_canEdit)
+            {
+                <MudIconButton Icon="@Icons.Material.Filled.Delete" Color="Color.Error" Size="Size.Small" OnClick="() => DeletePaymentAccountAsync(p.PaymentAccountId)" />
+            }
+        </MudTd>
+    </RowTemplate>
+    <NoRecordsContent><MudText>No payment accounts yet.</MudText></NoRecordsContent>
+</MudTable>
+
+@code {
+    private AccountingSetting? _settings;
+    private List<ChartOfAccount> _accounts = new();
+    private List<PaymentAccount> _paymentAccounts = new();
+    private string _newMethod = "BankTransfer";
+    private string _newCurrency = "USD";
+    private int _newAccountId;
+    private int _newOfficeId;
+    private List<OfficeOption> _branches = new();
+
+    /// <summary>Edit on Accounting settings (Roles page); view-only users see the settings without the buttons.</summary>
+    private bool _canEdit;
+
+    protected override async Task OnPageInitializedAsync()
+    {
+        _canEdit = MayEdit(AppPages.AccountingSettings);
+        _accounts = await Accounting.GetAccountsAsync(includeInactive: false);
+        _settings = await Accounting.GetSettingsAsync();
+        if (_settings is not null) _newCurrency = _settings.BaseCurrency.Trim();
+        _paymentAccounts = await Accounting.GetPaymentAccountsAsync();
+        _branches = await OfficeReports.GetBranchesAsync();
+        _assetCategories = await Accounting.GetAssetCategoriesAsync();
+    }
+
+    private List<AssetCategory> _assetCategories = new();
+
+    private async Task SaveCategoryAsync(AssetCategory c)
+    {
+        var result = await Accounting.SaveAssetCategoryAccountsAsync(c.CategoryId, c.AssetAccountId, c.AccumDepAccountId, c.DepExpenseAccountId, CurrentUserId);
+        if (!result.Ok) { Snackbar.Add(result.Error!, Severity.Error); return; }
+        Snackbar.Add($"Accounts of \"{c.CategoryName}\" saved.", Severity.Success);
+    }
+
+    private string OfficeText(PaymentAccount p) =>
+        p.LocationId is int id ? _branches.FirstOrDefault(o => o.Id == id)?.Name ?? "Unknown office"
+        : p.PaymentMethod == CashBoxes.Method ? Offices.MainName : "Shared";
+
+    private IEnumerable<ChartOfAccount> Of(string type) =>
+        _accounts.Where(a => a.AccountType == type && a.IsPostable);
+
+    private string AccountText(int accountId) =>
+        _accounts.FirstOrDefault(a => a.AccountId == accountId) is { } a ? $"{a.AccountCode} - {a.AccountName}" : accountId.ToString();
+
+    private async Task SaveSettingsAsync()
+    {
+        if (_settings is null) return;
+        var result = await Accounting.SaveSettingsAsync(_settings, CurrentUserId);
+        if (!result.Ok) { Snackbar.Add(result.Error!, Severity.Error); return; }
+        Snackbar.Add("Settings saved.", Severity.Success);
+    }
+
+    private async Task AddPaymentAccountAsync()
+    {
+        int? officeId = _newMethod == CashBoxes.Method && _newOfficeId > 0 ? _newOfficeId : null;
+        var result = await Accounting.AddPaymentAccountAsync(_newMethod, _newCurrency, _newAccountId, officeId, CurrentUserId);
+        if (!result.Ok) { Snackbar.Add(result.Error!, Severity.Error); return; }
+        _paymentAccounts = await Accounting.GetPaymentAccountsAsync();
+    }
+
+    private async Task DeletePaymentAccountAsync(int id)
+    {
+        var result = await Accounting.DeletePaymentAccountAsync(id, CurrentUserId);
+        if (!result.Ok) { Snackbar.Add(result.Error!, Severity.Error); return; }
+        _paymentAccounts = await Accounting.GetPaymentAccountsAsync();
+    }
+}

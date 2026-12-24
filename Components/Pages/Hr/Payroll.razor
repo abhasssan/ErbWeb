@@ -1,0 +1,98 @@
+@page "/hr/payroll"
+@attribute [Authorize(Policy = AppPages.View + AppPages.HrPayroll)]
+@inherits ErbPageBase
+@inject PayrollService Pay
+@inject MasterDataService Data
+@inject SchemaStatus Schema
+@inject ISnackbar Snackbar
+@inject NavigationManager Nav
+
+<PageTitle>Payroll</PageTitle>
+
+<PageHeading Icon="PageIcons.HrPayroll" Class="mb-1">Payroll <span class="trk-ar" lang="ar" dir="rtl">الرواتب</span></PageHeading>
+<MudText Typo="Typo.body2" Class="mb-3">
+    One payroll per month. Enter the values of the month, calculate it, and let another person approve it. Then the pay slips open and the cost can be charged to the projects.
+</MudText>
+
+@if (!_ready)
+{
+    <MudAlert Severity="Severity.Error">@HrSchema.PayrollMessage</MudAlert>
+    return;
+}
+@if (!_allowed)
+{
+    <MudAlert Severity="Severity.Info">@PayrollService.Refused Only the main office keeps the payroll.</MudAlert>
+    return;
+}
+
+@if (_canEdit && _new is null)
+{
+    <MudButton Variant="Variant.Filled" Color="Color.Primary" StartIcon="@Icons.Material.Filled.Add" OnClick="NewAsync" Class="mb-3">New payroll month</MudButton>
+}
+@if (_new is { } m)
+{
+    <MudPaper Class="pa-4 mb-3">
+        <MudText Typo="Typo.h6" Class="mb-2">New payroll month</MudText>
+        <PayrollMonthFields Month="m" BaseCurrency="@_baseCurrency" ChooseMonth="true" />
+        <MudText Typo="Typo.caption" Class="d-block my-2">The values are those of the last month. Check each of them for the new month.</MudText>
+        <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="SaveAsync" Disabled="_busy" Class="mr-2">Save</MudButton>
+        <MudButton OnClick="() => _new = null">Cancel</MudButton>
+    </MudPaper>
+}
+
+<MudPaper Class="pa-4">
+    <div class="sheet-wrap">
+        <table class="sheet">
+            <thead><tr><th>Month</th><th>Status</th><th class="num">Employees</th><th class="num">Net pay</th><th class="num">Cost (@_baseCurrency)</th><th>Calculated by</th><th>Approved by</th></tr></thead>
+            <tbody>
+                @foreach (var r in _months)
+                {
+                    <tr class="click" @onclick="@(() => Nav.NavigateTo($"/hr/payroll/{r.Month.MonthId}"))">
+                        <td class="txt"><MudLink Href="@($"/hr/payroll/{r.Month.MonthId}")">@PayrollService.MonthName(r.Month.MonthStart)</MudLink></td>
+                        <td class="txt"><StatusChip Status="@r.Month.Status" /></td>
+                        <td class="ro">@r.Employees</td>
+                        <td class="ro">@r.Net</td>
+                        <td class="ro">@r.CostBase.ToString("N2")</td>
+                        <td class="txt">@r.CalculatedBy</td>
+                        <td class="txt">@r.ApprovedBy</td>
+                    </tr>
+                }
+                @if (_months.Count == 0) { <tr><td class="txt" colspan="7">No payroll yet.</td></tr> }
+            </tbody>
+        </table>
+    </div>
+</MudPaper>
+
+@code {
+    private List<PayrollMonthRow> _months = new();
+    private PayrollMonth? _new;
+    private string _baseCurrency = "";
+    private bool _ready;
+    private bool _allowed;
+    private bool _canEdit;
+    private bool _busy;
+
+    protected override async Task OnPageInitializedAsync()
+    {
+        _ready = Schema.PayrollReady();
+        _allowed = Rights.CanView(AppPages.HrSalaries) && await InMainOfficeAsync();
+        if (!_ready || !_allowed) return;
+        _canEdit = MayEdit(AppPages.HrPayroll);
+        _baseCurrency = await Data.GetBaseCurrencyAsync();
+        _months = await Pay.GetMonthsAsync(CurrentUserId);
+    }
+
+    private async Task NewAsync() => _new = await Pay.ProposeMonthAsync();
+
+    private async Task SaveAsync()
+    {
+        if (_new is null || _busy) return;
+        _busy = true;
+        try
+        {
+            var (result, id) = await Pay.AddMonthAsync(_new, CurrentUserId);
+            if (result.Ok) Nav.NavigateTo($"/hr/payroll/{id}"); else Snackbar.Add(result.Error!, Severity.Error);
+        }
+        finally { _busy = false; }
+    }
+}

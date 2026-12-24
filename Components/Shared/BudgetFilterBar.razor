@@ -1,0 +1,67 @@
+@* The filter at the top of a document. It only changes what the pickers offer, never a line already chosen. *@
+@if (_chips.Count > 0)
+{
+    <div class="budget-filter no-print mb-2">
+        <MudText Typo="Typo.caption" Class="d-block mb-1">
+            Budgets to show@(_active.Count == 0 && _chips.Count > 1 ? " (none ticked, so all open sub-budgets are shown)" : "")
+        </MudText>
+        <div class="d-flex flex-wrap align-center" style="gap:8px;">
+            @foreach (var c in _chips)
+            {
+                var chip = c;
+                var on = _active.Contains(chip.SubBudgetId);
+                <button type="button" class="@(on ? "budget-chip on" : "budget-chip")" aria-pressed="@(on ? "true" : "false")"
+                        @onclick="() => ToggleAsync(chip.SubBudgetId)">
+                    @if (on)
+                    {
+                        <span aria-hidden="true">✓ </span>
+                    }
+                    @chip.Text
+                </button>
+            }
+            @if (_active.Count > 0 && _chips.Count > 1)
+            {
+                <MudButton Size="Size.Small" Variant="Variant.Text" OnClick="ShowAllAsync">Show all</MudButton>
+            }
+        </div>
+        <MudCheckBox T="bool" Value="State.OnlyWithMoney" ValueChanged="SetOnlyWithMoneyAsync" Label="Only lines with money left" Dense="true" />
+    </div>
+}
+
+@code {
+    [Parameter, EditorRequired] public IReadOnlyList<BudgetLineOption> Options { get; set; } = default!;
+    [Parameter, EditorRequired] public BudgetViewState State { get; set; } = default!;
+    /// <summary>Lets the page redraw the rows after the filter changed.</summary>
+    [Parameter] public EventCallback Changed { get; set; }
+
+    private List<SubBudgetChip> _chips = new();
+    private HashSet<int> _active = new();
+
+    protected override void OnParametersSet() => Refresh();
+
+    private void Refresh()
+    {
+        _chips = BudgetPickerRules.Chips(Options);
+        _active = BudgetPickerRules.ActiveFilter(Options, State);
+    }
+
+    private async Task ToggleAsync(int subBudgetId)
+    {
+        if (!State.TickedSubBudgets.Remove(subBudgetId)) State.TickedSubBudgets.Add(subBudgetId);
+        Refresh();
+        await Changed.InvokeAsync();
+    }
+
+    private async Task ShowAllAsync()
+    {
+        State.TickedSubBudgets.Clear();
+        Refresh();
+        await Changed.InvokeAsync();
+    }
+
+    private async Task SetOnlyWithMoneyAsync(bool value)
+    {
+        State.OnlyWithMoney = value;
+        await Changed.InvokeAsync();
+    }
+}

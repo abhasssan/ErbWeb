@@ -1,0 +1,19 @@
+@page "/pv/new"
+@page "/pv/{Id:int}"
+@attribute [Authorize]
+
+<PaymentVoucherEditor Id="Id" DocumentId="Doc" AdvanceId="AdvanceQuery" Direct="DirectQuery" />
+
+@code {
+    [Parameter] public int Id { get; set; }
+
+    [SupplyParameterFromQuery(Name = "doc")]
+    public int? Doc { get; set; }
+
+    [SupplyParameterFromQuery(Name = "advance")]
+    public int? AdvanceQuery { get; set; }
+
+    /// <summary>A new direct payment voucher: a payment that is not a purchase.</summary>
+    [SupplyParameterFromQuery(Name = "direct")]
+    public bool DirectQuery { get; set; }
+}

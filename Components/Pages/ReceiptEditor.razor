@@ -1,0 +1,449 @@
+@page "/receipts/new"
+@page "/receipts/{Id:int}"
+@attribute [Authorize]
+@inherits ErbPageBase
+@inject ReceiptService ReceiptSvc
+@inject MasterDataService Master
+@inject NavigationManager Nav
+@inject ISnackbar Snackbar
+@inject IJSRuntime JS
+
+<PageTitle>Goods receipt</PageTitle>
+
+<MudButton Variant="Variant.Text" Href="/receipts" StartIcon="@Icons.Material.Filled.ArrowBack" IconColor="Color.Primary" Class="mb-2 no-print">Goods receipts</MudButton>
+
+@if (_loading)
+{
+    <MudProgressLinear Indeterminate="true" />
+}
+else if (Id != 0 && _detail is null)
+{
+    <MudAlert Severity="Severity.Warning">This receipt does not exist.</MudAlert>
+}
+else
+{
+    <PageHeading Icon="PageIcons.GoodsReceipts" Class="mb-1">
+        @(_detail is null ? "New goods receipt" : $"Goods receipt {_detail.Receipt.GRNumber}")
+    </PageHeading>
+
+    @if (_detail is not null)
+    {
+        <MudText Typo="Typo.body2" Class="mb-3">
+            @_detail.Receipt.Status · order @_detail.DocNumber
+            @if (_detail.Supplier is not null) { <text> · supplier @_detail.Supplier</text> }
+            · received by @_detail.ReceivedBy
+        </MudText>
+    }
+
+    @if (_edit is not null)
+    {
+        @* ---------------------------------------------------------- editable draft *@
+        <MudPaper Class="pa-4 mb-4">
+            <MudGrid>
+                <MudItem xs="12" sm="5">
+                    @if (_detail is null)
+                    {
+                        <MudSelect T="int" Value="_edit.DocumentId" ValueChanged="OnDocumentChangedAsync" Label="Order (PO or direct purchase) / الطلبية (أمر شراء أو شراء مباشر)">
+                            @foreach (var d in _docs)
+                            {
+                                <MudSelectItem T="int" Value="@d.DocumentId">@d.DocNumber - @(d.Supplier ?? "no supplier") (@d.Status)</MudSelectItem>
+                            }
+                        </MudSelect>
+                    }
+                    else
+                    {
+                        <MudTextField Value="_detail.DocNumber" Label="Order / الطلبية" ReadOnly="true" />
+                    }
+                </MudItem>
+                <MudItem xs="12" sm="3">
+                    <MudText Typo="Typo.caption">Receipt date / تاريخ الاستلام</MudText>
+                    <InputDate @bind-Value="_edit.ReceiptDate" class="date-input" />
+                </MudItem>
+                <MudItem xs="12" sm="4">
+                    <MudTextField @bind-Value="_edit.DeliveryNoteNumber" Label="Supplier's delivery note number / رقم إشعار تسليم المورد" />
+                </MudItem>
+                <MudItem xs="12" sm="6">
+                    <MudSelect T="int?" @bind-Value="_edit.LocationId" Label="Received at (location) / مكان الاستلام (الموقع)" Clearable="true">
+                        @foreach (var l in _locations)
+                        {
+                            <MudSelectItem T="int?" Value="@((int?)l.LocationId)">@l.LocationName</MudSelectItem>
+                        }
+                    </MudSelect>
+                </MudItem>
+                <MudItem xs="12" sm="6">
+                    <MudTextField @bind-Value="_edit.Notes" Label="Notes / ملاحظات" />
+                </MudItem>
+            </MudGrid>
+        </MudPaper>
+
+        @if (_items.Count > 0)
+        {
+            <MudPaper Class="pa-2 mb-4" Style="overflow-x:auto;">
+                <MudSimpleTable Dense="true" Style="min-width:900px;">
+                    <thead>
+                        <tr>
+                            <th>#</th><th>Item</th><th>Unit</th>
+                            <th style="text-align:right;">Ordered (total units)</th><th style="text-align:right;">Received on other receipts</th>
+                            <th style="text-align:right;">Outstanding</th>
+                            <th>Accepted now</th><th>Rejected</th><th>Remarks</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var item in _items)
+                        {
+                            var line = LineFor(item.ItemId);
+                            <tr>
+                                <td>@item.LineNumber</td>
+                                <td>@item.Description</td>
+                                <td>@item.Unit</td>
+                                <td style="text-align:right;">@item.OrderedAs</td>
+                                <td style="text-align:right;">@item.ReceivedElsewhere.ToString("0.###")</td>
+                                <td style="text-align:right;">
+                                    <MudText Typo="Typo.body2" Color="@(item.Outstanding < 0 ? Color.Error : Color.Default)">@item.Outstanding.ToString("0.###")</MudText>
+                                </td>
+                                <td style="width:130px;"><MudNumericField T="decimal" @bind-Value="line.Accepted" Min="0m" HideSpinButtons="true" Margin="Margin.Dense" /></td>
+                                <td style="width:130px;"><MudNumericField T="decimal" @bind-Value="line.Rejected" Min="0m" HideSpinButtons="true" Margin="Margin.Dense" /></td>
+                                <td style="min-width:200px;"><MudTextField @bind-Value="line.Remarks" Margin="Margin.Dense" /></td>
+                            </tr>
+                        }
+                    </tbody>
+                </MudSimpleTable>
+            </MudPaper>
+            <QuantityWarnings Warnings="EditWarnings()" />
+            <MudButton Variant="Variant.Outlined" OnClick="ReceiveAllOutstanding" Class="mr-2">Receive all outstanding</MudButton>
+        }
+        else if (_detail is null)
+        {
+            <MudText Typo="Typo.body2" Class="mb-3">Choose an order to see its items.</MudText>
+        }
+
+        <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="SaveAsync" Disabled="_busy" Class="mr-2">Save draft</MudButton>
+        @if (_detail is not null)
+        {
+            <MudButton Variant="Variant.Filled" Color="Color.Success" OnClick="ConfirmAsync" Disabled="_busy" Class="mr-2">Sign and confirm</MudButton>
+            @if (_confirmDelete)
+            {
+                <MudButton Color="Color.Error" Variant="Variant.Filled" OnClick="DeleteAsync">Confirm delete</MudButton>
+                <MudButton OnClick="() => _confirmDelete = false">Keep</MudButton>
+            }
+            else
+            {
+                <MudButton Color="Color.Error" OnClick="() => _confirmDelete = true">Delete draft</MudButton>
+            }
+            <MudText Typo="Typo.caption" Class="d-block mt-2">
+                Signing uses your signature image from your user record. Confirming adds the accepted quantities to the order.
+            </MudText>
+        }
+    }
+    else if (_detail is not null)
+    {
+        @* ---------------------------------------------------------- read-only view *@
+        <QuantityWarnings Warnings="_detail.QuantityWarnings" />
+        var gr = _detail.Receipt;
+        var confirmed = gr.Status == "Confirmed";
+        <PaperSheet FooterText="@($"Goods receipt {gr.GRNumber}")"
+                    Signers="@(new[] { new PaperSigner("Received and signed by", _detail.ReceivedBy, confirmed ? gr.ConfirmedAt : null, confirmed ? null : "Not signed yet", confirmed ? gr.ReceiverSignature : null), new PaperSigner("Delivered by (supplier)"), new PaperSigner("Store keeper") })">
+        <DocSheetHeader Title="Goods received note" TitleAr="إشعار استلام بضاعة" Number="@gr.GRNumber" Status="@gr.Status">
+            <Start><DocMeta Label="Date" LabelAr="تاريخ الاستلام" Value="@gr.ReceiptDate.ToString("yyyy-MM-dd")" /></Start>
+        </DocSheetHeader>
+        <DocFields>
+            <Left>
+                <DocField Label="Received at" LabelAr="مكان الاستلام" Value="@(gr.LocationId is int locId ? _locations.FirstOrDefault(l => l.LocationId == locId)?.LocationName : null)" />
+                <DocField Label="Order" LabelAr="الطلبية" Value="@_detail.DocNumber" />
+            </Left>
+            <Right>
+                <DocField Label="Supplier" LabelAr="المورد" Value="@_detail.Supplier" />
+                <DocField Label="Delivery note" LabelAr="إشعار التسليم" Value="@gr.DeliveryNoteNumber" />
+            </Right>
+            <Wide>@if (!string.IsNullOrWhiteSpace(gr.Notes)) { <DocField Label="Notes" LabelAr="ملاحظات" Value="@gr.Notes" /> }</Wide>
+        </DocFields>
+        <div class="xdoc-section mb-2">Items received<span class="ar">المواد المستلمة</span></div>
+
+        <MudPaper Class="pa-0 mb-2" Style="overflow-x:auto;">
+            <MudSimpleTable Dense="true" Style="min-width:700px;">
+                <thead>
+                    <tr><th>#</th><th>Item</th><th>Unit</th><th style="text-align:right;">Accepted (units)</th><th style="text-align:right;">Rejected (units)</th><th>Remarks</th></tr>
+                </thead>
+                <tbody>
+                    @foreach (var l in _detail.Lines)
+                    {
+                        var item = _detail.Items.FirstOrDefault(i => i.ItemId == l.ItemId);
+                        <tr>
+                            <td>@item?.LineNumber</td>
+                            <td>@item?.Description</td>
+                            <td>@item?.Unit</td>
+                            <td style="text-align:right;">@l.AcceptedQuantity.ToString("0.###")</td>
+                            <td style="text-align:right;">@l.RejectedQuantity.ToString("0.###")</td>
+                            <td>@l.Remarks</td>
+                        </tr>
+                    }
+                </tbody>
+            </MudSimpleTable>
+        </MudPaper>
+        </PaperSheet>
+
+        @if (_detail.Receipt.Status == "Confirmed")
+        {
+            <div class="no-print mb-3">
+                <MudButton Variant="Variant.Outlined" StartIcon="@Icons.Material.Filled.Print" IconColor="Color.Info" OnClick="PrintAsync" Class="mr-2">Print</MudButton>
+                @if (_isManager)
+                {
+                    @if (_confirmCancel)
+                    {
+                        <MudButton Color="Color.Error" Variant="Variant.Filled" OnClick="CancelAsync" Disabled="_busy">Confirm cancel receipt</MudButton>
+                        <MudButton OnClick="() => _confirmCancel = false">Keep</MudButton>
+                    }
+                    else
+                    {
+                        <MudButton Color="Color.Error" OnClick="() => _confirmCancel = true">Cancel this receipt</MudButton>
+                    }
+                }
+            </div>
+        }
+        else if (_detail.Receipt.Status == "Draft")
+        {
+            <MudAlert Severity="Severity.Info">
+                Only the person who started this receipt (or a procurement manager) can edit it; only the receiver can sign it.
+            </MudAlert>
+        }
+    }
+
+    @if (_detail is not null && _detail.Receipt.Status != "Cancelled")
+    {
+        <MudDivider Class="my-4 no-print" />
+        <MudText Typo="Typo.h6" Class="mb-2">Delivery note and photos</MudText>
+        @foreach (var f in _files)
+        {
+            <div class="asset-file">
+                @if (FileStore.IsImage(f.FileName))
+                {
+                    <a href="/files/@f.AttachmentId" target="_blank"><img class="asset-photo" src="/files/@f.AttachmentId" alt="@f.FileName" /></a>
+                }
+                else
+                {
+                    <MudLink Href="@($"/files/{f.AttachmentId}")" Target="_blank"><MudIcon Icon="@Icons.Material.Filled.PictureAsPdf" Color="Color.Error" /> @f.FileName</MudLink>
+                }
+                @if (_canUpload)
+                {
+                    <div class="no-print">
+                        @if (_confirmFileId == f.AttachmentId)
+                        {
+                            <MudButton Size="Size.Small" Color="Color.Error" Variant="Variant.Filled" OnClick="() => DeleteFileAsync(f.AttachmentId)">Remove</MudButton>
+                            <MudButton Size="Size.Small" OnClick="() => _confirmFileId = null">Keep</MudButton>
+                        }
+                        else
+                        {
+                            <MudIconButton Icon="@Icons.Material.Filled.Delete" Color="Color.Error" Size="Size.Small" OnClick="() => _confirmFileId = f.AttachmentId" />
+                        }
+                    </div>
+                }
+            </div>
+        }
+        @if (_files.Count == 0) { <MudText Typo="Typo.body2" Class="mb-2">No files yet.</MudText> }
+        @if (_canUpload)
+        {
+            <div class="no-print">
+                <InputFile @key="_uploadKey" OnChange="OnFilesSelected" multiple accept="@FileStore.Accept" />
+                <MudText Typo="Typo.caption" Class="d-block mt-1">
+                    JPG, PNG, WEBP, GIF or PDF, up to @(FileStore.MaxBytes / (1024 * 1024)) MB each, at most @ReceiptService.MaxFilesPerReceipt files.
+                </MudText>
+            </div>
+        }
+    }
+    else if (_detail is null)
+    {
+        <MudText Typo="Typo.caption" Class="d-block mt-3">Save the draft first, then you can add the delivery note and photos.</MudText>
+    }
+}
+
+@code {
+    [Parameter] public int Id { get; set; }
+    [SupplyParameterFromQuery(Name = "documentId")] public int? DocumentIdFromQuery { get; set; }
+
+    private ReceiptDetail? _detail;
+    private GrEdit? _edit;
+    private List<ReceivableDoc> _docs = new();
+    private List<ReceiptItemRow> _items = new();
+    private List<Location> _locations = new();
+    private List<Attachment> _files = new();
+    private bool _loading = true;
+    private bool _busy;
+    private bool _isManager;
+    private bool _canUpload;
+    private bool _confirmDelete;
+    private bool _confirmCancel;
+    private int? _confirmFileId;
+    private int _uploadKey;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        _loading = true;
+        _confirmDelete = _confirmCancel = false;
+        _isManager = InAnyRole("Administrator");
+        _locations = await Master.GetLocationsAsync();
+        _detail = null;
+        _edit = null;
+        _items = new();
+        _files = new();
+
+        if (Id == 0)
+        {
+            _docs = await ReceiptSvc.GetReceivableDocumentsAsync(CurrentUserId);
+            _edit = new GrEdit { ReceiptDate = DateOnly.FromDateTime(DateTime.Today) };
+            if (DocumentIdFromQuery is int docId && _docs.Any(d => d.DocumentId == docId))
+                await OnDocumentChangedAsync(docId);
+        }
+        else
+        {
+            _detail = await ReceiptSvc.GetReceiptAsync(Id, CurrentUserId);
+            if (_detail is { } d)
+            {
+                _files = await ReceiptSvc.GetAttachmentsAsync(Id, CurrentUserId);
+                var mine = d.Receipt.ReceivedById == CurrentUserId || _isManager;
+                _canUpload = mine && d.Receipt.Status != "Cancelled";
+                if (d.Receipt.Status == "Draft" && mine)
+                {
+                    _items = d.Items;
+                    _edit = new GrEdit
+                    {
+                        GRId = d.Receipt.GRId,
+                        DocumentId = d.Receipt.DocumentId,
+                        ReceiptDate = d.Receipt.ReceiptDate,
+                        DeliveryNoteNumber = d.Receipt.DeliveryNoteNumber,
+                        LocationId = d.Receipt.LocationId,
+                        Notes = d.Receipt.Notes,
+                        RowVersion = d.Receipt.RowVersion,
+                        Lines = d.Items.Select(i =>
+                        {
+                            var saved = d.Lines.FirstOrDefault(l => l.ItemId == i.ItemId);
+                            return new GrLineEdit
+                            {
+                                ItemId = i.ItemId,
+                                Accepted = saved?.AcceptedQuantity ?? 0m,
+                                Rejected = saved?.RejectedQuantity ?? 0m,
+                                Remarks = saved?.Remarks
+                            };
+                        }).ToList()
+                    };
+                }
+            }
+        }
+        _loading = false;
+    }
+
+    private GrLineEdit LineFor(int itemId) => _edit!.Lines.First(l => l.ItemId == itemId);
+
+    private async Task OnDocumentChangedAsync(int documentId)
+    {
+        if (_edit is null) return;
+        _edit.DocumentId = documentId;
+        _items = await ReceiptSvc.GetItemRowsAsync(documentId, CurrentUserId);
+        _edit.Lines = _items.Select(i => new GrLineEdit { ItemId = i.ItemId }).ToList();
+    }
+
+    private void ReceiveAllOutstanding()
+    {
+        if (_edit is null) return;
+        foreach (var item in _items) LineFor(item.ItemId).Accepted = Math.Max(0m, item.Outstanding);
+    }
+
+    private IEnumerable<string> EditWarnings() =>
+        _items.Select(i => ItemUnits.OverReceipt(i, LineFor(i.ItemId).Accepted)).OfType<string>();
+
+    // ---------------------------------------------------------------- actions
+
+    /// <summary>Saves the draft. Returns true when the page stays on this receipt.</summary>
+    private async Task<bool> SaveCoreAsync()
+    {
+        if (_edit is null) return false;
+        if (_edit.DocumentId == 0) { Snackbar.Add("Choose an order.", Severity.Error); return false; }
+        var (result, grId) = await ReceiptSvc.SaveDraftAsync(_edit, CurrentUserId, _isManager);
+        if (!result.Ok) { Snackbar.Add(result.Error!, Severity.Error); return false; }
+        if (Id == 0) { Nav.NavigateTo($"/receipts/{grId}"); return false; }
+        return true;
+    }
+
+    private async Task SaveAsync()
+    {
+        _busy = true;
+        try
+        {
+            if (await SaveCoreAsync())
+            {
+                Snackbar.Add("Draft saved.", Severity.Success);
+                await OnParametersSetAsync();
+            }
+        }
+        finally { _busy = false; }
+    }
+
+    private async Task ConfirmAsync()
+    {
+        _busy = true;
+        try
+        {
+            if (!await SaveCoreAsync()) return;
+            var result = await ReceiptSvc.ConfirmAsync(Id, CurrentUserId);
+            if (!result.Ok) { Snackbar.Add(result.Error!, Severity.Error); await OnParametersSetAsync(); return; }
+            Snackbar.Add("Receipt signed and confirmed.", Severity.Success);
+            await OnParametersSetAsync();
+        }
+        finally { _busy = false; }
+    }
+
+    private async Task DeleteAsync()
+    {
+        var result = await ReceiptSvc.DeleteDraftAsync(Id, CurrentUserId, _isManager);
+        if (!result.Ok) { Snackbar.Add(result.Error!, Severity.Error); return; }
+        Snackbar.Add("Draft deleted.", Severity.Success);
+        Nav.NavigateTo("/receipts");
+    }
+
+    private async Task CancelAsync()
+    {
+        _busy = true;
+        try
+        {
+            var result = await ReceiptSvc.CancelConfirmedAsync(Id, CurrentUserId);
+            if (!result.Ok) { Snackbar.Add(result.Error!, Severity.Error); return; }
+            Snackbar.Add("Receipt cancelled and the order's received quantities were reduced.", Severity.Success);
+            await OnParametersSetAsync();
+        }
+        finally { _busy = false; }
+    }
+
+    private async Task PrintAsync() => await JS.InvokeVoidAsync("print");
+
+    // ---------------------------------------------------------------- delivery note files
+
+    private async Task OnFilesSelected(InputFileChangeEventArgs e)
+    {
+        if (!_canUpload || _detail is null) return;
+        IReadOnlyList<IBrowserFile> selected;
+        try { selected = e.GetMultipleFiles(ReceiptService.MaxFilesPerReceipt); }
+        catch (InvalidOperationException)
+        {
+            Snackbar.Add($"Select at most {ReceiptService.MaxFilesPerReceipt} files at a time.", Severity.Warning);
+            _uploadKey++;
+            return;
+        }
+
+        var uploaded = 0;
+        foreach (var file in selected)
+        {
+            var result = await ReceiptSvc.AddAttachmentAsync(Id, file, CurrentUserId);
+            if (result.Ok) uploaded++; else Snackbar.Add(result.Error!, Severity.Error);
+        }
+        if (uploaded > 0) Snackbar.Add($"{uploaded} file(s) uploaded.", Severity.Success);
+        _files = await ReceiptSvc.GetAttachmentsAsync(Id, CurrentUserId);
+        _uploadKey++;
+    }
+
+    private async Task DeleteFileAsync(int attachmentId)
+    {
+        _confirmFileId = null;
+        var result = await ReceiptSvc.DeleteAttachmentAsync(attachmentId, CurrentUserId);
+        if (!result.Ok) { Snackbar.Add(result.Error!, Severity.Error); return; }
+        _files = await ReceiptSvc.GetAttachmentsAsync(Id, CurrentUserId);
+    }
+}

@@ -1,0 +1,193 @@
+@page "/suppliers"
+@attribute [Authorize(Policy = AppPages.View + AppPages.Suppliers)]
+@inherits ErbPageBase
+@inject MasterDataService Data
+@inject ISnackbar Snackbar
+
+<PageTitle>Suppliers</PageTitle>
+
+<PageHeading Icon="PageIcons.Suppliers" Class="mb-4">Suppliers</PageHeading>
+
+@if (_form is not null)
+{
+    <MudPaper Class="pa-4 mb-4">
+        <MudText Typo="Typo.h6" Class="mb-2">@(_form.SupplierId == 0 ? "New supplier" : "Edit supplier")</MudText>
+        <EditForm Model="_form" OnValidSubmit="SaveAsync">
+            <MudGrid>
+                <MudItem xs="12" sm="6">
+                    <MudTextField @bind-Value="_form.SupplierName" Label="Supplier name" MaxLength="200" />
+                </MudItem>
+                <MudItem xs="12" sm="6">
+                    <MudAutocomplete T="string" @bind-Value="_form.SupplierGroup" Label="Supplier group" MaxLength="150"
+                                     SearchFunc="SearchGroupsAsync" CoerceValue="true" CoerceText="false" Clearable="true"
+                                     HelperText="Choose a group or type a new one" />
+                </MudItem>
+                <MudItem xs="12" sm="6">
+                    <MudTextField @bind-Value="_form.ContactPerson" Label="Contact person" MaxLength="200" />
+                </MudItem>
+                <MudItem xs="12" sm="6">
+                    <MudTextField @bind-Value="_form.ContactPosition" Label="Contact person position" MaxLength="150" />
+                </MudItem>
+                <MudItem xs="12" sm="4">
+                    <MudTextField @bind-Value="_form.Phone" Label="Phone" />
+                </MudItem>
+                <MudItem xs="12" sm="4">
+                    <MudTextField @bind-Value="_form.Email" Label="Email" />
+                </MudItem>
+                <MudItem xs="12" sm="4">
+                    <MudCheckBox @bind-Value="_form.IsApproved" Label="Approved supplier" />
+                </MudItem>
+                <MudItem xs="12">
+                    <MudTextField @bind-Value="_form.Address" Label="Address" Lines="2" />
+                </MudItem>
+                <MudItem xs="12">
+                    <MudButton ButtonType="ButtonType.Submit" Variant="Variant.Filled" Color="Color.Primary" Class="mr-2">Save</MudButton>
+                    <MudButton Variant="Variant.Text" OnClick="Cancel">Cancel</MudButton>
+                </MudItem>
+            </MudGrid>
+        </EditForm>
+    </MudPaper>
+}
+
+<MudTable Items="_items" Dense="true" Hover="true" Loading="_loading"
+          Filter="new Func<Supplier, bool>(Matches)">
+    <ToolBarContent>
+        <MudText Typo="Typo.h6" Class="mr-3">All suppliers</MudText>
+        <MudSelect T="string" @bind-Value="_groupFilter" Label="Supplier group" Style="max-width:240px;" Class="mr-3">
+            <MudSelectItem T="string" Value="@("")">All groups</MudSelectItem>
+            @foreach (var g in GroupNames())
+            {
+                <MudSelectItem T="string" Value="@g">@g</MudSelectItem>
+            }
+        </MudSelect>
+        <MudSpacer />
+        <MudTextField @bind-Value="_search" Placeholder="Search" Immediate="true"
+                      Adornment="Adornment.Start" AdornmentIcon="@Icons.Material.Filled.Search" AdornmentColor="Color.Primary" Class="mt-0 mr-3" />
+        @if (_canEdit)
+        {
+            <MudButton Variant="Variant.Filled" Color="Color.Primary" StartIcon="@Icons.Material.Filled.Add"
+                       OnClick="New">New supplier</MudButton>
+        }
+    </ToolBarContent>
+    <HeaderContent>
+        <MudTh>Name</MudTh>
+        <MudTh>Group</MudTh>
+        <MudTh>Contact</MudTh>
+        <MudTh>Position</MudTh>
+        <MudTh>Phone</MudTh>
+        <MudTh>Email</MudTh>
+        <MudTh>Approved</MudTh>
+        @if (_canEdit) { <MudTh></MudTh> }
+    </HeaderContent>
+    <RowTemplate Context="s">
+        <MudTd DataLabel="Name">@s.SupplierName</MudTd>
+        <MudTd DataLabel="Group">@s.SupplierGroup</MudTd>
+        <MudTd DataLabel="Contact">@s.ContactPerson</MudTd>
+        <MudTd DataLabel="Position">@s.ContactPosition</MudTd>
+        <MudTd DataLabel="Phone">@s.Phone</MudTd>
+        <MudTd DataLabel="Email">@s.Email</MudTd>
+        <MudTd DataLabel="Approved">@(s.IsApproved ? "Yes" : "No")</MudTd>
+        @if (_canEdit)
+        {
+            <MudTd Style="text-align:right; white-space:nowrap;">
+                @if (_confirmDeleteId == s.SupplierId)
+                {
+                    <MudButton Size="Size.Small" Color="Color.Error" Variant="Variant.Filled"
+                               OnClick="() => DeleteAsync(s.SupplierId)">Confirm delete</MudButton>
+                    <MudButton Size="Size.Small" OnClick="() => _confirmDeleteId = null">Keep</MudButton>
+                }
+                else
+                {
+                    <MudIconButton Icon="@Icons.Material.Filled.Edit" Color="Color.Warning" Size="Size.Small" OnClick="() => Edit(s)" />
+                    <MudIconButton Icon="@Icons.Material.Filled.Delete" Color="Color.Error" Size="Size.Small" OnClick="() => _confirmDeleteId = s.SupplierId" />
+                }
+            </MudTd>
+        }
+    </RowTemplate>
+    <NoRecordsContent>
+        <MudText>No suppliers yet.</MudText>
+    </NoRecordsContent>
+    <PagerContent>
+        <MudTablePager />
+    </PagerContent>
+</MudTable>
+
+@code {
+    private List<Supplier> _items = new();
+    private Supplier? _form;
+    private string _search = "";
+    private string _groupFilter = "";
+    private bool _loading = true;
+    private bool _canEdit;
+    private int? _confirmDeleteId;
+
+    protected override async Task OnPageInitializedAsync()
+    {
+        _canEdit = MayEdit(AppPages.Suppliers);
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        _loading = true;
+        _items = await Data.GetSuppliersAsync();
+        _loading = false;
+    }
+
+    private bool Matches(Supplier s) =>
+        (_groupFilter == "" || string.Equals((s.SupplierGroup ?? "").Trim(), _groupFilter, StringComparison.OrdinalIgnoreCase))
+        && (string.IsNullOrWhiteSpace(_search)
+            || s.SupplierName.Contains(_search, StringComparison.OrdinalIgnoreCase)
+            || (s.SupplierGroup?.Contains(_search, StringComparison.OrdinalIgnoreCase) ?? false)
+            || (s.ContactPerson?.Contains(_search, StringComparison.OrdinalIgnoreCase) ?? false)
+            || (s.ContactPosition?.Contains(_search, StringComparison.OrdinalIgnoreCase) ?? false)
+            || (s.Email?.Contains(_search, StringComparison.OrdinalIgnoreCase) ?? false));
+
+    /// <summary>The groups already used, so that each group is written the same way on every supplier.</summary>
+    private IEnumerable<string> GroupNames() => _items.Select(s => (s.SupplierGroup ?? "").Trim())
+        .Where(g => g.Length > 0)
+        .Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(g => g, StringComparer.OrdinalIgnoreCase);
+
+    private Task<IEnumerable<string>> SearchGroupsAsync(string? text, CancellationToken token) =>
+        Task.FromResult(string.IsNullOrWhiteSpace(text)
+            ? GroupNames()
+            : GroupNames().Where(g => g.Contains(text.Trim(), StringComparison.OrdinalIgnoreCase)));
+
+    private void New() => _form = new Supplier { SupplierName = "" };
+
+    private void Edit(Supplier s) => _form = new Supplier
+    {
+        SupplierId = s.SupplierId,
+        SupplierName = s.SupplierName,
+        SupplierGroup = s.SupplierGroup,
+        ContactPerson = s.ContactPerson,
+        ContactPosition = s.ContactPosition,
+        Phone = s.Phone,
+        Email = s.Email,
+        Address = s.Address,
+        IsApproved = s.IsApproved,
+        RowVersion = s.RowVersion
+    };
+
+    private void Cancel() => _form = null;
+
+    private async Task SaveAsync()
+    {
+        if (!_canEdit || _form is null) return;
+        var result = await Data.SaveSupplierAsync(_form, CurrentUserId);
+        if (!result.Ok) { Snackbar.Add(result.Error!, Severity.Error); return; }
+        Snackbar.Add("Supplier saved.", Severity.Success);
+        _form = null;
+        await LoadAsync();
+    }
+
+    private async Task DeleteAsync(int id)
+    {
+        if (!_canEdit) return;
+        _confirmDeleteId = null;
+        var result = await Data.DeleteSupplierAsync(id, CurrentUserId);
+        if (!result.Ok) { Snackbar.Add(result.Error!, Severity.Error); return; }
+        Snackbar.Add("Supplier deleted.", Severity.Success);
+        await LoadAsync();
+    }
+}

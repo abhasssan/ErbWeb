@@ -1,0 +1,238 @@
+@page "/activity-reports/{ReportId:int}"
+@attribute [Authorize]
+@inherits ErbPageBase
+@using System.Globalization
+@inject ActivityReportService Reports
+@inject IssueService IssueSvc
+@inject SchemaStatus Schema
+@inject NavigationManager Nav
+@inject ISnackbar Snackbar
+
+@if (!OnDone.HasDelegate)
+{
+    <PageTitle>Progress report</PageTitle>
+}
+
+<PageHeading Icon="PageIcons.MyReports" Class="mb-1">Progress report <span class="trk-ar" lang="ar" dir="rtl">تقرير الإنجاز</span></PageHeading>
+
+@if (_schemaMissing)
+{
+    <MudAlert Severity="Severity.Error" Class="mb-2">
+        The database needs ngo_procurement_alter_29_activity_plan_status.sql (Database\upgrade_scripts) before this page can open.
+    </MudAlert>
+    return;
+}
+
+@if (_loading)
+{
+    <MudProgressLinear Indeterminate="true" />
+}
+else if (_d is null)
+{
+    <MudAlert Severity="Severity.Warning">This report does not exist, or it is not yours and you are not the writer's supervisor, or it belongs to a project whose team you are not on (No access).</MudAlert>
+}
+else
+{
+    var r = _d.Report;
+    <MudPaper Class="pa-3 mb-2">
+        <div class="d-flex flex-wrap align-center" style="gap:16px;">
+            <div><span class="cap">Period</span><br /><b>@MyReports.Period(r)</b> <span class="cap">(@r.PeriodStart.ToString("dd MMM") – @r.PeriodEnd.ToString("dd MMM yyyy"))</span></div>
+            <div><span class="cap">Project</span><br />@_d.Project.ProjectCode - @_d.Project.ProjectName</div>
+            <div><span class="cap">Written by</span><br />@_d.WriterName</div>
+            <div><span class="cap">Supervisor</span><br />@(_d.SupervisorName ?? "not set")</div>
+            <div><span class="cap">Status</span><br /><span class="@MyReports.StatusCss(r.Status)">@MyReports.StatusText(r.Status)</span></div>
+            @if (r.SubmittedAt is DateTime sent) { <div><span class="cap">Sent</span><br />@sent.ToString("dd MMM yyyy HH:mm")</div> }
+            @if (r.ReviewedAt is DateTime rev) { <div><span class="cap">@(r.Status == "Returned" ? "Returned" : "Reviewed") by</span><br />@_d.ReviewerName, @rev.ToString("dd MMM yyyy HH:mm")</div> }
+        </div>
+        @if (r.ReviewComment is { Length: > 0 } comment)
+        {
+            <MudAlert Severity="@(r.Status == "Returned" ? Severity.Warning : Severity.Info)" Class="mt-2">Supervisor's comment: @comment</MudAlert>
+        }
+        @if (ActivityTrackingService.HasEnded(_d.Project))
+        {
+            <MudAlert Severity="Severity.Warning" Class="mt-2">The project has ended: its reports are read only.</MudAlert>
+        }
+    </MudPaper>
+
+    <MudPaper Class="sheet-wrap mb-2">
+        <table class="sheet">
+            <thead>
+                <tr>
+                    <th style="min-width:110px;">Code</th><th style="min-width:240px;">Activity</th>
+                    <th class="num">Target</th><th class="num">Planned in the period</th><th class="num">Achieved so far (reviewed)</th>
+                    <th class="num" style="min-width:120px;">Achieved in the period</th><th style="min-width:260px;">Comment</th>
+                    @if (r.Status != "Draft") { <th>Status when sent</th> }
+                </tr>
+            </thead>
+            <tbody>
+                @foreach (var l in _d.Lines)
+                {
+                    <tr>
+                        <td class="txt">@l.Code</td>
+                        <td class="txt">
+                            @l.Title
+                            @if (_d.MayEdit)
+                            {
+                                <a class="act-link small d-block" href="@($"/issues/new?project={_d.Project.ProjectId}&line={l.Line.BudgetLineId}")">Raise an issue</a>
+                            }
+                        </td>
+                        <td class="num">@(l.Target?.ToString("0.##")) @l.Unit</td>
+                        <td class="num">@(l.Planned?.ToString("0.##"))@(l.PlannedWeeks > 0 ? $" ({l.PlannedWeeks} wk)" : "not planned")</td>
+                        <td class="num">@(l.AchievedBefore?.ToString("0.##"))</td>
+                        <td class="num">
+                            @if (_d.MayEdit)
+                            {
+                                <input type="number" min="0" step="any" class="act-in num" value="@(l.Quantity?.ToString(CultureInfo.InvariantCulture))"
+                                       @onchange="e => l.Quantity = decimal.TryParse(e.Value?.ToString(), NumberStyles.Number, CultureInfo.InvariantCulture, out var q) ? q : null"
+                                       aria-label="@($"Achieved in the period, {l.Code}")" />
+                            }
+                            else { @(l.Quantity?.ToString("0.##")) }
+                        </td>
+                        <td class="txt">
+                            @if (_d.MayEdit)
+                            {
+                                <textarea class="act-in wide" rows="2" maxlength="@ActivityReportService.MaxLineNarrativeLength" value="@l.Narrative"
+                                          @onchange="e => l.Narrative = e.Value?.ToString()" aria-label="@($"Comment, {l.Code}")"></textarea>
+                            }
+                            else { @l.Narrative }
+                        </td>
+                        @if (r.Status != "Draft")
+                        {
+                            <td class="txt">
+                                @if (ActivityStatuses.Parse(l.Line.StatusAtTime) is { } s) { <span class="@ActivityStatuses.Css(s)">@ActivityStatuses.Label(s)</span> }
+                            </td>
+                        }
+                    </tr>
+                }
+            </tbody>
+        </table>
+    </MudPaper>
+
+    @if (_d.MayEdit && _issues.Count > 0)
+    {
+        <MudPaper Class="pa-3 mb-2">
+            <div class="cap mb-1">Your open issues on this project: write a short update (it is added to the issue as a comment when you save or send the report)</div>
+            @foreach (var c in _issues)
+            {
+                <div class="act-note">
+                    <div class="d-flex align-center flex-wrap" style="gap:6px;">
+                        <a class="act-link" href="/issues/@c.Issue.IssueId" target="_blank">@c.Issue.IssueNumber</a>
+                        <span class="@IssueTexts.SeverityCss(c.Issue.Severity)">@c.Issue.Severity</span>
+                        <span class="@IssueTexts.StatusCss(c.Issue.Status)">@IssueTexts.StatusLabel(c.Issue.Status)</span>
+                        <span>@c.Issue.Title</span>
+                        @if (c.Overdue) { <span class="iss-sev critical">Overdue</span> }
+                    </div>
+                    <textarea class="act-in wide mt-1" rows="2" maxlength="1000" placeholder="Update (optional)" value="@_updates.GetValueOrDefault(c.Issue.IssueId)"
+                              @oninput="e => _updates[c.Issue.IssueId] = e.Value?.ToString() ?? string.Empty" aria-label="@($"Update on {c.Issue.IssueNumber}")"></textarea>
+                </div>
+            }
+        </MudPaper>
+    }
+
+    <MudPaper Class="pa-3 mb-2">
+        <div class="cap mb-1">Narrative: what happened in the period, problems, what comes next</div>
+        @if (_d.MayEdit)
+        {
+            <textarea class="act-in wide" rows="5" maxlength="@ActivityReportService.MaxNarrativeLength" value="@_narrative"
+                      @oninput="e => _narrative = e.Value?.ToString() ?? string.Empty" aria-label="Narrative"></textarea>
+            <div class="d-flex flex-wrap mt-2" style="gap:8px;">
+                <MudButton Variant="Variant.Outlined" OnClick="() => SaveAsync(false)" Disabled="_busy">Save draft</MudButton>
+                <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="() => SaveAsync(true)" Disabled="_busy">Send to @(_d.SupervisorName ?? "my supervisor")</MudButton>
+            </div>
+        }
+        else
+        {
+            <div style="white-space:pre-wrap;">@(r.Narrative ?? "—")</div>
+        }
+    </MudPaper>
+
+    @if (_d.MayReview)
+    {
+        <MudPaper Class="pa-3 mb-2">
+            <div class="cap mb-1">Your review: a comment is needed to return the report</div>
+            <textarea class="act-in wide" rows="3" maxlength="@ActivityReportService.MaxCommentLength" value="@_comment"
+                      @oninput="e => _comment = e.Value?.ToString() ?? string.Empty" aria-label="Review comment"></textarea>
+            <div class="d-flex flex-wrap mt-2" style="gap:8px;">
+                <MudButton Variant="Variant.Filled" Color="Color.Success" OnClick="() => ReviewAsync(true)" Disabled="_busy">Mark reviewed</MudButton>
+                <MudButton Variant="Variant.Outlined" Color="Color.Warning" OnClick="() => ReviewAsync(false)" Disabled="_busy">Return to the writer</MudButton>
+            </div>
+            <div class="cap mt-1">Reviewing adds the achieved quantities to the activities on the tracker.</div>
+        </MudPaper>
+    }
+    @if (!OnDone.HasDelegate)
+    {
+        <MudLink Href="@(_d.Report.WrittenById == CurrentUserId ? "/monitoring/reports" : "/monitoring/reports?tab=review")">Back to the list</MudLink>
+    }
+}
+
+@code {
+    [Parameter] public int ReportId { get; set; }
+    /// <summary>Shown in the drawer of the Reports page (monitoring redesign): called after a submit or a review instead of leaving the page.</summary>
+    [Parameter] public EventCallback OnDone { get; set; }
+
+    private bool _schemaMissing;
+    private bool _loading = true;
+    private bool _busy;
+    private ReportDetail? _d;
+    private string _narrative = "";
+    private string _comment = "";
+    private List<IssueCard> _issues = new();
+    private readonly Dictionary<int, string> _updates = new();
+
+    protected override async Task OnPageInitializedAsync()
+    {
+        _schemaMissing = Schema.Missing.Any(s => new[] { "alter_28", "alter_29", "alter_35" }.Any(a => s.Contains(a, StringComparison.OrdinalIgnoreCase)));
+        if (_schemaMissing) return;
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        _loading = true;
+        try
+        {
+            _d = await Reports.GetAsync(ReportId, CurrentUserId);
+            _narrative = _d?.Report.Narrative ?? "";
+            _issues = _d is { MayEdit: true } ? await IssueSvc.GetOpenOfPersonAsync(_d.Project.ProjectId, CurrentUserId) : new();
+        }
+        finally { _loading = false; }
+    }
+
+    private async Task SaveAsync(bool submit)
+    {
+        if (_d is null || _busy) return;
+        _busy = true;
+        try
+        {
+            var result = await Reports.SaveAsync(_d, _narrative, submit, CurrentUserId);
+            if (!result.Ok) { Snackbar.Add(result.Error!, Severity.Error); return; }
+            // the issue updates become comments of the issues
+            foreach (var c in _issues)
+            {
+                if (_updates.GetValueOrDefault(c.Issue.IssueId)?.Trim() is not { Length: > 0 } text) continue;
+                var added = await IssueSvc.CommentAsync(c.Issue.IssueId, $"Update in the progress report of {MyReports.Period(_d.Report)}: {text}", null, [],
+                                                        c.Issue.RowVersion, CurrentUserId);
+                if (added.Ok) _updates.Remove(c.Issue.IssueId);
+                else Snackbar.Add($"{c.Issue.IssueNumber}: {added.Error}", Severity.Warning);
+            }
+            Snackbar.Add(submit ? $"The report was sent to {_d.SupervisorName ?? "your supervisor"}." : "Draft saved.", Severity.Success);
+            if (submit) { if (OnDone.HasDelegate) await OnDone.InvokeAsync(); else Nav.NavigateTo("/monitoring/reports"); return; }
+            await LoadAsync();
+        }
+        finally { _busy = false; }
+    }
+
+    private async Task ReviewAsync(bool approve)
+    {
+        if (_d is null || _busy) return;
+        _busy = true;
+        try
+        {
+            var result = await Reports.ReviewAsync(_d.Report.ReportId, approve, _comment, _d.Report.RowVersion, CurrentUserId);
+            if (!result.Ok) { Snackbar.Add(result.Error!, Severity.Error); return; }
+            Snackbar.Add(approve ? "Report reviewed: the achieved quantities are on the tracker." : "Report returned to the writer.", Severity.Success);
+            if (OnDone.HasDelegate) await OnDone.InvokeAsync(); else Nav.NavigateTo("/monitoring/reports?tab=review");
+        }
+        finally { _busy = false; }
+    }
+}

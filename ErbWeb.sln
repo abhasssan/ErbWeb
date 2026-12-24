@@ -1,0 +1,25 @@
+﻿
+Microsoft Visual Studio Solution File, Format Version 12.00
+# Visual Studio Version 18
+VisualStudioVersion = 18.1.11312.151 d18.0
+MinimumVisualStudioVersion = 10.0.40219.1
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "ErbWeb", "ErbWeb.csproj", "{BBF03F79-F393-33D9-FB21-AE48B40EFDAC}"
+EndProject
+Global
+	GlobalSection(SolutionConfigurationPlatforms) = preSolution
+		Debug|Any CPU = Debug|Any CPU
+		Release|Any CPU = Release|Any CPU
+	EndGlobalSection
+	GlobalSection(ProjectConfigurationPlatforms) = postSolution
+		{BBF03F79-F393-33D9-FB21-AE48B40EFDAC}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{BBF03F79-F393-33D9-FB21-AE48B40EFDAC}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{BBF03F79-F393-33D9-FB21-AE48B40EFDAC}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{BBF03F79-F393-33D9-FB21-AE48B40EFDAC}.Release|Any CPU.Build.0 = Release|Any CPU
+	EndGlobalSection
+	GlobalSection(SolutionProperties) = preSolution
+		HideSolutionNode = FALSE
+	EndGlobalSection
+	GlobalSection(ExtensibilityGlobals) = postSolution
+		SolutionGuid = {E84ECCB5-87A9-4234-9EC4-8F0E430FB404}
+	EndGlobalSection
+EndGlobal

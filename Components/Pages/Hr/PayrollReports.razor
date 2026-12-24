@@ -1,0 +1,104 @@
+@page "/hr/payroll/reports"
+@attribute [Authorize(Policy = AppPages.View + AppPages.HrPayroll)]
+@inherits ErbPageBase
+@inject PayrollService Pay
+@inject PayrollReportService Reports
+@inject SchemaStatus Schema
+@inject IJSRuntime JS
+@using System.Globalization
+
+<PageTitle>Payroll reports</PageTitle>
+
+<PageHeading Icon="PageIcons.HrPayrollReports" Class="mb-3">Payroll reports <span class="trk-ar" lang="ar" dir="rtl">تقارير الرواتب</span></PageHeading>
+
+@if (!_ready)
+{
+    <MudAlert Severity="Severity.Error">@HrSchema.PayrollMessage</MudAlert>
+    return;
+}
+@if (!_allowed)
+{
+    <MudAlert Severity="Severity.Info">@PayrollService.Refused Only the main office keeps the payroll.</MudAlert>
+    return;
+}
+@if (_months.Count == 0)
+{
+    <MudAlert Severity="Severity.Info">No payroll has been calculated yet.</MudAlert>
+    return;
+}
+
+<MudPaper Class="pa-3 mb-3 d-flex align-center flex-wrap no-print" Style="gap:12px;">
+    <MudSelect T="DateOnly" Value="_month" ValueChanged="async v => { _month = v; await LoadAsync(); }" Label="Month" Style="max-width:240px;">
+        @foreach (var m in _months)
+        {
+            <MudSelectItem T="DateOnly" Value="@m.Month.MonthStart">@PayrollService.MonthName(m.Month.MonthStart)@(m.Month.Status == PayrollMonth.Approved ? "" : " (not approved)")</MudSelectItem>
+        }
+    </MudSelect>
+    <MudSelect T="string" Value="_kind" ValueChanged="async v => { _kind = v; await LoadAsync(); }" Label="Report" Style="max-width:320px;">
+        @foreach (var k in PayrollReportService.Kinds)
+        {
+            <MudSelectItem T="string" Value="@k.Kind">@k.Title</MudSelectItem>
+        }
+    </MudSelect>
+    <MudSpacer />
+    <MudButton Href="@Excel(_kind)" Target="_blank" StartIcon="@Icons.Material.Filled.Download">Excel</MudButton>
+    <MudButton Href="@Excel(null)" Target="_blank" StartIcon="@Icons.Material.Filled.FolderZip">All reports in Excel</MudButton>
+    <MudButton StartIcon="@Icons.Material.Filled.Print" OnClick="@(() => JS.InvokeVoidAsync("print"))">Print</MudButton>
+</MudPaper>
+
+@if (_report is { } r)
+{
+    <MudPaper Class="pa-4">
+        <MudText Typo="Typo.h6">@r.Title, @PayrollService.MonthName(_month) <span class="trk-ar" lang="ar" dir="rtl">@r.TitleAr</span></MudText>
+        @if (r.Note is not null) { <MudText Typo="Typo.body2" Class="mb-2">@r.Note</MudText> }
+        <div class="sheet-wrap mt-2">
+            <table class="sheet">
+                <thead><tr>@foreach (var c in r.Columns) { <th class="@(c.IsNumber ? "num" : "")">@c.Title</th> }</tr></thead>
+                <tbody>
+                    @foreach (var line in r.Rows)
+                    {
+                        <tr>@for (var i = 0; i < r.Columns.Count; i++) { <td class="@(r.Columns[i].IsNumber ? "ro" : "txt")">@Show(line[i])</td> }</tr>
+                    }
+                    @if (r.Rows.Count == 0) { <tr><td class="txt" colspan="@r.Columns.Count">Nothing to show in this month.</td></tr> }
+                </tbody>
+                @if (r.Totals.Count > 0)
+                {
+                    <tfoot>
+                        @foreach (var line in r.Totals)
+                        {
+                            <tr>@for (var i = 0; i < r.Columns.Count; i++) { <td class="@(r.Columns[i].IsNumber ? "ro" : "txt")"><b>@Show(line[i])</b></td> }</tr>
+                        }
+                    </tfoot>
+                }
+            </table>
+        </div>
+    </MudPaper>
+}
+
+@code {
+    [SupplyParameterFromQuery(Name = "month")] public string? MonthFromQuery { get; set; }
+
+    private List<PayrollMonthRow> _months = new();
+    private PayReport? _report;
+    private DateOnly _month;
+    private string _kind = PayrollReportService.Kinds[0].Kind;
+    private bool _ready;
+    private bool _allowed;
+
+    protected override async Task OnPageInitializedAsync()
+    {
+        _ready = Schema.PayrollReady();
+        _allowed = Rights.CanView(AppPages.HrSalaries) && await InMainOfficeAsync();
+        if (!_ready || !_allowed) return;
+        _months = (await Pay.GetMonthsAsync(CurrentUserId)).Where(m => m.Employees > 0).ToList();
+        if (_months.Count == 0) return;
+        _month = _months.Select(m => m.Month.MonthStart).FirstOrDefault(m => m.ToString("yyyy-MM", CultureInfo.InvariantCulture) == MonthFromQuery, _months[0].Month.MonthStart);
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync() => _report = await Reports.GetAsync(_kind, _month, CurrentUserId);
+
+    private string Excel(string? kind) => $"/hr/payroll/reports.xlsx?year={_month.Year}&month={_month.Month}{(kind is null ? "" : $"&kind={kind}")}";
+
+    private static string Show(object? cell) => cell switch { null => "", decimal d => d.ToString("N2"), _ => cell.ToString() ?? "" };
+}

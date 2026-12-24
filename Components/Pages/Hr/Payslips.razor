@@ -1,0 +1,99 @@
+@page "/hr/payslips"
+@attribute [Authorize(Policy = AppPages.View + AppPages.HrPayslips)]
+@inherits ErbPageBase
+@inject PayrollService Pay
+@inject SchemaStatus Schema
+@inject IJSRuntime JS
+@using System.Globalization
+
+<PageTitle>Pay slips</PageTitle>
+
+<div class="no-print">
+    <PageHeading Icon="PageIcons.HrPayslips" Class="mb-3">Pay slips <span class="trk-ar" lang="ar" dir="rtl">قسائم الراتب</span></PageHeading>
+</div>
+
+@if (!_ready)
+{
+    <MudAlert Severity="Severity.Error">@HrSchema.PayrollMessage</MudAlert>
+    return;
+}
+@if (_months.Count == 0)
+{
+    <MudAlert Severity="Severity.Info">There is no pay slip yet. A pay slip opens when the payroll of the month is approved.</MudAlert>
+    return;
+}
+
+<MudPaper Class="pa-3 mb-3 d-flex align-center flex-wrap no-print" Style="gap:12px;">
+    <MudSelect T="DateOnly" Value="_month" ValueChanged="async v => { _month = v; await LoadAsync(); }" Label="Month" Style="max-width:200px;">
+        @foreach (var m in _months)
+        {
+            <MudSelectItem T="DateOnly" Value="@m">@PayrollService.MonthName(m)</MudSelectItem>
+        }
+    </MudSelect>
+    @if (_seesAll)
+    {
+        <MudSelect T="int" @bind-Value="_who" @bind-Value:after="LoadAsync" Label="Employee" Style="max-width:320px;">
+            <MudSelectItem T="int" Value="-1">Only my own</MudSelectItem>
+            <MudSelectItem T="int" Value="0">All employees</MudSelectItem>
+            @foreach (var s in _all)
+            {
+                <MudSelectItem T="int" Value="@s.Sheet.UserId">@s.Sheet.EmployeeName (@s.Sheet.EmployeeCode)</MudSelectItem>
+            }
+        </MudSelect>
+    }
+    <MudSpacer />
+    <MudButton StartIcon="@Icons.Material.Filled.Print" OnClick="@(() => JS.InvokeVoidAsync("print"))" Disabled="_shown.Count == 0">Print</MudButton>
+</MudPaper>
+
+@foreach (var p in _shown)
+{
+    <MudPaper @key="p.Sheet.SheetId" Class="pa-4 mb-4 payslip-page">
+        <div class="d-flex align-center flex-wrap mb-2">
+            <MudText Typo="Typo.h6">Pay slip @PayrollService.MonthName(p.Month)</MudText>
+            <MudSpacer />
+            <MudText Typo="Typo.h6"><span lang="ar" dir="rtl">قسيمة راتب</span></MudText>
+        </div>
+        <MudText Typo="Typo.body2" Class="mb-2">
+            <b>@p.Sheet.EmployeeName</b> (@p.Sheet.EmployeeCode)@(p.Sheet.JobTitle is null ? "" : $", {p.Sheet.JobTitle}")@(p.Office.Length == 0 ? "" : $", {p.Office}")<br />
+            @(p.Sheet.BankAccount is null ? "No bank account entered" : $"Paid to {string.Join(", ", new[] { p.Sheet.BankName, p.Sheet.BankBranch, p.Sheet.BankAccount }.Where(t => t is not null))}")
+            @(p.Sheet.AccountHolder is null ? "" : $" in the name of {p.Sheet.AccountHolder}")
+        </MudText>
+        <PayslipTable Sheet="p.Sheet" NamesAr="p.ItemNamesAr" />
+        @if (p.Sheet.EmployerNsi > 0)
+        {
+            <MudText Typo="Typo.caption" Class="d-block mt-2">The organisation also pays @p.Sheet.EmployerNsi.ToString("N2") @p.Sheet.Currency.Trim() social insurance for you. It is not taken from your pay.</MudText>
+        }
+    </MudPaper>
+}
+@if (_shown.Count == 0) { <MudAlert Severity="Severity.Info">You have no pay slip in this month.</MudAlert> }
+
+@code {
+    [SupplyParameterFromQuery(Name = "month")] public string? MonthFromQuery { get; set; }
+    [SupplyParameterFromQuery(Name = "all")] public bool AllFromQuery { get; set; }
+
+    private List<DateOnly> _months = new();
+    private List<Payslip> _all = new();
+    private List<Payslip> _shown = new();
+    private DateOnly _month;
+    /// <summary>-1 = the own pay slip, 0 = everybody, otherwise the employee.</summary>
+    private int _who = -1;
+    private bool _seesAll;
+    private bool _ready;
+
+    protected override async Task OnPageInitializedAsync()
+    {
+        _ready = Schema.PayrollReady();
+        if (!_ready) return;
+        (_months, _seesAll) = await Pay.GetPayslipMonthsAsync(CurrentUserId);
+        if (_months.Count == 0) return;
+        if (_seesAll && AllFromQuery) _who = 0;
+        _month = _months.FirstOrDefault(m => m.ToString("yyyy-MM", CultureInfo.InvariantCulture) == MonthFromQuery, _months[0]);
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        _all = _seesAll ? await Pay.GetPayslipsAsync(_month, true, CurrentUserId) : new();
+        _shown = _who == -1 ? await Pay.GetPayslipsAsync(_month, false, CurrentUserId) : _who == 0 ? _all : _all.Where(s => s.Sheet.UserId == _who).ToList();
+    }
+}

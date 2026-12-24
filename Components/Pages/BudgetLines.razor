@@ -1,0 +1,558 @@
+﻿@page "/budget-lines"
+@attribute [Authorize(Policy = AppPages.View + AppPages.BudgetLines)]
+@inherits ErbPageBase
+@inject MasterDataService Data
+@inject UnitService UnitData
+@inject CompanyBudgetService Company
+@inject ISnackbar Snackbar
+@inject IJSRuntime JS
+@using System.Globalization
+
+<PageTitle>Master budget</PageTitle>
+
+<PageHeading Icon="PageIcons.BudgetLines" Class="mb-1">Master budget</PageHeading>
+<MudText Typo="Typo.body2" Class="mb-3">
+    Each project's budget lines are its master budget. Documents take their money from <MudLink Href="/sub-budgets">sub-budgets</MudLink> pulled from these lines.
+</MudText>
+
+<NavigationLock OnBeforeInternalNavigation="ConfirmLeaveAsync" ConfirmExternalNavigation="@HasChanges" />
+
+<MudPaper Class="pa-3 mb-2">
+    <div class="d-flex align-center flex-wrap" style="gap:12px;">
+        <MudSelect T="int" Value="_projectFilter" ValueChanged="OnProjectFilterChanged" Disabled="@(HasChanges || _busy)"
+                   Label="Project" Style="min-width:260px; max-width:420px;">
+            @* one project at a time: loading every project's lines at once made the page hang *@
+            <MudSelectItem T="int" Value="0">Choose a project</MudSelectItem>
+            @foreach (var p in _projects)
+            {
+                <MudSelectItem T="int" Value="@p.ProjectId">@p.ProjectCode - @p.ProjectName</MudSelectItem>
+            }
+        </MudSelect>
+        <MudTextField @bind-Value="_search" Placeholder="Search" Immediate="true" Style="max-width:260px;"
+                      Adornment="Adornment.Start" AdornmentIcon="@Icons.Material.Filled.Search" AdornmentColor="Color.Primary" />
+        <MudSpacer />
+        @if (_canEdit)
+        {
+            <MudButton Variant="Variant.Outlined" Color="Color.Primary" StartIcon="@Icons.Material.Filled.UploadFile"
+                       Href="@($"/budget-lines/import?project={_projectFilter}")">Upload from Excel</MudButton>
+            <MudButton Variant="Variant.Outlined" Color="Color.Primary" StartIcon="@Icons.Material.Filled.Add" OnClick="() => AddRows(1)" Disabled="@(_busy || _projectFilter == 0)">Add row</MudButton>
+            <MudButton Variant="Variant.Outlined" Color="Color.Primary" OnClick="() => AddRows(5)" Disabled="@(_busy || _projectFilter == 0)">Add 5 rows</MudButton>
+            <MudButton Variant="Variant.Filled" Color="Color.Primary" StartIcon="@Icons.Material.Filled.Save" OnClick="SaveAsync"
+                       Disabled="@(_busy || !HasChanges)">@(HasChanges ? $"Save changes ({_rows.Count(r => r.Changed)})" : "Save changes")</MudButton>
+            @if (_rows.Any(r => r.IsNew || r.Changed))
+            {
+                <MudButton Variant="Variant.Text" OnClick="LoadAsync" Disabled="_busy">Discard changes</MudButton>
+            }
+        }
+    </div>
+    @if (_canEdit)
+    {
+        <MudText Typo="Typo.caption">
+            Type in the cells and press Tab to move to the next one. Changed rows are marked; nothing is saved until you press Save changes.
+            Committed and spent amounts come from approved requests and payments.
+        </MudText>
+    }
+</MudPaper>
+
+@if (_loading)
+{
+    <MudProgressLinear Indeterminate="true" />
+}
+else if (_projectFilter == 0)
+{
+    <MudAlert Severity="Severity.Info" Class="mb-2">
+        Choose a project above to see and edit its budget lines.
+        <span lang="ar" dir="rtl" style="display:block;">اختر مشروعاً من القائمة أعلاه لعرض بنود موازنته وتعديلها.</span>
+    </MudAlert>
+}
+else
+{
+    var visible = _rows.Where(Matches).ToList();
+    <datalist id="budget-groups">
+        @foreach (var g in GroupNames())
+        {
+            <option value="@g"></option>
+        }
+    </datalist>
+    <datalist id="budget-groups-2">
+        @foreach (var g in LevelNames(r => r.Group2))
+        {
+            <option value="@g"></option>
+        }
+    </datalist>
+    <datalist id="budget-groups-3">
+        @foreach (var g in LevelNames(r => r.Group3))
+        {
+            <option value="@g"></option>
+        }
+    </datalist>
+
+    <MudPaper Class="sheet-wrap mb-2">
+        <table class="sheet">
+            <thead>
+                <tr>
+                    <th>#</th>
+                    @if (ShowProject) { <th style="min-width:130px;">Project</th> }
+                    <th style="min-width:180px;">Budget group</th>
+                    <th style="min-width:150px;">Group level 2</th>
+                    <th style="min-width:150px;">Group level 3</th>
+                    <th style="min-width:110px;">Code</th>
+                    <th style="min-width:200px;">Sub-activity</th>
+                    <th style="min-width:220px;">Description</th>
+                    <th style="min-width:190px;">Expense account</th>
+                    <th style="min-width:64px;">Cur.</th>
+                    <th style="min-width:100px;" title="@($"Base-currency units ({_baseCurrency}) for 1 unit of the line's currency. Payment vouchers read this rate.")">Rate to @_baseCurrency</th>
+                    <th style="min-width:130px;">Approved</th>
+                    <th>In sub-budgets</th>
+                    <th>Not allocated</th>
+                    <th>Committed</th>
+                    <th>Spent</th>
+                    <th>Remaining</th>
+                    <th style="min-width:120px;" title="Optional">Location</th>
+                    <th style="min-width:90px;">Fund code</th>
+                    <th style="min-width:180px;">Activity</th>
+                    <th style="min-width:110px;">Unit</th>
+                    <th style="min-width:90px;">Unit qty</th>
+                    <th style="min-width:80px;" title="Optional; empty counts as 1">Duration</th>
+                    <th style="min-width:110px;" title="Approved = unit qty x duration x unit cost when these are filled (you can still change it)">Unit cost</th>
+                    <th style="min-width:200px;">Note</th>
+                    @if (_canEdit) { <th></th> }
+                </tr>
+            </thead>
+            <tbody>
+                @{ var number = 0; }
+                @foreach (var r in visible)
+                {
+                    number++;
+                    <tr @key="r" class="@(r.Error is not null ? "bad" : r.Changed ? "changed" : "")">
+                        <td class="ro">@number</td>
+                        @if (_canEdit)
+                        {
+                            if (ShowProject)
+                            {
+                                <td>
+                                    <select @bind="r.ProjectId" @bind:after="() => OnRowProject(r)" disabled="@r.InUse" aria-label="Project">
+                                        @if (r.ProjectId == 0) { <option value="0">Choose</option> }
+                                        @foreach (var p in _projects)
+                                        {
+                                            <option value="@p.ProjectId">@p.ProjectCode</option>
+                                        }
+                                    </select>
+                                </td>
+                            }
+                            <td><input @bind="r.Group" list="budget-groups" maxlength="150" aria-label="Budget group" /></td>
+                            <td><input @bind="r.Group2" list="budget-groups-2" maxlength="150" aria-label="Group level 2" /></td>
+                            <td><input @bind="r.Group3" list="budget-groups-3" maxlength="150" aria-label="Group level 3" /></td>
+                            <td><input @bind="r.Code" maxlength="50" aria-label="Budget code" /></td>
+                            <td><input @bind="r.SubActivity" maxlength="300" aria-label="Sub-activity" title="@r.SubActivity" /></td>
+                            <td><input @bind="r.Description" maxlength="300" aria-label="Description" title="@r.Description" /></td>
+                            <td>
+                                <select @bind="r.AccountId" aria-label="Expense account">
+                                    <option value="">(none)</option>
+                                    @foreach (var a in _accounts)
+                                    {
+                                        <option value="@a.AccountId">@a.AccountCode - @a.AccountName</option>
+                                    }
+                                    @if (r.AccountId is int current && _accounts.All(a => a.AccountId != current))
+                                    {
+                                        <option value="@current">Account no longer active</option>
+                                    }
+                                </select>
+                            </td>
+                            <td><input @bind="r.Currency" @bind:after="() => OnRowCurrency(r)" maxlength="3" disabled="@r.InUse" aria-label="Currency" /></td>
+                            <td><input class="num" @bind="r.Rate" inputmode="decimal" aria-label="Exchange rate" /></td>
+                            <td><input class="num" @bind="r.Approved" inputmode="decimal" aria-label="Approved amount" /></td>
+                        }
+                        else
+                        {
+                            if (ShowProject) { <td class="txt">@ProjectCode(r.ProjectId)</td> }
+                            <td class="txt">@r.Group</td>
+                            <td class="txt">@r.Group2</td>
+                            <td class="txt">@r.Group3</td>
+                            <td class="txt">@r.Code</td>
+                            <td class="txt">@r.SubActivity</td>
+                            <td class="txt">@r.Description</td>
+                            <td class="txt">@AccountCode(r.AccountId)</td>
+                            <td class="txt">@r.Currency</td>
+                            <td class="ro">@r.Rate</td>
+                            <td class="ro">@r.Saved?.ApprovedAmount.ToString("N2")</td>
+                        }
+                        @if (r.Saved is { } saved)
+                        {
+                            <td class="ro">@Position(saved).InSubBudgets.ToString("N2")</td>
+                            <td class="ro">@Position(saved).NotAllocated.ToString("N2")</td>
+                            <td class="ro">@saved.CommittedAmount.ToString("N2")</td>
+                            <td class="ro">@saved.SpentAmount.ToString("N2")</td>
+                            <td class="ro">@((saved.ApprovedAmount - saved.CommittedAmount - saved.SpentAmount).ToString("N2"))</td>
+                        }
+                        else
+                        {
+                            <td class="ro" colspan="5">new line</td>
+                        }
+                        @if (_canEdit)
+                        {
+                            <td>
+                                <select @bind="r.LocationId" aria-label="Location">
+                                    <option value="">(none)</option>
+                                    @foreach (var l in _locationNames.OrderBy(l => l.Value))
+                                    {
+                                        <option value="@l.Key">@l.Value</option>
+                                    }
+                                </select>
+                            </td>
+                            <td><input @bind="r.FundCode" maxlength="50" aria-label="Fund code" /></td>
+                            <td><input @bind="r.Activity" maxlength="300" aria-label="Activity" title="@r.Activity" /></td>
+                            <td>
+                                <select @bind="r.UnitId" aria-label="Unit">
+                                    <option value="">(none)</option>
+                                    @foreach (var u in _units.Where(u => u.IsActive || u.UnitId == r.UnitId))
+                                    {
+                                        <option value="@u.UnitId">@u.UnitName</option>
+                                    }
+                                </select>
+                            </td>
+                            <td><input class="num" @bind="r.Quantity" @bind:after="() => WorkOutApproved(r)" inputmode="decimal" aria-label="Unit quantity" /></td>
+                            <td><input class="num" @bind="r.Duration" @bind:after="() => WorkOutApproved(r)" inputmode="decimal" aria-label="Duration" /></td>
+                            <td><input class="num" @bind="r.UnitCost" @bind:after="() => WorkOutApproved(r)" inputmode="decimal" aria-label="Unit cost" /></td>
+                            <td><input @bind="r.Note" maxlength="1000" aria-label="Note" title="@r.Note" /></td>
+                        }
+                        else if (r.Saved is { } details)
+                        {
+                            <td class="txt">@LocationName(details.LocationId)</td>
+                            <td class="txt">@details.FundCode</td>
+                            <td class="txt">@details.Activity</td>
+                            <td class="txt">@UnitName(details.UnitId)</td>
+                            <td class="ro">@details.UnitQuantity?.ToString("0.###")</td>
+                            <td class="ro">@details.Duration?.ToString("0.##")</td>
+                            <td class="ro">@details.UnitCost?.ToString("N2")</td>
+                            <td class="txt clip" title="@details.Note">@details.Note</td>
+                        }
+                        else
+                        {
+                            <td class="ro" colspan="8"></td>
+                        }
+                        @if (_canEdit)
+                        {
+                            <td style="white-space:nowrap;">
+                                @if (r.IsNew)
+                                {
+                                    <MudIconButton Icon="@Icons.Material.Filled.Close" Size="Size.Small" OnClick="() => _rows.Remove(r)" Disabled="_busy" title="Remove this new row" />
+                                }
+                                else if (_confirmDelete == r)
+                                {
+                                    <MudButton Size="Size.Small" Color="Color.Error" Variant="Variant.Filled" OnClick="() => DeleteAsync(r)" Disabled="_busy">Confirm delete</MudButton>
+                                    <MudButton Size="Size.Small" OnClick="() => _confirmDelete = null">Keep</MudButton>
+                                }
+                                else if (r.Saved?.BudgetLineId == _salaryLineId && _salaryLineId is not null)
+                                {
+                                    <MudChip T="string" Size="Size.Small" Color="Color.Info">Permanent</MudChip>
+                                }
+                                else
+                                {
+                                    <MudIconButton Icon="@Icons.Material.Filled.Delete" Color="Color.Error" Size="Size.Small" OnClick="() => _confirmDelete = r" Disabled="_busy" />
+                                }
+                            </td>
+                        }
+                    </tr>
+                    @if (r.Error is not null)
+                    {
+                        <tr @key="r.ErrorKey" class="bad">
+                            <td></td>
+                            <td class="sheet-error" colspan="@(ShowProject ? 25 : 24)">@r.Error</td>
+                        </tr>
+                    }
+                }
+                @if (visible.Count == 0)
+                {
+                    <tr><td class="txt" colspan="26">No budget lines found.@(_canEdit ? " Press Add row to enter the first one." : "")</td></tr>
+                }
+            </tbody>
+        </table>
+    </MudPaper>
+
+    @if (visible.Count > 0)
+    {
+        <MudText Typo="Typo.body2">
+            Approved total of the rows shown:
+            @(string.Join(" · ", visible.GroupBy(r => r.Currency.Trim().ToUpperInvariant()).OrderBy(g => g.Key)
+                .Select(g => $"{g.Key} {g.Sum(r => TryNumber(r.Approved, out var v) ? v : 0m):N2}")))
+        </MudText>
+    }
+}
+
+@code {
+    /// <summary>One row of the sheet. The cells are text so that nothing typed is lost before it is checked.</summary>
+    private sealed class SheetRow
+    {
+        public BudgetLine? Saved;
+        public int ProjectId;
+        public string Group = "";
+        public string Group2 = "";
+        public string Group3 = "";
+        public string Code = "";
+        public string SubActivity = "";
+        public string Description = "";
+        public int? AccountId;
+        public string Currency = "";
+        public string Rate = "";
+        public string Approved = "";
+        public int? LocationId;
+        public string FundCode = "";
+        public string Activity = "";
+        public int? UnitId;
+        public string Quantity = "";
+        public string Duration = "";
+        public string UnitCost = "";
+        public string Note = "";
+        /// <summary>The row as it was loaded or added: a row is saved only when it differs.</summary>
+        public string Original = "";
+        public string? Error;
+        public bool InUse;
+        public readonly object ErrorKey = new();
+
+        public bool IsNew => Saved is null;
+        public string Signature() => string.Join("\u001f", ProjectId, Group.Trim(), Group2.Trim(), Group3.Trim(), Code.Trim(), SubActivity.Trim(), Description.Trim(),
+                                                 AccountId, Currency.Trim().ToUpperInvariant(), Rate.Trim(), Approved.Trim(),
+                                                 LocationId, FundCode.Trim(), Activity.Trim(), UnitId, Quantity.Trim(), Duration.Trim(), UnitCost.Trim(), Note.Trim());
+        public bool Changed => Signature() != Original;
+    }
+
+    private List<SheetRow> _rows = new();
+    private Dictionary<int, MasterPosition> _positions = new();
+    private List<(int ProjectId, string Group)> _groups = new();
+    private List<Project> _projects = new();
+    private List<ChartOfAccount> _accounts = new();
+    private Dictionary<int, string> _locationNames = new();
+    private Dictionary<int, string> _unitNames = new();
+    private List<UnitOfMeasure> _units = new();
+    private string _baseCurrency = "USD";
+    private string _search = "";
+    private int _projectFilter;
+    private bool _loading = true;
+    private bool _busy;
+    private bool _canEdit;
+    private SheetRow? _confirmDelete;
+    /// <summary>The company budget line that takes salaries by default (alter_36); it cannot be deleted.</summary>
+    private int? _salaryLineId;
+
+    /// <summary>The sheet shows one project, so its project column is not needed.</summary>
+    private bool ShowProject => false;
+    private bool HasChanges => _rows.Any(r => r.Changed);
+
+    /// <summary>A link such as /budget-lines?project=3 opens that project straight away.</summary>
+    [SupplyParameterFromQuery(Name = "project")] public int? ProjectFromQuery { get; set; }
+
+    protected override async Task OnPageInitializedAsync()
+    {
+        _canEdit = MayEdit(AppPages.BudgetLines) && await InMainOfficeAsync();
+        _projects = await Data.GetProjectsAsync();
+        _accounts = await Data.GetExpenseAccountsAsync();
+        _salaryLineId = (await Company.GetAsync())?.SalaryBudgetLineId;
+        _locationNames = (await Data.GetLocationsAsync()).ToDictionary(l => l.LocationId, l => l.LocationName);
+        _units = (await UnitData.GetAllAsync()).OrderBy(u => u.UnitName).ToList();
+        _unitNames = _units.ToDictionary(u => u.UnitId, u => u.UnitName);
+        _baseCurrency = await Data.GetBaseCurrencyAsync();
+        if (_projects.Any(p => p.ProjectId == ProjectFromQuery)) _projectFilter = ProjectFromQuery!.Value;
+        await LoadAsync();
+    }
+
+    /// <summary>Loads the chosen project's lines; with no project chosen nothing is read.</summary>
+    private async Task LoadAsync()
+    {
+        _loading = true;
+        _confirmDelete = null;
+        if (_projectFilter == 0)
+        {
+            _rows = new();
+            _positions = new();
+            _loading = false;
+            return;
+        }
+        var lines = await Data.GetBudgetLinesAsync(_projectFilter);
+        _positions = await Data.GetBudgetPositionsAsync(lines);
+        _groups = await Data.GetBudgetGroupsAsync();
+        _rows = lines.Select(ToRow).ToList();
+        _loading = false;
+    }
+
+    private SheetRow ToRow(BudgetLine b)
+    {
+        var row = new SheetRow
+        {
+            Saved = b, ProjectId = b.ProjectId, Group = b.BudgetGroup ?? "", Group2 = b.BudgetGroup2 ?? "", Group3 = b.BudgetGroup3 ?? "", Code = b.BudgetCode, SubActivity = b.SubActivity ?? "",
+            Description = b.Description ?? "", AccountId = b.AccountId, Currency = b.Currency.Trim(),
+            Rate = b.ExchangeRate.ToString("0.######", CultureInfo.InvariantCulture),
+            Approved = b.ApprovedAmount.ToString("0.00", CultureInfo.InvariantCulture),
+            LocationId = b.LocationId, FundCode = b.FundCode ?? "", Activity = b.Activity ?? "", UnitId = b.UnitId,
+            Quantity = b.UnitQuantity?.ToString("0.###", CultureInfo.InvariantCulture) ?? "",
+            Duration = b.Duration?.ToString("0.##", CultureInfo.InvariantCulture) ?? "",
+            UnitCost = b.UnitCost?.ToString("0.00", CultureInfo.InvariantCulture) ?? "", Note = b.Note ?? "",
+            // project and currency stay once money is used or the line is in a sub-budget (checked again on save)
+            InUse = b.CommittedAmount + b.SpentAmount > 0 || Position(b).InSubBudgets > 0
+        };
+        row.Original = row.Signature();
+        return row;
+    }
+
+    /// <summary>New rows take the project of the filter, and the budget group of the row above (lines are entered group by group).</summary>
+    private void AddRows(int count)
+    {
+        if (!_canEdit || _projectFilter == 0) return;
+        _search = "";
+        for (var i = 0; i < count; i++)
+        {
+            var above = _rows.LastOrDefault();
+            var row = new SheetRow
+            {
+                ProjectId = _projectFilter > 0 ? _projectFilter : above?.ProjectId ?? 0,
+                Group = above?.Group ?? "", Group2 = above?.Group2 ?? "", Group3 = above?.Group3 ?? "", Currency = _baseCurrency, Rate = "1"
+            };
+            UseProjectCurrency(row);
+            row.Original = row.Signature();
+            _rows.Add(row);
+        }
+    }
+
+    private void UseProjectCurrency(SheetRow row)
+    {
+        if (_projects.FirstOrDefault(p => p.ProjectId == row.ProjectId) is not { } project) return;
+        row.Currency = project.Currency.Trim();
+        row.Rate = project.ExchangeRate.ToString("0.######", CultureInfo.InvariantCulture);
+    }
+
+    /// <summary>A new budget line starts with the currency and rate of its project.</summary>
+    private void OnRowProject(SheetRow row)
+    {
+        if (row.IsNew) UseProjectCurrency(row);
+    }
+
+    /// <summary>Approved = unit quantity x duration x unit cost once quantity and cost are numbers. The amount can still be typed over.</summary>
+    private static void WorkOutApproved(SheetRow row)
+    {
+        if (!TryNumber(row.Quantity, out var quantity) || !TryNumber(row.UnitCost, out var cost)) return;
+        var duration = 1m;
+        if (row.Duration.Trim() != "" && !TryNumber(row.Duration, out duration)) return;
+        row.Approved = Math.Round(quantity * duration * cost, 2).ToString("0.00", CultureInfo.InvariantCulture);
+    }
+
+    /// <summary>An optional number cell: empty is null; otherwise it must be a number.</summary>
+    private static bool TryOptional(string text, out decimal? value)
+    {
+        value = null;
+        if (text.Trim() == "") return true;
+        if (!TryNumber(text, out var v)) return false;
+        value = v;
+        return true;
+    }
+
+    private void OnRowCurrency(SheetRow row)
+    {
+        row.Currency = row.Currency.Trim().ToUpperInvariant();
+        if (row.Currency == _baseCurrency) row.Rate = "1";
+    }
+
+    private IEnumerable<string> GroupNames() => _groups.Select(g => g.Group.Trim())
+        .Concat(_rows.Select(r => r.Group.Trim()))
+        .Where(g => g.Length > 0)
+        .Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(g => g, StringComparer.OrdinalIgnoreCase);
+
+    private IEnumerable<string> LevelNames(Func<SheetRow, string> level) => _rows.Select(r => level(r).Trim())
+        .Where(g => g.Length > 0)
+        .Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(g => g, StringComparer.OrdinalIgnoreCase);
+
+    private MasterPosition Position(BudgetLine b) => _positions.GetValueOrDefault(b.BudgetLineId);
+
+    private string ProjectCode(int projectId) => _projects.FirstOrDefault(p => p.ProjectId == projectId)?.ProjectCode ?? "";
+
+    private string LocationName(int? id) => id is int i ? _locationNames.GetValueOrDefault(i, "") : "";
+
+    private string UnitName(int? id) => id is int i ? _unitNames.GetValueOrDefault(i, "") : "";
+
+    private string AccountCode(int? accountId) => _accounts.FirstOrDefault(a => a.AccountId == accountId)?.AccountCode ?? "";
+
+    private async Task OnProjectFilterChanged(int projectId)
+    {
+        if (HasChanges) return;
+        _projectFilter = projectId;
+        await LoadAsync();
+    }
+
+    /// <summary>New, changed and wrong rows are always shown, so that a search never hides what will be saved.</summary>
+    private bool Matches(SheetRow r)
+    {
+        if (string.IsNullOrWhiteSpace(_search) || r.IsNew || r.Changed || r.Error is not null) return true;
+        bool Has(string text) => text.Contains(_search.Trim(), StringComparison.OrdinalIgnoreCase);
+        return Has(r.Code) || Has(r.Group) || Has(r.Group2) || Has(r.Group3) || Has(r.SubActivity) || Has(r.Description) || Has(ProjectCode(r.ProjectId))
+               || Has(r.Activity) || Has(r.FundCode) || Has(r.Note) || Has(LocationName(r.LocationId));
+    }
+
+    /// <summary>Digits with an optional decimal point; commas only as thousands separators ("1,250.50"), never as a decimal point.</summary>
+    private static bool TryNumber(string text, out decimal value)
+    {
+        value = 0m;
+        var t = text.Trim();
+        return System.Text.RegularExpressions.Regex.IsMatch(t, @"^([0-9]{1,3}(,[0-9]{3})+|[0-9]+)(\.[0-9]+)?$")
+               && decimal.TryParse(t, NumberStyles.Number, CultureInfo.InvariantCulture, out value);
+    }
+
+    private async Task SaveAsync()
+    {
+        if (!_canEdit || _busy) return;
+        foreach (var r in _rows) r.Error = null;
+        var changed = _rows.Where(r => r.Changed).ToList();
+        if (changed.Count == 0) return;
+
+        var inputs = new List<BudgetLine>();
+        foreach (var r in changed)
+        {
+            if (!TryNumber(r.Approved, out var approved)) r.Error = "Enter the approved amount as a number, for example 1,250.50 (0 is allowed).";
+            else if (decimal.Round(approved, 2) != approved) r.Error = "The approved amount can have at most 2 decimals.";
+            if (!TryNumber(r.Rate, out var rate)) r.Error ??= "Enter the exchange rate as a number, for example 1.08.";
+            if (!TryOptional(r.Quantity, out var quantity)) r.Error ??= "Enter the unit quantity as a number, or leave it empty.";
+            if (!TryOptional(r.Duration, out var duration)) r.Error ??= "Enter the duration as a number, or leave it empty.";
+            if (!TryOptional(r.UnitCost, out var unitCost)) r.Error ??= "Enter the unit cost as a number, or leave it empty.";
+            inputs.Add(new BudgetLine
+            {
+                BudgetLineId = r.Saved?.BudgetLineId ?? 0, RowVersion = r.Saved?.RowVersion!, ProjectId = r.ProjectId,
+                BudgetCode = r.Code, BudgetGroup = r.Group, BudgetGroup2 = r.Group2, BudgetGroup3 = r.Group3, SubActivity = r.SubActivity, Description = r.Description,
+                AccountId = r.AccountId, Currency = r.Currency, ExchangeRate = rate, ApprovedAmount = approved,
+                LocationId = r.LocationId, FundCode = r.FundCode, Activity = r.Activity, UnitId = r.UnitId,
+                UnitQuantity = quantity, Duration = duration, UnitCost = unitCost, Note = r.Note
+            });
+        }
+        if (changed.Any(r => r.Error is not null)) { Snackbar.Add("Nothing was saved. Correct the marked rows.", Severity.Error); return; }
+
+        _busy = true;
+        try
+        {
+            var outcome = await Data.SaveBudgetSheetAsync(inputs, CurrentUserId);
+            foreach (var (index, error) in outcome.RowErrors) changed[index].Error = error;
+            if (!outcome.Result.Ok) { Snackbar.Add(outcome.Result.Error!, Severity.Error); return; }
+            Snackbar.Add(changed.Count == 1 ? "1 budget line saved." : $"{changed.Count} budget lines saved.", Severity.Success);
+            await LoadAsync();
+        }
+        finally { _busy = false; }
+    }
+
+    /// <summary>Deleting is immediate. Only the deleted row leaves the sheet, so other unsaved changes stay.</summary>
+    private async Task DeleteAsync(SheetRow row)
+    {
+        if (!_canEdit || row.Saved is null) return;
+        _confirmDelete = null;
+        _busy = true;
+        try
+        {
+            var result = await Data.DeleteBudgetLineAsync(row.Saved.BudgetLineId, CurrentUserId);
+            if (!result.Ok) { Snackbar.Add(result.Error!, Severity.Error); return; }
+            _rows.Remove(row);
+            Snackbar.Add("Budget line deleted.", Severity.Success);
+        }
+        finally { _busy = false; }
+    }
+
+    private async Task ConfirmLeaveAsync(LocationChangingContext context)
+    {
+        if (HasChanges && !await JS.InvokeAsync<bool>("confirm", "The sheet has unsaved changes. Leave and lose them?"))
+            context.PreventNavigation();
+    }
+}

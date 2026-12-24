@@ -1,0 +1,9 @@
+@page "/stock/issues/new"
+@page "/stock/issues/{Id:int}"
+@attribute [Authorize]
+
+<StockIssueForm Id="Id" />
+
+@code {
+    [Parameter] public int Id { get; set; }
+}

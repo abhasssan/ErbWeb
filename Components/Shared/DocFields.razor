@@ -1,0 +1,16 @@
+@* The fields of a document in two Excel-style columns, with full-width fields below. *@
+<div class="xf-grid">
+    <div class="xf-col">@Left</div>
+    <div class="xf-col">@Right</div>
+    @if (Wide is not null)
+    {
+        <div class="xf-wide">@Wide</div>
+    }
+</div>
+
+@code {
+    [Parameter] public RenderFragment? Left { get; set; }
+    [Parameter] public RenderFragment? Right { get; set; }
+    /// <summary>Fields that take the whole width, such as a justification.</summary>
+    [Parameter] public RenderFragment? Wide { get; set; }
+}

@@ -1,0 +1,117 @@
+@page "/hr/reports"
+@attribute [Authorize(Policy = AppPages.View + AppPages.HrReports)]
+@inherits ErbPageBase
+@inject HrService Hr
+@inject MasterDataService Data
+@inject SchemaStatus Schema
+@inject IJSRuntime JS
+
+<PageTitle>HR reports</PageTitle>
+
+<PageHeading Icon="PageIcons.HrReports" Class="mb-3">HR reports <span class="trk-ar" lang="ar" dir="rtl">تقارير الموارد البشرية</span></PageHeading>
+
+@if (!_ready)
+{
+    <MudAlert Severity="Severity.Error">@HrSchema.Message</MudAlert>
+    return;
+}
+
+<MudPaper Class="pa-3 mb-3 d-flex align-center flex-wrap no-print" Style="gap:12px;">
+    <MudSelect T="int" Value="_year" ValueChanged="async v => { _year = v; await LoadAsync(); }" Label="Year" Style="max-width:110px;">
+        @for (var y = DateTime.Today.Year + 1; y >= DateTime.Today.Year - 5; y--)
+        {
+            var year = y;
+            <MudSelectItem T="int" Value="@year">@year</MudSelectItem>
+        }
+    </MudSelect>
+    @if (_offices.Count > 1)
+    {
+        <MudSelect T="int" Value="_office" ValueChanged="async v => { _office = v; await LoadAsync(); }" Label="Office" Style="max-width:240px;">
+            <MudSelectItem T="int" Value="0">All offices</MudSelectItem>
+            @foreach (var o in _offices)
+            {
+                <MudSelectItem T="int" Value="@o.LocationId">@o.LocationName</MudSelectItem>
+            }
+        </MudSelect>
+    }
+    <MudSpacer />
+    <MudButton StartIcon="@Icons.Material.Filled.Print" OnClick="@(() => JS.InvokeVoidAsync("print"))">Print</MudButton>
+</MudPaper>
+
+<MudPaper Class="pa-4 mb-3">
+    <div class="d-flex align-center mb-2">
+        <MudText Typo="Typo.h6">Employees by office</MudText>
+        <MudSpacer />
+        <MudButton Class="no-print" Size="Size.Small" Href="@($"/hr/reports/headcount.csv{(_office == 0 ? "" : $"?office={_office}")}")" Target="_blank" StartIcon="@Icons.Material.Filled.Download">CSV</MudButton>
+    </div>
+    <div class="sheet-wrap">
+        <table class="sheet">
+            <thead><tr><th>Office</th><th class="num">Active employees</th><th class="num">Male</th><th class="num">Female</th><th class="num">Cannot sign in</th>@if (_salaries) { <th class="num">Monthly salaries (@_baseCurrency)</th> }</tr></thead>
+            <tbody>
+                @foreach (var r in _headcount)
+                {
+                    <tr><td class="txt">@r.Office</td><td class="ro">@r.Active</td><td class="ro">@r.Male</td><td class="ro">@r.Female</td><td class="ro">@r.NoLogin</td>@if (_salaries) { <td class="ro">@r.SalaryBase?.ToString("N2")</td> }</tr>
+                }
+                @if (_headcount.Count == 0) { <tr><td class="txt" colspan="6">No active employees.</td></tr> }
+            </tbody>
+            @if (_headcount.Count > 1)
+            {
+                <tfoot><tr><td class="txt">Total</td><td class="ro">@_headcount.Sum(r => r.Active)</td><td class="ro">@_headcount.Sum(r => r.Male)</td><td class="ro">@_headcount.Sum(r => r.Female)</td><td class="ro">@_headcount.Sum(r => r.NoLogin)</td>@if (_salaries) { <td class="ro">@_headcount.Sum(r => r.SalaryBase ?? 0m).ToString("N2")</td> }</tr></tfoot>
+            }
+        </table>
+    </div>
+</MudPaper>
+
+<MudPaper Class="pa-4 mb-3">
+    <div class="d-flex align-center mb-2">
+        <MudText Typo="Typo.h6">Leave in @_year (days)</MudText>
+        <MudSpacer />
+        <MudButton Class="no-print" Size="Size.Small" Href="@($"/hr/reports/leave.csv?year={_year}{(_office == 0 ? "" : $"&office={_office}")}")" Target="_blank" StartIcon="@Icons.Material.Filled.Download">CSV</MudButton>
+    </div>
+    <div class="sheet-wrap">
+        <table class="sheet">
+            <thead><tr><th>Code</th><th>Employee</th><th>Office</th><th class="num">Yearly leave</th><th class="num">Annual taken</th><th class="num">Annual waiting</th><th class="num">Annual left</th><th class="num">Sick</th><th class="num">Unpaid</th><th class="num">Other</th></tr></thead>
+            <tbody>
+                @foreach (var r in _leave)
+                {
+                    <tr>
+                        <td class="txt">@r.Code</td><td class="txt">@r.Name</td><td class="txt">@r.Office</td>
+                        <td class="ro">@D(r.Entitled)</td><td class="ro">@D(r.Annual)</td><td class="ro">@D(r.PendingAnnual)</td><td class="ro"><b>@r.Left.ToString("0.#")</b></td>
+                        <td class="ro">@D(r.Sick)</td><td class="ro">@D(r.Unpaid)</td><td class="ro">@D(r.Other)</td>
+                    </tr>
+                }
+                @if (_leave.Count == 0) { <tr><td class="txt" colspan="10">No employees.</td></tr> }
+            </tbody>
+        </table>
+    </div>
+</MudPaper>
+
+@code {
+    private List<LeaveSummaryRow> _leave = new();
+    private List<HeadcountRow> _headcount = new();
+    private List<Location> _offices = new();
+    private int _year = DateTime.Today.Year;
+    private int _office;
+    private string _baseCurrency = "";
+    private bool _salaries;
+    private bool _ready;
+
+    protected override async Task OnPageInitializedAsync()
+    {
+        _ready = Schema.HrReady();
+        if (!_ready) return;
+        _salaries = Rights.CanView(AppPages.HrSalaries);
+        _offices = await MyLocationsAsync(await Data.GetLocationsAsync());
+        _baseCurrency = await Data.GetBaseCurrencyAsync();
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        int? office = _office == 0 ? null : _office;
+        _headcount = await Hr.GetHeadcountAsync(office, CurrentUserId);
+        _leave = await Hr.GetLeaveSummaryAsync(_year, office, CurrentUserId);
+    }
+
+    private static string D(decimal days) => days == 0 ? "" : days.ToString("0.#");
+}

@@ -1,0 +1,1300 @@
+@page "/monitoring/workplan"
+@page "/activity-tracker"
+@attribute [Authorize(Policy = AppPages.View + AppPages.ActivityTracker)]
+@inherits ErbPageBase
+@inject ActivityTrackingService Tracking
+@inject MasterDataService Data
+@inject SchemaStatus Schema
+@inject ISnackbar Snackbar
+@inject IssueService Issues
+@inject IndicatorLinkService IndicatorLinks
+@inject ProjectScope Scope
+@inject IJSRuntime JS
+
+<PageTitle>Workplan</PageTitle>
+
+@* Monitoring redesign (2026-12-23): the Workplan = the tracker, the dashboard money and the indicators in one page with three lenses
+   (Timeline, Money, Indicators). The project and quarter come from the Monitoring bar. Layout: one card per area, see "page cards" in app.css. *@
+<section class="pg-card pg-titlebar">
+    <div class="pg-card-head">
+        <div class="pg-card-title">
+            <PageHeading Icon="PageIcons.ActivityTracker" Class="mb-0">Workplan <span class="trk-ar" lang="ar" dir="rtl">خطة العمل ومتابعة الأنشطة</span></PageHeading>
+            <div class="pg-card-desc">
+                Each project's budget lines as a tree of outputs, activities and sub-activities, with the money used and how far the requests,
+                orders, receipts and payments on each line got. The stage is read from the documents; this page is for reporting only and never
+                changes the accounts, the budget or a document.
+            </div>
+        </div>
+    </div>
+    @if (!_schemaMissing)
+    {
+        <MonitoringBar Page="workplan" Projects="_projects" ProjectId="_projectId" ProjectIdChanged="OnProjectChanged" FromAddress="@(ProjectFromQuery is not null)"
+                       ShowQuarter="true" Year="_year" Quarter="_quarter" QuarterChanged="OnQuarterChanged" />
+        @if (_data is not null && ActivityTrackingService.HasEnded(_data.Project))
+        {
+            <MudAlert Severity="Severity.Warning" Class="mt-3" Dense="true">
+                Project ended on @_data.Project.EndDate?.ToString("dd MMM yyyy"). Its tracking is kept for reports and opens read only.
+                <span lang="ar" dir="rtl" style="display:block;">انتهى المشروع بتاريخ @_data.Project.EndDate?.ToString("yyyy-MM-dd"). تبقى بياناته للتقارير للعرض فقط.</span>
+            </MudAlert>
+        }
+    }
+</section>
+
+@if (_schemaMissing)
+{
+    <MudAlert Severity="Severity.Error" Class="mb-2">
+        The database needs @string.Join(" and ", _schemaScripts) (Database\upgrade_scripts) before this page can open.
+        <span lang="ar" dir="rtl" style="display:block;">تحتاج هذه الصفحة إلى تشغيل سكربتات الترقية المذكورة على قاعدة البيانات.</span>
+    </MudAlert>
+    return;
+}
+
+@if (_loading)
+{
+    <MudProgressLinear Indeterminate="true" />
+}
+else if (_scope.NoTeam || _noAccess)
+{
+    <ProjectAccessNote NoTeam="_scope.NoTeam" NoAccess="_noAccess" />
+}
+else if (_data is null)
+{
+    <MudAlert Severity="Severity.Info" Class="mb-2">
+        Choose a project above to see the tracking of its budget lines.
+        <span lang="ar" dir="rtl" style="display:block;">اختر مشروعاً من القائمة أعلاه لعرض متابعة بنود موازنته.</span>
+    </MudAlert>
+}
+else
+{
+    var shown = _data.Lines.Where(Matches).ToList();
+    var tree = ActivityTrackingService.BuildTree(shown);
+    ActivityTrackingService.AddGroupFollowers(tree, _data);
+    tree.MarkGroupIssues(_data.Issues);
+    var rows = Flatten(tree);
+
+    @* summary tiles: the lines shown *@
+    <section class="pg-card">
+        <div class="pg-card-head">
+            <div class="pg-card-title">
+                <h2>Summary <span class="pg-count" title="Lines shown">@tree.LineCount line@(tree.LineCount == 1 ? "" : "s")</span></h2>
+                <div class="pg-card-desc">The budget lines shown with the filters below. Click a stage or a status to show only those lines.</div>
+            </div>
+        </div>
+    <div class="trk-tiles">
+        <div class="trk-tile">
+            <div class="cap">Approved</div>
+            @foreach (var (cur, m) in tree.Totals.OrderBy(t => t.Key))
+            {
+                <div class="big">@cur @m.Approved.ToString("N2")</div>
+            }
+            @if (tree.Totals.Count == 0) { <div class="big">0.00</div> }
+        </div>
+        <div class="trk-tile">
+            <div class="cap">Committed + spent</div>
+            @foreach (var (cur, m) in tree.Totals.OrderBy(t => t.Key))
+            {
+                <div class="big">@cur @m.Used.ToString("N2") <span class="pct">@Percent(m.Burn)</span></div>
+                <div class="trk-burn wide"><div class="@BurnCss(m.Burn)" style="width:@BarWidth(m.Burn)"></div></div>
+            }
+        </div>
+        <div class="trk-tile">
+            <div class="cap">% done (@tree.DoneHow)</div>
+            @if (tree.DonePercent is decimal done)
+            {
+                <DoneBar Percent="done" Unreviewed="tree.DoneUnreviewed" Wide="true" />
+                <div class="cap">@tree.Measured of @tree.DoneBase @(tree.DoneFromNonBudget ? "" : "budget ")line@(tree.DoneBase == 1 ? "" : "s") give a % (a target with achieved, or a typed %)</div>
+            }
+            else
+            {
+                <div class="cap">No line gives a % done yet: set a target and the achieved quantity, or type a % on the Status tab of a line.</div>
+            }
+            @if (tree.NonBudget > 0 && !tree.DoneFromNonBudget)
+            {
+                <div class="cap" title="Lines without a budget line are not averaged into the budget-weighted %">Apart: @tree.NonBudgetText</div>
+            }
+        </div>
+        <div class="trk-tile">
+            <div class="cap">Lines by stage (@tree.LineCount)</div>
+            <div class="trk-stage-list">
+                @foreach (var s in TrackStages.All.Where(s => tree.Stages.ContainsKey(s)))
+                {
+                    <button type="button" class="@TrackStages.Css(s) click" title="Show only these lines" @onclick="() => _stage = s.ToString()">@TrackStages.Label(s): @tree.Stages[s]</button>
+                }
+                @if (shown.Count(l => l.IsTracked) is var noBudget and > 0)
+                {
+                    <button type="button" class="trk-st nobudget click" title="Tracked lines: no budget line, no procurement stage" @onclick="() => _stage = NoBudgetFilter">No budget: @noBudget</button>
+                }
+            </div>
+        </div>
+        <div class="trk-tile">
+            <div class="cap">Lines by status</div>
+            <div class="trk-stage-list">
+                @foreach (var s in ActivityStatuses.All.Where(s => tree.Statuses.ContainsKey(s)))
+                {
+                    <button type="button" class="@ActivityStatuses.Css(s) click" title="Show only these lines" @onclick="() => _statusFilter = s.ToString()">@ActivityStatuses.Label(s): @tree.Statuses[s]</button>
+                }
+            </div>
+            @if (_data.Lines.Count(l => l.AtRisk) is var risky and > 0)
+            {
+                <button type="button" class="act-risk click" @onclick="() => _statusFilter = AtRiskFilter">@risky at risk</button>
+            }
+        </div>
+        <div class="trk-tile">
+            <div class="cap">Open issues</div>
+            <div class="big"><a class="act-link" href="/monitoring/issues?project=@_data.Project.ProjectId">@_data.Issues.Count</a></div>
+            <div class="trk-stage-list">
+                @if (_data.Issues.Count(i => IssueTexts.IsSerious(i.Severity)) is var serious and > 0) { <span class="iss-sev high">@serious high or critical</span> }
+                @if (_data.Issues.Count(i => i.Overdue) is var late and > 0) { <span class="iss-sev critical">@late overdue</span> }
+            </div>
+        </div>
+        <div class="trk-tile">
+            <div class="cap">Lines without template</div>
+            <div class="big">@_data.Lines.Count(l => !l.IsTracked && l.Template is null)</div>
+            @if (_data.Lines.Count(l => l.TemplateMissing) is var missing and > 0)
+            {
+                <button type="button" class="trk-flag click" @onclick="() => _stage = NoTemplateFilter">@missing with documents: template not set</button>
+            }
+        </div>
+    </div>
+    </section>
+
+    <section class="pg-card mon-toolbar">
+        <div class="mon-toolbar-row">
+            <div class="mon-lens" role="group" aria-label="Lens">
+                <button type="button" class="@(_view == TimelineView ? "on" : "")" @onclick="() => _view = TimelineView">Timeline <span class="trk-ar" lang="ar" dir="rtl">الجدول الزمني</span></button>
+                <button type="button" class="@(_view == MoneyView ? "on" : "")" @onclick="() => _view = MoneyView">Money <span class="trk-ar" lang="ar" dir="rtl">المال والمستندات</span></button>
+                <button type="button" class="@(_view == IndicatorsView ? "on" : "")" @onclick="() => _view = IndicatorsView">Indicators <span class="trk-ar" lang="ar" dir="rtl">المؤشرات</span></button>
+            </div>
+            <MudTextField @bind-Value="_search" Placeholder="Search code or description" Immediate="true" Style="max-width:240px;" Margin="Margin.Dense"
+                          Adornment="Adornment.Start" AdornmentIcon="@Icons.Material.Filled.Search" AdornmentColor="Color.Primary" />
+            <div class="mon-chips" role="group" aria-label="Quick filters">
+                @foreach (var (key, label, ar) in Chips)
+                {
+                    <button type="button" class="mon-chip @(_chip == key ? "on" : "")" aria-pressed="@(_chip == key ? "true" : "false")" @onclick="() => _chip = key">@label <span class="trk-ar" lang="ar" dir="rtl">@ar</span></button>
+                }
+            </div>
+            <MudSpacer />
+            @if (_view == TimelineView && _data.Lines.Any(l => MayPlanLine(l)))
+            {
+                <label class="mon-switch" title="On: a click on a week cell plans or unplans that week. Off: a click opens the Plan tab of the line.">
+                    <input type="checkbox" checked="@_planMode" @onchange="e => _planMode = e.Value is true" /> Plan mode <span class="trk-ar" lang="ar" dir="rtl">وضع التخطيط</span>
+                </label>
+            }
+            <MudButton Size="Size.Small" Variant="Variant.Text" StartIcon="@Icons.Material.Filled.BookmarkBorder" OnClick="SaveViewAsync" title="Remember this lens and quick filter in this browser">Save view</MudButton>
+        </div>
+    </section>
+
+    <section class="pg-card">
+        <div class="pg-card-head">
+            <div class="pg-card-title">
+                <h2>Filters</h2>
+                <div class="pg-card-desc">Narrow the lines by output, follower, procurement stage, status or text.</div>
+            </div>
+        </div>
+        <div class="d-flex align-center flex-wrap" style="gap:12px;">
+            <MudSelect T="string" @bind-Value="_group" Label="Output (budget group)" Style="min-width:200px; max-width:280px;">
+                <MudSelectItem T="string" Value="@("")">All</MudSelectItem>
+                @foreach (var g in _groups)
+                {
+                    <MudSelectItem T="string" Value="@(g.Length == 0 ? NoGroupFilter : g)">@(g.Length == 0 ? "(no group)" : g)</MudSelectItem>
+                }
+            </MudSelect>
+            <MudSelect T="int" @bind-Value="_followedBy" Label="Followed by" Style="min-width:170px; max-width:240px;">
+                <MudSelectItem T="int" Value="0">Anyone or nobody</MudSelectItem>
+                <MudSelectItem T="int" Value="-1">Nobody</MudSelectItem>
+                @foreach (var m in FollowerChoices())
+                {
+                    <MudSelectItem T="int" Value="@m.UserId">@m.Name</MudSelectItem>
+                }
+            </MudSelect>
+            <MudSelect T="string" @bind-Value="_stage" Label="Procurement stage" Style="min-width:170px; max-width:220px;">
+                <MudSelectItem T="string" Value="@("")">All stages</MudSelectItem>
+                @foreach (var s in TrackStages.All)
+                {
+                    <MudSelectItem T="string" Value="@s.ToString()">@TrackStages.Label(s)</MudSelectItem>
+                }
+                <MudSelectItem T="string" Value="@NoTemplateFilter">Template not set</MudSelectItem>
+                <MudSelectItem T="string" Value="@NoBudgetFilter">No budget (tracked lines)</MudSelectItem>
+            </MudSelect>
+            <MudSelect T="string" @bind-Value="_statusFilter" Label="Status" Style="min-width:160px; max-width:220px;">
+                <MudSelectItem T="string" Value="@("")">All statuses</MudSelectItem>
+                @foreach (var s in ActivityStatuses.All)
+                {
+                    <MudSelectItem T="string" Value="@s.ToString()">@ActivityStatuses.Label(s)</MudSelectItem>
+                }
+                <MudSelectItem T="string" Value="@AtRiskFilter">At risk</MudSelectItem>
+            </MudSelect>
+            <MudCheckBox T="bool" @bind-Value="_mine" Label="Only activities I follow" Color="Color.Primary" />
+            <MudCheckBox T="bool" @bind-Value="_showInd" Label="Show indicators" Color="Color.Primary" />
+        </div>
+    </section>
+
+    @if (_canEdit && SelectionCount > 0)
+    {
+        <MudPaper Class="pa-2 mb-2 trk-bulk" Elevation="2">
+            <div class="d-flex align-center flex-wrap" style="gap:10px;">
+                <MudText Typo="Typo.body2"><b>@SelectedLineIds().Count line(s)</b> chosen@(_selGroups.Count > 0 ? $", {_selGroups.Count} group(s)" : "")</MudText>
+                @if (_canSetTemplate)
+                {
+                    <MudSelect T="int" @bind-Value="_bulkTemplate" Label="Template" Dense="true" Style="min-width:200px; max-width:240px;">
+                        <MudSelectItem T="int" Value="0">(no template)</MudSelectItem>
+                        @foreach (var t in _data.Templates.Where(t => t.IsActive))
+                        {
+                            <MudSelectItem T="int" Value="@t.TemplateId">@t.TemplateName</MudSelectItem>
+                        }
+                    </MudSelect>
+                    <MudButton Variant="Variant.Outlined" Color="Color.Primary" OnClick="ApplyTemplateAsync" Disabled="_busy">Set template</MudButton>
+                }
+                <MudSelect T="int" @bind-Value="_bulkFollower" Label="Team member" Dense="true" Style="min-width:200px; max-width:240px;">
+                    @foreach (var m in _data.Team)
+                    {
+                        <MudSelectItem T="int" Value="@m.UserId">@m.Name@(m.TeamRole is { Length: > 0 } r ? $" ({r})" : "")</MudSelectItem>
+                    }
+                </MudSelect>
+                @if (_data.Team.Any(m => m.UserId == CurrentUserId))
+                {
+                    <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="FollowMeAsync" Disabled="_busy">Follow for me</MudButton>
+                }
+                <MudButton Variant="Variant.Outlined" Color="Color.Primary" OnClick="() => FollowAsync(true)" Disabled="@(_busy || _bulkFollower == 0)">Follow</MudButton>
+                <MudButton Variant="Variant.Outlined" OnClick="() => FollowAsync(false)" Disabled="@(_busy || _bulkFollower == 0)">Unfollow</MudButton>
+                <MudSpacer />
+                <MudButton Variant="Variant.Text" OnClick="ClearSelection">Clear</MudButton>
+            </div>
+            @if (_data.Team.Count == 0)
+            {
+                <MudText Typo="Typo.caption">This project has no team yet: add the employees on the <MudLink Href="/project-team">Project team</MudLink> page first.</MudText>
+            }
+        </MudPaper>
+    }
+
+    @if (_view == IndicatorsView)
+    {
+        @IndicatorsLens()
+    }
+    else
+    {
+    var weeks = ActivityStatuses.QuarterWeeks(_year, _quarter);
+    var thisWeek = ActivityStatuses.WeekOf(Today);
+    var cols = ColumnCount(weeks.Count);
+    var lead = _canEdit ? 4 : 3;   // the columns of the Activity group (choose, code, activity, followed by)
+    <section class="pg-card pg-card-table">
+        <div class="pg-card-head">
+            <div class="pg-card-title">
+                <h2>Lines <span class="pg-count">@tree.LineCount</span></h2>
+                <div class="pg-card-desc">
+                    @(_view == TimelineView ? $"Outputs, activities and lines with their planned and done weeks in Q{_quarter} {_year}." : "Outputs, activities and lines with their money and procurement documents.")
+                    Click a code or a name to open its plan, reports, notes and status.
+                </div>
+            </div>
+            <div class="pg-card-actions">
+                @if (_data.MayAddLines && !_adding)
+                {
+                    <MudButton Size="Size.Small" Variant="Variant.Outlined" Color="Color.Primary" StartIcon="@Icons.Material.Filled.Add" OnClick="StartAddAsync">Add tracked line</MudButton>
+                }
+                <MudButton Size="Size.Small" Variant="Variant.Text" StartIcon="@Icons.Material.Filled.UnfoldMore" OnClick="() => ExpandAll(tree)">Expand all</MudButton>
+                <MudButton Size="Size.Small" Variant="Variant.Text" StartIcon="@Icons.Material.Filled.UnfoldLess" OnClick="() => _expanded.Clear()">Collapse all</MudButton>
+            </div>
+        </div>
+    @if (_adding)
+    {
+        <TrackedLineForm ProjectId="_projectId" UserId="CurrentUserId" BudgetLines="@_data.Lines.Where(x => !x.IsTracked).ToList()" Groups="_formGroups" Units="_units"
+                         OnSaved="LineAddedAsync" OnCancel="() => _adding = false" />
+    }
+    <div class="sheet-wrap">
+        <table class="sheet trk">
+            <thead>
+                @* the column groups: Activity | Status | Timeline, or Activity | Status | Money | Procurement *@
+                <tr class="grp">
+                    <th colspan="@lead">Activity</th>
+                    <th class="gs">Status</th>
+                    @if (_view == TimelineView)
+                    {
+                        <th class="gs" colspan="@weeks.Count">Timeline · Q@_quarter @_year (weeks Sunday to Thursday)</th>
+                    }
+                    else
+                    {
+                        <th class="gs" colspan="5">Money</th>
+                        <th class="gs" colspan="2">Procurement</th>
+                    }
+                </tr>
+                <tr class="cols">
+                    @if (_canEdit) { <th style="width:30px;"></th> }
+                    <th style="min-width:130px;">Code</th>
+                    <th style="min-width:260px;">Activity</th>
+                    <th style="min-width:120px;">Followed by</th>
+                    <th class="gs" style="min-width:130px;">Status</th>
+                    @if (_view == TimelineView)
+                    {
+                        @foreach (var w in weeks)
+                        {
+                            <th class="act-wk-h @(w == weeks[0] ? "gs" : "") @(w == thisWeek ? "now" : "")" title="Week of @w.ToString("dd MMM yyyy") (Sunday to Thursday)">@w.ToString("dd")<br />@w.ToString("MMM")</th>
+                        }
+                    }
+                    else
+                    {
+                        <th class="gs" style="min-width:50px;">Cur.</th>
+                        <th class="num" style="min-width:110px;">Approved</th>
+                        <th class="num" style="min-width:110px;">Committed</th>
+                        <th class="num" style="min-width:110px;">Spent</th>
+                        <th style="min-width:120px;">Burn</th>
+                        <th class="gs" style="min-width:200px;">Procurement and payment</th>
+                        <th style="width:60px;">Docs</th>
+                    }
+                </tr>
+            </thead>
+            <tbody>
+                @foreach (var row in rows)
+                {
+                    if (row.Node is { } n)
+                    {
+                        var single = n.Totals.Count == 1 ? n.Totals.First() : (KeyValuePair<string, TrackerMoney>?)null;
+                        <tr @key="n.Key" class="trk-node lvl@(row.Depth) @(_panelNode == n.Key ? "act-sel" : "")">
+                            @if (_canEdit)
+                            {
+                                <td class="txt"><input type="checkbox" checked="@(_selGroups.ContainsKey(n.Key) || InSelectedGroup(n))" disabled="@InSelectedGroup(n)" @onchange="e => ToggleGroup(n, e)" aria-label="Choose this group" /></td>
+                            }
+                            <td class="txt" colspan="2">
+                                <button type="button" class="trk-toggle" style="padding-left:@(row.Depth * 18)px" @onclick="() => Toggle(n)">
+                                    <MudIcon Icon="@(IsOpen(n) ? Icons.Material.Filled.ExpandMore : Icons.Material.Filled.ChevronRight)" Size="Size.Small" />
+                                    <span class="lvl-name">@n.LevelName</span> @n.Title
+                                    <span class="cnt">@n.LineCount line@(n.LineCount == 1 ? "" : "s")</span>
+                                </button>
+                                @if (n.GroupIssues > 0) { <span class="act-iss small" title="Open issues on this group">@n.GroupIssues issue@(n.GroupIssues == 1 ? "" : "s")</span> }
+                                @if (n.CriticalIssue) { <span class="act-risk small" title="A critical issue is open on this group or a line below it">Critical issue</span> }
+                                <button type="button" class="act-open" title="Status and notes of this group" @onclick="() => OpenGroup(n)">
+                                    <MudIcon Icon="@Icons.Material.Filled.ChatBubbleOutline" Size="Size.Small" />
+                                </button>
+                            </td>
+                            <td class="txt">@Names(n.Followers)</td>
+                            <td class="txt gs">
+                                <span class="@ActivityStatuses.Css(n.Status)" title="@ActivityStatuses.LabelAr(n.Status)">@ActivityStatuses.Label(n.Status)</span>
+                                @if (n.DonePercent is decimal nd) { <span title="% done, @n.DoneHow"><DoneBar Percent="nd" Unreviewed="n.DoneUnreviewed" /></span> }
+                                @if (n.NonBudget > 0 && !n.DoneFromNonBudget) { <div class="cap" title="Not averaged into the group's budget-weighted %">@n.NonBudgetText</div> }
+                                <div class="act-share small" title="@ShareTitle(n)">
+                                    @foreach (var (s, share) in n.StatusShare.OrderBy(x => x.Key))
+                                    {
+                                        <div class="@ActivityStatuses.Css(s)" style="width:@Pct(share)" title="@ActivityStatuses.Label(s): @share.ToString("P0")"></div>
+                                    }
+                                </div>
+                            </td>
+                            @if (_view == TimelineView)
+                            {
+                                var nodeLines = n.AllLines().ToList();
+                                @foreach (var w in weeks)
+                                {
+                                    var planned = nodeLines.Count(l => l.Plan.ContainsKey(w));
+                                    <td class="act-wk node @(w == weeks[0] ? "gs" : "") @(w == thisWeek ? "now" : "")" title="@planned line(s) planned in the week of @w.ToString("dd MMM")">@(planned > 0 ? planned : "")</td>
+                                }
+                            }
+                            else
+                            {
+                                <td class="txt gs">@(single?.Key ?? (n.Totals.Count > 1 ? "mixed" : ""))</td>
+                                <td class="num">@MoneyCell(n, m => m.Approved)</td>
+                                <td class="num">@MoneyCell(n, m => m.Committed)</td>
+                                <td class="num">@MoneyCell(n, m => m.Spent)</td>
+                                <td class="txt">
+                                    @if (single is { } one)
+                                    {
+                                        <div class="trk-burn"><div class="@BurnCss(one.Value.Burn)" style="width:@BarWidth(one.Value.Burn)"></div></div>
+                                        <span class="pct">@Percent(one.Value.Burn)</span>
+                                    }
+                                </td>
+                                <td class="txt gs">
+                                    <div class="trk-stage-list">
+                                        @foreach (var s in TrackStages.All.Where(s => n.Stages.ContainsKey(s)))
+                                        {
+                                            <span class="@TrackStages.Css(s) small" title="@TrackStages.Label(s)">@n.Stages[s]</span>
+                                        }
+                                        @if (n.NoTemplate > 0) { <span class="trk-flag small" title="Lines with documents but no template">@n.NoTemplate no template</span> }
+                                    </div>
+                                </td>
+                                <td></td>
+                            }
+                        </tr>
+                    }
+                    else if (row.Line is { } l)
+                    {
+                        <tr @key="l.LineKey" class="trk-line @(l.IsTracked ? "tracked" : "") @(_panelLine == l.LineKey ? "act-sel" : "")">
+                            @if (_canEdit)
+                            {
+                                <td class="txt"><input type="checkbox" checked="@(_selLines.Contains(l.LineKey) || InSelectedGroup(l))" disabled="@InSelectedGroup(l)"
+                                                       @onchange="e => ToggleLine(l, e)" aria-label="Choose this line" /></td>
+                            }
+                            <td class="txt"><button type="button" class="act-link" style="margin-left:@(row.Depth * 18 + 20)px" title="Open the plan, reports, notes and status of this line" @onclick="() => OpenLine(l)">@l.Code</button></td>
+                            <td class="txt">
+                                <button type="button" class="act-link title" @onclick="() => OpenLine(l)">@l.Title</button>
+                                <div class="trk-chips">
+                                    @if (l.IsTracked)
+                                    {
+                                        <span class="trk-st nobudget small" title="A tracked line: no budget line of its own, no money and no procurement stage">No budget</span>
+                                        @if (l.LinkedCode is { } linkedCode)
+                                        {
+                                            <span class="trk-tmpl muted" title="Points at this budget line for reference: its money is shown, never added up again">Linked to @linkedCode</span>
+                                        }
+                                    }
+                                    else if (l.Template is { } t)
+                                    {
+                                        <span class="trk-tmpl">@t.TemplateName</span>
+                                        <span class="@TrackCss(t.UsesProcurement)" title="@TrackTitle("Procurement", t.UsesProcurement)">Proc</span>
+                                        <span class="@TrackCss(t.UsesPayment)" title="@TrackTitle("Payment", t.UsesPayment)">Pay</span>
+                                        <span class="@TrackCss(t.UsesStock)" title="@TrackTitle("Stock", t.UsesStock)">Stock</span>
+                                        <span class="@TrackCss(t.UsesLogistics)" title="@TrackTitle("Logistics", t.UsesLogistics)">Log</span>
+                                    }
+                                    else if (l.TemplateMissing)
+                                    {
+                                        <span class="trk-flag small" title="Documents were made on this line but its template is not set">Template not set</span>
+                                    }
+                                    else
+                                    {
+                                        <span class="trk-tmpl muted">No template</span>
+                                    }
+                                    @if (l.Target is decimal target)
+                                    {
+                                        <span class="trk-tmpl muted">Target @target.ToString("0.###") @l.Unit@(l.Achieved is decimal a ? $" · done {a:0.###}" : "")</span>
+                                    }
+                                    @if (l.OpenIssues > 0)
+                                    {
+                                        <span class="act-iss small" title="Open issues on this line">@l.OpenIssues open issue@(l.OpenIssues == 1 ? "" : "s")</span>
+                                    }
+                                    @if (l.NoteCount > 0)
+                                    {
+                                        <span class="trk-tmpl muted" title="Notes on this line">@l.NoteCount note@(l.NoteCount == 1 ? "" : "s")</span>
+                                    }
+                                </div>
+                            </td>
+                            <td class="txt">
+                                @foreach (var f in l.Followers)
+                                {
+                                    <div title="@(f.Through is null ? "Follows this line" : $"Follows the group {f.Through}")">@f.Name@(f.Through is null ? "" : " *")</div>
+                                }
+                            </td>
+                            <td class="txt gs">
+                                <span class="@ActivityStatuses.Css(l.Status)" title="@(l.Override is null ? "Proposed: " + l.ProposedWhy : "Set by a user" + (l.Tracking?.StatusReason is { Length: > 0 } r ? ": " + r : ""))">@ActivityStatuses.Label(l.Status)@(l.Override is null ? "" : " ✎")</span>
+                                @if (l.AtRisk) { <span class="act-risk small" title="@RiskTitle(l)">At risk</span> }
+                                @if (l.DonePercent is decimal ld) { <DoneBar Percent="ld" Unreviewed="l.DoneUnreviewed" /> }
+                            </td>
+                            @if (_view == TimelineView)
+                            {
+                                @foreach (var w in weeks)
+                                {
+                                    var cell = ActivityStatuses.Cell(l, w, Today);
+                                    var marks = Markers(l, w);
+                                    <td class="act-wk click @cell.ToString().ToLowerInvariant() @(w == weeks[0] ? "gs" : "") @(w == thisWeek ? "now" : "") @(_planMode && MayPlanLine(l) ? "plan-mode" : "")" title="@CellTitle(l, w, cell, marks)"
+                                        @onclick="() => WeekClickAsync(l, w)">
+                                        @foreach (var m in marks)
+                                        {
+                                            <span class="act-mk @m.ToLowerInvariant()">@m</span>
+                                        }
+                                    </td>
+                                }
+                            }
+                            else
+                            {
+                                @if (l.IsTracked)
+                                {
+                                    @* a tracked line has no money of its own: the cells stay empty and nothing is added to the totals *@
+                                    <td class="txt gs"></td><td class="num"></td><td class="num"></td><td class="num"></td><td class="txt"></td>
+                                }
+                                else
+                                {
+                                <td class="txt gs">@l.Currency</td>
+                                <td class="num">@l.Approved.ToString("N2")</td>
+                                <td class="num">@l.Committed.ToString("N2")</td>
+                                <td class="num">@l.Spent.ToString("N2")</td>
+                                <td class="txt">
+                                    <div class="trk-burn"><div class="@BurnCss(l.Burn)" style="width:@BarWidth(l.Burn)"></div></div>
+                                    <span class="pct">@Percent(l.Burn)</span>
+                                </td>
+                                }
+                                <td class="txt gs">
+                                    @if (l.IsTracked)
+                                    {
+                                        <span class="trk-st nobudget" title="No budget line: no procurement stage">No budget</span>
+                                        @if (l.LinkedCode is { } lc)
+                                        {
+                                            <span class="cap" title="Read only, for reference: not added to any total">Linked to @lc: @l.LinkedCurrency @l.LinkedApproved.ToString("N2") approved, @((l.LinkedCommitted + l.LinkedSpent).ToString("N2")) used (shown only)</span>
+                                        }
+                                    }
+                                    else if (l.StageNotApplicable)
+                                    {
+                                        <span class="trk-st na" title="The template of this line uses neither procurement nor payment">Not applicable</span>
+                                    }
+                                    else
+                                    {
+                                        <span class="@TrackStages.Css(l.Stage)" title="@TrackStages.LabelAr(l.Stage)">@TrackStages.Label(l.Stage)</span>
+                                        @if (l.Proc.OpenPrEstimate > 0)
+                                        {
+                                            <span class="cap">Approved or submitted requests not yet ordered: @l.Proc.OpenPrEstimate.ToString("N2")</span>
+                                        }
+                                        @if (l.Detail is { Length: > 0 } detail) { <span class="cap">@detail</span> }
+                                    }
+                                </td>
+                                <td class="txt">
+                                    @if (l.HasDocuments)
+                                    {
+                                        <MudIconButton Icon="@Icons.Material.Filled.Description" Size="Size.Small" Color="@(_openDocs.Contains(l.LineKey) ? Color.Primary : Color.Default)"
+                                                       title="Documents on this line" OnClick="() => ToggleDocs(l)" />
+                                    }
+                                </td>
+                            }
+                        </tr>
+                        @if (_view == MoneyView && _openDocs.Contains(l.LineKey))
+                        {
+                            <tr @key="@($"docs-{l.LineKey}")" class="trk-docs">
+                                <td class="txt" colspan="@cols">
+                                    @if (l.Docs.Count == 0)
+                                    {
+                                        <span class="cap">The documents on this line belong to another office or were not sent to you, so they are not listed.</span>
+                                    }
+                                    else
+                                    {
+                                        <table class="trk-doc-table">
+                                            <thead><tr><th>Kind</th><th>Number</th><th>Date</th><th>Status</th><th class="num">Amount (@l.Currency)</th></tr></thead>
+                                            <tbody>
+                                                @foreach (var d in l.Docs)
+                                                {
+                                                    <tr>
+                                                        <td>@KindName(d.Kind)</td>
+                                                        <td><MudLink Href="@d.Href">@d.Number</MudLink></td>
+                                                        <td>@d.Date.ToString("dd MMM yyyy")</td>
+                                                        <td>@d.Status</td>
+                                                        <td class="num">@(d.Amount?.ToString("N2") ?? "")</td>
+                                                    </tr>
+                                                }
+                                            </tbody>
+                                        </table>
+                                    }
+                                </td>
+                            </tr>
+                        }
+                    }
+                    else if (row.Ind is { } ind)
+                    {
+                        var formKey = $"{row.Ctx}-{ind.IndicatorId}";
+                        var mayUpdate = _indRights.May(ind.IndicatorId) && !ActivityTrackingService.HasEnded(_data.Project);
+                        <tr @key="@($"ind-{formKey}")" class="trk-ind">
+                            @if (_canEdit) { <td class="txt"></td> }
+                            <td class="txt">
+                                <span class="ind-code" style="margin-left:@(row.Depth * 18 + 20)px" title="Indicator of @ind.Place.Label">
+                                    <MudIcon Icon="@Icons.Material.Outlined.TrackChanges" Size="Size.Small" /> Indicator
+                                </span>
+                            </td>
+                            <td class="txt">
+                                <span class="ind-name">@ind.Name</span> <span class="cap">(@ind.Unit@(ind.Frequency is { } fq ? ", " + fq.ToLowerInvariant() : ""))</span>
+                                <div class="cap">On @ind.Place.Label@(ind.PlaceTitle.Length > 0 ? ": " + ind.PlaceTitle : "")</div>
+                            </td>
+                            <td class="txt"></td>
+                            <td class="txt gs"><DoneBar Percent="ind.Percent" /></td>
+                            <td class="txt gs ind-figs" colspan="@(cols - lead - 1)">
+                                Baseline @ind.Baseline.ToString("#,##0.##") · target @ind.Target.ToString("#,##0.##") · actual <b>@ind.Actual.ToString("#,##0.##")</b> @ind.Unit
+                                <span class="cap">@(ind.LatestPeriod is { } per ? $"(latest {per})" : "(no entry yet)")</span>
+                                @if (mayUpdate && _indOpen != formKey)
+                                {
+                                    <MudButton Size="Size.Small" Variant="Variant.Outlined" Class="ml-2" OnClick="() => OpenIndicator(formKey, ind)">+ Update</MudButton>
+                                }
+                            </td>
+                        </tr>
+                        @if (_indOpen == formKey)
+                        {
+                            <tr @key="@($"ind-form-{formKey}")" class="trk-ind-form">
+                                <td class="txt" colspan="@cols">
+                                    <div class="d-flex align-center flex-wrap" style="gap:8px; margin-left:@(row.Depth * 18 + 40)px">
+                                        <b>@ind.Name</b>
+                                        <label class="cap">Period <input class="act-in" maxlength="8" value="@_indPeriod" placeholder="@IndicatorLinkService.PeriodHint(ind.Frequency)" title="@IndicatorLinkService.PeriodHint(ind.Frequency)" @onchange="ev => _indPeriod = ev.Value?.ToString() ?? string.Empty" /></label>
+                                        <label class="cap">Achieved in the period (@ind.Unit) <input type="number" min="0" step="0.01" class="act-in num" value="@(_indValue?.ToString(System.Globalization.CultureInfo.InvariantCulture))"
+                                                                                                      @onchange="ev => _indValue = decimal.TryParse(ev.Value?.ToString(), System.Globalization.NumberStyles.Number, System.Globalization.CultureInfo.InvariantCulture, out var v) ? v : null" /></label>
+                                        <input type="text" class="act-in" style="min-width:220px;" maxlength="@IndicatorLinkService.MaxNotesLength" placeholder="Notes / evidence (optional)" value="@_indNotes"
+                                               @onchange="ev => _indNotes = ev.Value?.ToString() ?? string.Empty" aria-label="Notes" />
+                                        <MudButton Size="Size.Small" Variant="Variant.Filled" Color="Color.Primary" Disabled="_busy" OnClick="() => SaveIndicatorAsync(ind)">Save</MudButton>
+                                        <MudButton Size="Size.Small" Variant="Variant.Text" OnClick="() => _indOpen = null">Cancel</MudButton>
+                                    </div>
+                                    <div class="cap" style="margin-left:@(row.Depth * 18 + 40)px">Enter only what was achieved in this period: the entries are added together.</div>
+                                </td>
+                            </tr>
+                        }
+                    }
+                    else if (row.Heading is { } heading)
+                    {
+                        <tr @key="@($"head-{row.Ctx}")" class="trk-ind-head @(row.Depth == 0 ? "top" : "")">
+                            <td class="txt" colspan="@cols">
+                                @if (row.Depth == 0)
+                                {
+                                    <MudIcon Icon="@Icons.Material.Outlined.TrackChanges" Size="Size.Small" /> <b>@heading</b>
+                                    <span class="cap">Indicators of the whole project, on no line or group.</span>
+                                }
+                                else
+                                {
+                                    <span style="margin-left:18px">@heading</span>
+                                }
+                            </td>
+                        </tr>
+                    }
+                }
+                @if (rows.Count == 0)
+                {
+                    <tr><td class="txt" colspan="@cols">No lines match.</td></tr>
+                }
+            </tbody>
+        </table>
+    </div>
+    </section>
+
+    <section class="pg-card">
+        <div class="pg-card-head">
+            <div class="pg-card-title">
+                <h2>Legend</h2>
+                <div class="pg-card-desc">@(_view == TimelineView ? "What the colours of the weeks mean." : "The procurement and payment stages.")</div>
+            </div>
+        </div>
+        @if (_view == TimelineView)
+        {
+            <div class="trk-legend mb-2">
+                <span class="act-wk-key planned">Planned</span>
+                <span class="act-wk-key doneontime">Done</span>
+                <span class="act-wk-key donelate">Done late</span>
+                <span class="act-wk-key missed">Nothing done</span>
+                <span class="act-wk-key unplanned">Not planned, done</span>
+                <span class="act-wk-key ghost">Baseline moved</span>
+            </div>
+        }
+        else
+        {
+            <div class="trk-legend mb-2">
+                @foreach (var s in new[] { TrackStage.None, TrackStage.PrApproved, TrackStage.PoIssued, TrackStage.PaymentInProcess, TrackStage.Paid })
+                {
+                    <span class="@TrackStages.Css(s)">@LegendLabel(s)</span>
+                }
+            </div>
+        }
+    <MudText Typo="Typo.caption" Style="display:block;">
+        * follows through a group. Committed and spent come from the budget lines (the approval workflow keeps them), in the line's currency.
+        "No budget" lines are tracked lines: they have no money and no procurement stage, and a linked budget line's money is shown for reference only (never added up again).
+        Burn = (committed + spent) / approved. Counts of documents include every office; the document lists show only what you may open.
+        The status is proposed from the plan, the documents and the reviewed reports; ✎ = set by a user (it stays until cleared).
+        Weeks run Sunday to Thursday. A week counts as done when a document of any office is dated in it or a report gives progress for it.
+        Markers show the documents you may open, in the week of their date.
+    </MudText>
+    </section>
+    }
+
+    var panelLine = _panelLine is int pl ? _data.Lines.FirstOrDefault(x => x.LineKey == pl) : null;
+    var fullTree = _panelNode is not null && panelLine is null ? ActivityTrackingService.BuildTree(_data.Lines) : null;
+    fullTree?.MarkGroupIssues(_data.Issues);
+    var panelNode = _panelNode is { } pk && fullTree is not null ? FindNode(fullTree, pk) : null;
+    if (panelLine is not null || panelNode is not null)
+    {
+        <ActivityPanel Data="_data" Line="panelLine" Node="panelNode" CanEdit="_canEdit" CanNote="_canNote" UserId="CurrentUserId" StartTab="@_panelTab"
+                       Year="_year" Quarter="_quarter" OnChanged="() => LoadAsync()" OnClose="ClosePanel" />
+    }
+}
+
+@code {
+    private static string RiskTitle(TrackerLine l) =>
+        string.Join(" and ", new[] { l.SeriousIssue ? "An open High or Critical issue" : "", l.UserAtRisk ? "Flagged by a user" : "" }.Where(s => s.Length > 0));
+
+    private const string NoTemplateFilter = "no-template";
+    private const string NoBudgetFilter = "no-budget";
+    private const string AtRiskFilter = "at-risk";
+    private const string TimelineView = "timeline", MoneyView = "money", IndicatorsView = "indicators";
+    /// <summary>The group filter value for lines without a budget group ("" means all groups).</summary>
+    private const string NoGroupFilter = "\u0001none";
+
+    /// <summary>One row of the table: a group or a budget line, with its depth in the tree.</summary>
+    /// <summary>An indicator row (Ind, under its line or group: Ctx says which) or a heading of the "Not linked to budget" part (Heading).</summary>
+    private sealed record Row(TrackerNode? Node, TrackerLine? Line, int Depth, LinkedIndicator? Ind = null, string? Heading = null, string Ctx = "");
+
+    private List<Project> _projects = new();
+    private int _projectId;
+    private ProjectScopeInfo _scope = ProjectScopeInfo.None;
+    /// <summary>The address asked for a project whose team the user is not on (alter_34).</summary>
+    private bool _noAccess;
+    private TrackerData? _data;
+    private List<string> _groups = new();
+    private bool _loading;
+    private bool _busy;
+    private bool _schemaMissing;
+    private List<string> _schemaScripts = new();
+    private bool _mayEditPage;
+    private bool _mainOffice;
+    /// <summary>Bulk actions: Edit on the page, and the project has not ended.</summary>
+    private bool _canEdit => _mayEditPage && _data is not null && !ActivityTrackingService.HasEnded(_data.Project);
+    /// <summary>Templates are shared setup, like the budget: also the main office.</summary>
+    private bool _canSetTemplate => _canEdit && _mainOffice;
+    /// <summary>Notes: a member of the project team or whoever may edit the tracker, and the project has not ended.</summary>
+    private bool _canNote => _data is not null && !ActivityTrackingService.HasEnded(_data.Project) && (_data.OnTeam || _mayEditPage);
+
+    // timeline and side panel
+    private string _view = TimelineView;
+    private int _year = DateTime.Today.Year;
+    private int _quarter = (DateTime.Today.Month - 1) / 3 + 1;
+    private int? _panelLine;
+    private string? _panelNode;
+    /// <summary>The tab the side panel opens on ("Plan" after a click on a week cell).</summary>
+    private string? _panelTab;
+    private static DateOnly Today => DateOnly.FromDateTime(DateTime.Today);
+
+    // filters
+    private string _group = "";
+    private int _followedBy;
+    private string _stage = "";
+    private string _statusFilter = "";
+    private string _search = "";
+    private bool _mine;
+    /// <summary>Show the LogFrame indicators under the lines and groups they are linked to, and the ones not linked at the end.</summary>
+    private bool _showInd = true;
+
+    // indicator rows: who may update which, and the open "+ Update" form (by row)
+    private IndicatorRights _indRights = IndicatorRights.None;
+    private string? _indOpen;
+    private string _indPeriod = "", _indNotes = "";
+    private decimal? _indValue;
+
+    // tree and selection
+    private readonly HashSet<string> _expanded = new();
+    private readonly HashSet<int> _openDocs = new();
+    private readonly HashSet<int> _selLines = new();
+    private readonly Dictionary<string, GroupPath> _selGroups = new();
+    private int _bulkTemplate;
+    private int _bulkFollower;
+
+    // alter_35: the "Add tracked line" form
+    private bool _adding;
+    private List<GroupPath> _formGroups = new();
+    private List<UnitOfMeasure> _units = new();
+
+    /// <summary>A link such as /activity-tracker?project=3 opens that project straight away.</summary>
+    [SupplyParameterFromQuery(Name = "project")] public int? ProjectFromQuery { get; set; }
+    /// <summary>/monitoring/workplan?line=K opens that line (the Hub links); ?lens=money or indicators opens that lens.</summary>
+    [SupplyParameterFromQuery(Name = "line")] public int? LineFromQuery { get; set; }
+    [SupplyParameterFromQuery(Name = "lens")] public string? LensFromQuery { get; set; }
+
+    protected override async Task OnPageInitializedAsync()
+    {
+        // alter_35 changed the tracking tables (tracked lines): the page needs it, and the scripts before it
+        _schemaScripts = Schema.Missing.Where(s => new[] { "alter_28", "alter_29", "alter_30", "alter_33", "alter_34", "alter_35" }
+            .Any(a => s.Contains(a, StringComparison.OrdinalIgnoreCase))).ToList();
+        _schemaMissing = _schemaScripts.Count > 0;
+        if (_schemaMissing) return;
+        _mayEditPage = MayEdit(AppPages.ActivityTracker);
+        _mainOffice = await InMainOfficeAsync();
+        await Issues.EscalateOverdueAsync();   // issues past their due date go up one level, or (escalation off, alter_39) their holder is reminded; at most every ten minutes
+        _scope = await Scope.ForUserAsync(CurrentUserId);
+        var all = await Data.GetProjectsAsync();
+        _projects = _scope.Filter(all);
+        _noAccess = ProjectFromQuery is int asked && all.Any(p => p.ProjectId == asked) && !_scope.Can(asked);
+        if (_noAccess) return;
+        if (LensFromQuery is TimelineView or MoneyView or IndicatorsView) { _view = LensFromQuery; _lensFromAddress = true; }
+        if (_projects.Any(p => p.ProjectId == ProjectFromQuery)) await OnProjectChanged(ProjectFromQuery!.Value);
+        else if (_projects.Count == 1) await OnProjectChanged(_projects[0].ProjectId);
+        if (_data is not null && LineFromQuery is int line && _data.Lines.Any(l => l.LineKey == line)) { _panelLine = line; _expanded.Clear(); }
+    }
+
+    private async Task OnProjectChanged(int projectId)
+    {
+        if (projectId != 0 && _projects.All(p => p.ProjectId != projectId)) return;   // only the projects of ProjectScope
+        _projectId = projectId;
+        _chip = "";
+        _planMode = false;
+        _group = _stage = _search = _statusFilter = "";
+        _panelLine = null;
+        _panelNode = null;
+        _followedBy = 0;
+        _mine = false;
+        _expanded.Clear();
+        _openDocs.Clear();
+        ClearSelection();
+        await LoadAsync(firstTime: true);
+    }
+
+    private async Task LoadAsync(bool firstTime = false)
+    {
+        if (_projectId == 0) { _data = null; return; }
+        _loading = firstTime;   // a reload after a save keeps the page (and the open side panel) on screen
+        try
+        {
+            _data = await Tracking.LoadAsync(_projectId, CurrentUserId);
+            if (_data is null) return;
+            _indRights = (_data.Indicators.Count > 0 || _data.UnlinkedIndicators.Count > 0) && !ActivityTrackingService.HasEnded(_data.Project)
+                ? await IndicatorLinks.RightsAsync(_projectId, CurrentUserId) : IndicatorRights.None;
+            _groups = _data.Lines.Select(l => l.G1).Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(g => g, StringComparer.OrdinalIgnoreCase).ToList();
+            if (_bulkFollower == 0 || _data.Team.All(m => m.UserId != _bulkFollower))
+                _bulkFollower = _data.Team.Any(m => m.UserId == CurrentUserId) ? CurrentUserId : _data.Team.FirstOrDefault()?.UserId ?? 0;
+            if (firstTime)
+                foreach (var top in ActivityTrackingService.BuildTree(_data.Lines).Children) _expanded.Add(top.Key);   // outputs open, the rest closed
+        }
+        finally { _loading = false; }
+    }
+
+    // ------------------------------------------------------------ Workplan (monitoring redesign 2026-12-23)
+
+    private static readonly (string Key, string Label, string Ar)[] Chips =
+        [("", "All", "الكل"), ("mine", "Mine", "خاصتي"), ("delayed", "Delayed", "متأخرة"), ("risk", "At risk", "معرّضة للخطر")];
+    private string _chip = "";
+    private bool _planMode;
+    private bool _lensFromAddress;
+    private bool _viewRestored;
+
+    private bool ChipMatches(TrackerLine l) => _chip switch
+    {
+        "mine" => l.Followers.Any(f => f.UserId == CurrentUserId),
+        "delayed" => l.Status is ActivityStatus.Delayed or ActivityStatus.DelayedStart,
+        "risk" => l.AtRisk,   // an open High or Critical issue on the line, or flagged by a user
+        _ => true
+    };
+
+    private Task OnQuarterChanged((int Year, int Quarter) q)
+    {
+        _year = q.Year;
+        _quarter = q.Quarter;
+        return Task.CompletedTask;
+    }
+
+    /// <summary>The user may change the plan of the line (the same rule as the Plan tab: Edit, a follower or their supervisor).</summary>
+    private bool MayPlanLine(TrackerLine l) => _data is not null && !ActivityTrackingService.HasEnded(_data.Project) && _data.RightOn(l.LineKey) != LineRight.None;
+
+    private async Task WeekClickAsync(TrackerLine l, DateOnly week)
+    {
+        if (!_planMode || !MayPlanLine(l))
+        {
+            _panelLine = l.LineKey;
+            _panelNode = null;
+            _panelTab = "Plan";
+            return;
+        }
+        if (_busy) return;
+        _busy = true;
+        try
+        {
+            var on = !l.Plan.ContainsKey(week);
+            var weeks = on ? new List<PlanWeekInput> { new(week, null, null, null) } : new List<PlanWeekInput>();
+            var r = await Tracking.SavePlanAsync(_projectId, l.LineKey, week, week, weeks, CurrentUserId);   // the service checks the right again
+            if (!r.Ok) { Snackbar.Add(r.Error!, Severity.Error); return; }
+            Snackbar.Add(on ? $"{l.Code}: week of {week:dd MMM} planned." : $"{l.Code}: week of {week:dd MMM} taken out of the plan.", Severity.Success);
+            await LoadAsync();
+        }
+        finally { _busy = false; }
+    }
+
+    private async Task FollowMeAsync()
+    {
+        _bulkFollower = CurrentUserId;
+        await FollowAsync(true);
+    }
+
+    private async Task SaveViewAsync()
+    {
+        try
+        {
+            await JS.InvokeVoidAsync("erbMon.set", CurrentUserId, "workplan-view", $"{_view}|{_chip}");
+            Snackbar.Add("View saved: this lens and filter open next time.", Severity.Success);
+        }
+        catch (JSException) { Snackbar.Add("This browser keeps no saved views.", Severity.Warning); }
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (_viewRestored || CurrentUserId == 0) return;
+        _viewRestored = true;
+        try
+        {
+            await JS.InvokeAsync<IJSObjectReference>("import", "./js/monitoring.js");
+            var saved = await JS.InvokeAsync<string>("erbMon.get", CurrentUserId, "workplan-view");
+            if (saved.Split('|') is [var lens, var chip])
+            {
+                if (!_lensFromAddress && lens is TimelineView or MoneyView or IndicatorsView) _view = lens;
+                if (Chips.Any(c => c.Key == chip)) _chip = chip;
+                StateHasChanged();
+            }
+        }
+        catch (JSException) { }
+        catch (InvalidOperationException) { }
+    }
+
+    /// <summary>The Indicators lens: every indicator of the project (lines, groups and the whole project) with "+ Update".</summary>
+    private RenderFragment IndicatorsLens() => __builder =>
+    {
+        var list = _data!.Indicators.Where(i => string.IsNullOrWhiteSpace(_search) || i.Name.Contains(_search.Trim(), StringComparison.OrdinalIgnoreCase)
+                                                || i.PlaceCode.Contains(_search.Trim(), StringComparison.OrdinalIgnoreCase)).ToList();
+        <section class="pg-card pg-card-table">
+            <div class="pg-card-head">
+                <div class="pg-card-title">
+                    <h2>Indicators <span class="trk-ar" lang="ar" dir="rtl" style="font-size:.78em; margin-inline-start:.35em;">المؤشرات</span> <span class="pg-count">@list.Count</span></h2>
+                    <div class="pg-card-desc">The indicators of this project's lines (budget and tracked), groups and the whole project: actual (the sum of the entries) against target. Add one in the Indicators tab of a line or group.</div>
+                </div>
+            </div>
+            <div class="sheet-wrap">
+                <table class="sheet">
+                    <thead>
+                        <tr><th>Indicator <span class="trk-ar" lang="ar" dir="rtl">المؤشر</span></th><th>Line or group <span class="trk-ar" lang="ar" dir="rtl">البند أو المجموعة</span></th><th>Frequency <span class="trk-ar" lang="ar" dir="rtl">التكرار</span></th>
+                            <th class="num">Baseline</th><th class="num">Target <span class="trk-ar" lang="ar" dir="rtl">المستهدف</span></th><th class="num">Actual <span class="trk-ar" lang="ar" dir="rtl">الفعلي</span></th>
+                            <th style="min-width:180px;">Progress <span class="trk-ar" lang="ar" dir="rtl">التقدم</span></th><th>Latest</th><th></th></tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var ind in list)
+                        {
+                            var formKey = $"lens-{ind.IndicatorId}";
+                            var mayUpdate = _indRights.May(ind.IndicatorId) && !ActivityTrackingService.HasEnded(_data.Project);
+                            <tr @key="formKey">
+                                <td class="txt"><b>@ind.Name</b> <span class="cap">(@ind.Unit)</span></td>
+                                <td class="txt">@(ind.Place.IsProject ? "Whole project" : ind.PlaceCode + (ind.PlaceTitle.Length > 0 ? ": " + ind.PlaceTitle : ""))</td>
+                                <td class="txt">@(ind.Frequency ?? "")</td>
+                                <td class="num">@ind.Baseline.ToString("#,##0.##")</td>
+                                <td class="num">@ind.Target.ToString("#,##0.##")</td>
+                                <td class="num"><b>@ind.Actual.ToString("#,##0.##")</b></td>
+                                <td class="txt">
+                                    <div class="d-flex align-center" style="gap:8px;">
+                                        <div class="itt-bar" role="progressbar" aria-valuenow="@ind.Percent.ToString(System.Globalization.CultureInfo.InvariantCulture)" aria-valuemin="0" aria-valuemax="100" aria-label="@ind.Name">
+                                            <div class="@(ind.Percent >= 80 ? "ok" : ind.Percent >= 40 ? "mid" : "low")" style="width:@(Math.Clamp(ind.Percent, 0m, 100m).ToString(System.Globalization.CultureInfo.InvariantCulture))%"></div>
+                                        </div>
+                                        <span class="small">@ind.Percent.ToString("0.#")%</span>
+                                    </div>
+                                </td>
+                                <td class="txt">@(ind.LatestPeriod ?? "none")</td>
+                                <td class="txt">
+                                    @if (mayUpdate && _indOpen != formKey)
+                                    {
+                                        <MudButton Size="Size.Small" Variant="Variant.Outlined" OnClick="() => OpenIndicator(formKey, ind)">+ Update</MudButton>
+                                    }
+                                </td>
+                            </tr>
+                            @if (_indOpen == formKey)
+                            {
+                                <tr @key="@($"{formKey}-form")" class="trk-ind-form">
+                                    <td class="txt" colspan="9">
+                                        <div class="d-flex align-center flex-wrap" style="gap:8px;">
+                                            <label class="cap">Period <input class="act-in" maxlength="8" value="@_indPeriod" placeholder="@IndicatorLinkService.PeriodHint(ind.Frequency)" title="@IndicatorLinkService.PeriodHint(ind.Frequency)" @onchange="ev => _indPeriod = ev.Value?.ToString() ?? string.Empty" /></label>
+                                            <label class="cap">Achieved in the period (@ind.Unit) <input type="number" min="0" step="0.01" class="act-in num" value="@(_indValue?.ToString(System.Globalization.CultureInfo.InvariantCulture))"
+                                                                                                          @onchange="ev => _indValue = decimal.TryParse(ev.Value?.ToString(), System.Globalization.NumberStyles.Number, System.Globalization.CultureInfo.InvariantCulture, out var v) ? v : null" /></label>
+                                            <input type="text" class="act-in" style="min-width:220px;" maxlength="@IndicatorLinkService.MaxNotesLength" placeholder="Notes / evidence (optional)" value="@_indNotes"
+                                                   @onchange="ev => _indNotes = ev.Value?.ToString() ?? string.Empty" aria-label="Notes" />
+                                            <MudButton Size="Size.Small" Variant="Variant.Filled" Color="Color.Primary" Disabled="_busy" OnClick="() => SaveIndicatorAsync(ind)">Save</MudButton>
+                                            <MudButton Size="Size.Small" Variant="Variant.Text" OnClick="() => _indOpen = null">Cancel</MudButton>
+                                        </div>
+                                        <div class="cap">Enter only what was achieved in this period: the entries are added together.</div>
+                                    </td>
+                                </tr>
+                            }
+                        }
+                        @if (list.Count == 0)
+                        {
+                            <tr><td class="txt" colspan="9">No indicator yet. Open a line or a group and use Add indicator in its Indicators tab.</td></tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        </section>
+    };
+    // ------------------------------------------------------------ filters
+
+    private bool Filtering => _chip.Length > 0 || _group.Length > 0 || _followedBy != 0 || _stage.Length > 0 || _statusFilter.Length > 0 || !string.IsNullOrWhiteSpace(_search) || _mine;
+
+    private bool Matches(TrackerLine l)
+    {
+        if (!ChipMatches(l)) return false;
+        if (_group == NoGroupFilter && l.G1.Length > 0) return false;
+        if (_group.Length > 0 && _group != NoGroupFilter && !string.Equals(l.G1, _group, StringComparison.OrdinalIgnoreCase)) return false;
+        if (_followedBy == -1 && l.Followers.Count > 0) return false;
+        if (_followedBy > 0 && l.Followers.All(f => f.UserId != _followedBy)) return false;
+        if (_mine && l.Followers.All(f => f.UserId != CurrentUserId)) return false;
+        if (_stage == NoTemplateFilter && !l.TemplateMissing) return false;
+        if (_stage == NoBudgetFilter && !l.IsTracked) return false;
+        if (_stage.Length > 0 && _stage != NoTemplateFilter && _stage != NoBudgetFilter && (l.IsTracked || l.Stage.ToString() != _stage)) return false;
+        if (_statusFilter == AtRiskFilter && !l.AtRisk) return false;
+        if (_statusFilter.Length > 0 && _statusFilter != AtRiskFilter && l.Status.ToString() != _statusFilter) return false;
+        if (!string.IsNullOrWhiteSpace(_search))
+        {
+            var q = _search.Trim();
+            bool Has(string text) => text.Contains(q, StringComparison.OrdinalIgnoreCase);
+            if (!(Has(l.Code) || Has(l.Description) || Has(l.SubActivity) || Has(l.Note ?? ""))) return false;
+        }
+        return true;
+    }
+
+    /// <summary>The followers offered in the filter: the team, and anyone else who still follows something.</summary>
+    private IEnumerable<TeamOption> FollowerChoices() =>
+        _data is null ? [] : _data.Team.Concat(_data.UserNames.Where(n => _data.Team.All(m => m.UserId != n.Key)).Select(n => new TeamOption(n.Key, n.Value, null)))
+            .OrderBy(m => m.Name);
+
+    // ------------------------------------------------------------ tree
+
+    private bool IsOpen(TrackerNode n) => Filtering || _expanded.Contains(n.Key);
+
+    private void Toggle(TrackerNode n)
+    {
+        if (Filtering) return;   // while filtering everything is open
+        if (!_expanded.Remove(n.Key)) _expanded.Add(n.Key);
+    }
+
+    private void ExpandAll(TrackerNode root)
+    {
+        void Walk(TrackerNode n) { if (n.Level > 0) _expanded.Add(n.Key); foreach (var c in n.Children) Walk(c); }
+        Walk(root);
+    }
+
+    private List<Row> Flatten(TrackerNode root)
+    {
+        var rows = new List<Row>();
+        var indicators = _showInd && _data is not null ? _data.Indicators : new List<LinkedIndicator>();
+        void Add(TrackerNode node, int depth)
+        {
+            foreach (var line in node.Lines)
+            {
+                rows.Add(new Row(null, line, depth));
+                // indicators linked to this line itself
+                foreach (var ind in indicators.Where(i => i.Links.Any(k => k.LineKey == line.LineKey)))
+                    rows.Add(new Row(null, null, depth + 1, ind, Ctx: $"L{line.LineKey}"));
+            }
+            foreach (var child in node.Children)
+            {
+                rows.Add(new Row(child, null, depth));
+                if (!IsOpen(child)) continue;
+                // indicators linked to this group itself, before its lines and sub-groups
+                foreach (var ind in indicators.Where(i => i.Links.Any(k => k.Group is { } g && g.Key == child.Key)))
+                    rows.Add(new Row(null, null, depth + 1, ind, Ctx: "G" + child.Key));
+                Add(child, depth + 1);
+            }
+        }
+        Add(root, 0);
+        if (_showInd && _data is not null && _data.UnlinkedIndicators.Count > 0)
+        {
+            rows.Add(new Row(null, null, 0, Heading: "Whole project", Ctx: "project"));
+            foreach (var ind in _data.UnlinkedIndicators) rows.Add(new Row(null, null, 1, ind, Ctx: "project"));
+        }
+        return rows;
+    }
+
+    private void OpenIndicator(string key, LinkedIndicator ind)
+    {
+        _indOpen = key;
+        _indPeriod = IndicatorLinkService.CurrentPeriod(ind.Frequency, DateTime.Today);
+        _indValue = null;
+        _indNotes = "";
+    }
+
+    private async Task SaveIndicatorAsync(LinkedIndicator i)
+    {
+        if (_busy) return;
+        _busy = true;
+        try
+        {
+            var r = await IndicatorLinks.AddEntryAsync(_projectId, i.IndicatorId, _indPeriod, _indValue ?? -1m, _indNotes, CurrentUserId);
+            if (!r.Ok) { Snackbar.Add(_indValue is null ? "Enter the value achieved in the period." : r.Error!, Severity.Error); return; }
+            Snackbar.Add($"Progress added to \"{i.Name}\".", Severity.Success);
+            _indOpen = null;
+            await LoadAsync();
+        }
+        finally { _busy = false; }
+    }
+
+    private void ToggleDocs(TrackerLine l)
+    {
+        if (!_openDocs.Remove(l.LineKey)) _openDocs.Add(l.LineKey);
+    }
+
+    // ------------------------------------------------------------ tracked lines (alter_35)
+
+    private async Task StartAddAsync()
+    {
+        _formGroups = await Tracking.GetGroupsAsync(_projectId, CurrentUserId);
+        if (_units.Count == 0) _units = await Tracking.GetUnitsAsync();
+        _adding = true;
+    }
+
+    private async Task LineAddedAsync(int key)
+    {
+        _adding = false;
+        await LoadAsync();
+        _panelLine = key;   // open the new line: its plan, status and indicators
+        _panelNode = null;
+    }
+
+    // ------------------------------------------------------------ selection and bulk actions
+
+    private int SelectionCount => _selLines.Count + _selGroups.Count;
+
+    private bool InSelectedGroup(TrackerLine l) => _selGroups.Values.Any(g => g.Contains(l));
+
+    private bool InSelectedGroup(TrackerNode n) => _selGroups.Values.Any(g => g.Key != n.Key && g.Covers(n.Path));
+
+    private void ToggleGroup(TrackerNode n, ChangeEventArgs e)
+    {
+        if (e.Value is true) _selGroups[n.Key] = n.Path;
+        else _selGroups.Remove(n.Key);
+    }
+
+    private void ToggleLine(TrackerLine l, ChangeEventArgs e)
+    {
+        if (e.Value is true) _selLines.Add(l.LineKey);
+        else _selLines.Remove(l.LineKey);
+    }
+
+    private void ClearSelection()
+    {
+        _selLines.Clear();
+        _selGroups.Clear();
+    }
+
+    /// <summary>The chosen lines, and every line of the chosen groups (also the ones a filter hides).</summary>
+    private List<int> SelectedLineIds() => _data is null ? new()
+        : _data.Lines.Where(l => _selLines.Contains(l.LineKey) || InSelectedGroup(l)).Select(l => l.LineKey).ToList();
+
+    private async Task ApplyTemplateAsync()
+    {
+        if (!_canSetTemplate || _busy) return;
+        _busy = true;
+        try
+        {
+            var ids = SelectedLineIds().Where(k => k > 0).ToList();   // templates are for budget lines only (alter_35)
+            var result = await Tracking.SetTemplateAsync(_projectId, ids, _bulkTemplate == 0 ? null : _bulkTemplate, CurrentUserId);
+            if (!result.Ok) { Snackbar.Add(result.Error!, Severity.Error); return; }
+            Snackbar.Add(_bulkTemplate == 0 ? $"Template cleared on {ids.Count} line(s)." : $"Template set on {ids.Count} line(s).", Severity.Success);
+            ClearSelection();
+            await LoadAsync();
+        }
+        finally { _busy = false; }
+    }
+
+    private async Task FollowAsync(bool follow)
+    {
+        if (!_canEdit || _busy || _data is null) return;
+        _busy = true;
+        try
+        {
+            var groups = _selGroups.Values.ToList();
+            var lines = _selLines.ToList();
+            var result = await Tracking.SetFollowAsync(_projectId, _bulkFollower, lines, groups, follow, CurrentUserId);
+            if (!result.Ok) { Snackbar.Add(result.Error!, Severity.Error); return; }
+            var name = _data.Team.FirstOrDefault(m => m.UserId == _bulkFollower)?.Name ?? "The person";
+            Snackbar.Add(follow ? $"{name} now follows the chosen lines and groups." : $"{name} no longer follows the chosen lines and groups.", Severity.Success);
+            ClearSelection();
+            await LoadAsync();
+            // still covered through a group above what was unfollowed
+            if (!follow && _data is not null)
+            {
+                var still = _data.Lines.Where(l => lines.Contains(l.LineKey) || groups.Any(g => g.Contains(l)))
+                    .SelectMany(l => l.Followers).Where(f => f.UserId == _bulkFollower && f.Through is not null).Select(f => f.Through!).Distinct().ToList();
+                if (still.Count > 0)
+                    Snackbar.Add($"{name} still follows some of them through the group {string.Join(", ", still)}. Unfollow that group to stop.", Severity.Info);
+            }
+        }
+        finally { _busy = false; }
+    }
+
+    // ------------------------------------------------------------ timeline and side panel
+
+    private void MoveQuarter(int step)
+    {
+        var q = _year * 4 + (_quarter - 1) + step;
+        _year = q / 4;
+        _quarter = q % 4 + 1;
+    }
+
+    private void ThisQuarter()
+    {
+        _year = DateTime.Today.Year;
+        _quarter = (DateTime.Today.Month - 1) / 3 + 1;
+    }
+
+    private void OpenLine(TrackerLine l)
+    {
+        _panelTab = null;
+        _panelLine = l.LineKey;
+        _panelNode = null;
+    }
+
+    private void OpenGroup(TrackerNode n)
+    {
+        _panelTab = null;
+        _panelNode = n.Key;
+        _panelLine = null;
+    }
+
+    private void ClosePanel()
+    {
+        _panelLine = null;
+        _panelNode = null;
+    }
+
+    private static TrackerNode? FindNode(TrackerNode node, string key)
+    {
+        if (node.Level > 0 && node.Key == key) return node;
+        foreach (var child in node.Children)
+            if (FindNode(child, key) is { } found) return found;
+        return null;
+    }
+
+    private int ColumnCount(int weeks) => (_canEdit ? 1 : 0) + 4 + (_view == TimelineView ? weeks : 7);   // the Indicators lens has its own table
+
+    /// <summary>The markers of a week: the documents the user may open, dated in it.</summary>
+    private static List<string> Markers(TrackerLine l, DateOnly week) =>
+        l.Docs.Where(d => ActivityStatuses.WeekOf(d.Date) == week)
+            .Select(d => d.Kind switch
+            {
+                "GR" => "GRN",
+                "PV" => d.Status is "Paid" or "Closed" ? "Paid" : "PV",
+                "SE" => d.Status == "Closed" ? "Paid" : "SE",
+                _ => d.Kind
+            })
+            .Distinct().OrderBy(k => Array.IndexOf(MarkerOrder, k)).ToList();
+
+    private static readonly string[] MarkerOrder = ["PR", "PO", "GRN", "PV", "SE", "Paid"];
+
+    private static string CellTitle(TrackerLine l, DateOnly week, WeekCell cell, List<string> marks)
+    {
+        var text = cell switch
+        {
+            WeekCell.Planned => "Planned",
+            WeekCell.DoneOnTime => "Planned and done",
+            WeekCell.DoneLate => "Planned; nothing that week, done later",
+            WeekCell.Missed => "Planned; nothing done",
+            WeekCell.Unplanned => "Not planned, but something was done",
+            WeekCell.Ghost => "In the baseline, moved out of the plan",
+            _ => ""
+        };
+        if (l.Plan.TryGetValue(week, out var p) && p.PlannedQuantity is decimal q) text += $" · {q:0.##} {l.Unit}";
+        if (marks.Count > 0) text += (text.Length > 0 ? " · " : "") + string.Join(", ", marks);
+        return $"Week of {week:dd MMM yyyy}" + (text.Length > 0 ? ": " + text : "");
+    }
+
+    private static string Pct(decimal share) => (share * 100).ToString("0.##", System.Globalization.CultureInfo.InvariantCulture) + "%";
+
+    // ------------------------------------------------------------ display
+
+    private static string Names(List<FollowerRef> people) => string.Join(", ", people.Select(p => p.Name));
+
+    private static MarkupString MoneyCell(TrackerNode n, Func<TrackerMoney, decimal> pick) =>
+        new(string.Join("<br />", n.Totals.OrderBy(t => t.Key).Select(t =>
+            System.Net.WebUtility.HtmlEncode(n.Totals.Count > 1 ? $"{t.Key} {pick(t.Value):N2}" : pick(t.Value).ToString("N2")))));
+
+    private static string Percent(decimal burn) => (burn * 100).ToString("0") + "%";
+
+    private static string BarWidth(decimal burn) => Math.Clamp(burn * 100, 0, 100).ToString("0.#", System.Globalization.CultureInfo.InvariantCulture) + "%";
+
+    private static string BurnCss(decimal burn) => burn > 1 ? "over" : burn >= 0.9m ? "high" : "ok";
+
+    private static string TrackCss(bool used) => used ? "trk-track on" : "trk-track off";
+
+    private static string TrackTitle(string track, bool used) => used ? $"{track}: followed for this line" : $"{track}: not applicable to this template";
+
+    private static string LegendLabel(TrackStage s) => s switch
+    {
+        TrackStage.None => "Not started",
+        TrackStage.PrApproved => "Request stages",
+        TrackStage.PoIssued => "Order and delivery",
+        TrackStage.PaymentInProcess => "Payment in process",
+        _ => "Paid"
+    };
+
+    private static string KindName(string kind) => kind switch
+    {
+        "PR" => "Purchase request",
+        "PO" => "Purchase order",
+        "GR" => "Goods receipt",
+        "PV" => "Payment voucher",
+        "SE" => "Advance settlement",
+        _ => kind
+    };
+
+    private static string ShareTitle(TrackerNode n) =>
+        $"Share of the {(n.DoneFromNonBudget ? "lines" : "budget lines")} by status ({(n.StatusByMoney ? "weighted by budget" : "by number of lines")})";
+}

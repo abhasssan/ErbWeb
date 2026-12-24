@@ -1,0 +1,659 @@
+@page "/budget-lines/import"
+@attribute [Authorize(Policy = AppPages.Edit + AppPages.BudgetLines)]
+@attribute [Authorize(Policy = LocationRules.MainOfficePolicy)]
+@inherits ErbPageBase
+@inject MasterDataService Data
+@inject BudgetImportService Importer
+@inject ISnackbar Snackbar
+
+<PageTitle>Upload budget lines</PageTitle>
+
+<style>
+    .layout-design td { vertical-align: middle; }
+    .layout-design input[type=text] { width: 100%; box-sizing: border-box; padding: 3px 6px; border: 1px solid #c9d3d6; border-radius: 3px; font: inherit; }
+    .layout-design input[type=text]:disabled { background: transparent; border-color: transparent; color: #888; }
+    .layout-design .grip { cursor: grab; text-align: center; color: #888; user-select: none; }
+    .layout-design tr.hidden-col td { color: #999; background: #fafafa; }
+    .layout-design tr.dragging td { background: #e3f2fd; }
+    .layout-design button.move { width: 26px; height: 24px; margin-right: 2px; border: 1px solid #c9d3d6; background: #fff; border-radius: 3px; cursor: pointer; }
+    .layout-design button.move:disabled { opacity: .35; cursor: default; }
+</style>
+
+<div class="d-flex align-center flex-wrap mb-1">
+    <PageHeading Icon="PageIcons.BudgetLines">Upload budget lines</PageHeading>
+    <MudSpacer />
+    <MudButton Variant="Variant.Text" Href="@MasterBudgetUrl" StartIcon="@Icons.Material.Filled.ArrowBack">Master budget</MudButton>
+</div>
+<MudText Typo="Typo.body2" Class="mb-4">
+    Adds new budget lines to one project's master budget from an Excel file. Existing lines are never changed.
+    Nothing is saved until you press the confirm button.
+</MudText>
+
+<MudPaper Class="pa-4 mb-4">
+    <div class="d-flex align-center flex-wrap" style="gap:12px;">
+        <MudSelect T="int" Value="_formatId" ValueChanged="OnFormatChangedAsync" Label="Budget layout" Disabled="_busy" Style="min-width:240px; max-width:320px;">
+            <MudSelectItem T="int" Value="0">Standard: all columns</MudSelectItem>
+            @foreach (var f in _formats)
+            {
+                <MudSelectItem T="int" Value="@f.FormatId">@f.FormatName</MudSelectItem>
+            }
+        </MudSelect>
+        <MudButton Variant="Variant.Outlined" Size="Size.Small" Href="@TemplateUrl" data-enhance-nav="false" Disabled="@(_busy || _designDirty)"
+                   StartIcon="@Icons.Material.Filled.Download">Download the template</MudButton>
+        <MudButton Variant="Variant.Text" Size="Size.Small" OnClick="() => _designOpen = !_designOpen"
+                   StartIcon="@(_designOpen ? Icons.Material.Filled.ExpandLess : Icons.Material.Filled.ViewColumn)">
+            @(_designOpen ? "Hide columns" : "Edit columns")
+        </MudButton>
+        @if (_formatId != 0)
+        {
+            <MudButton Size="Size.Small" Color="Color.Error" Variant="Variant.Text" OnClick="DeleteFormatAsync" Disabled="_busy">Delete this layout</MudButton>
+        }
+    </div>
+    <MudText Typo="Typo.caption" Class="d-block mt-1">
+        A budget layout is the order, the columns and the headings of your budget file. The template is built from it, and a file uploaded with
+        the layout chosen is matched by its headings.
+        @if (_designDirty) { <b>Save the layout to download its template.</b> }
+    </MudText>
+
+    @if (_designOpen)
+    {
+        <MudText Typo="Typo.body2" Class="mt-3 mb-2">
+            Drag a row by ☰, or use the arrows, to put the columns in your order. Untick a column to leave it out. Type the heading your file uses
+            (any language). Budget code and Approved amount are always in.
+        </MudText>
+        <div class="sheet-wrap mb-2" style="max-height:520px;">
+            <table class="sheet layout-design">
+                <thead>
+                    <tr>
+                        <th style="width:34px;"></th>
+                        <th style="width:70px;">Excel column</th>
+                        <th style="width:56px;">Show</th>
+                        <th style="min-width:170px;">Budget line column</th>
+                        <th style="min-width:240px;">Heading in Excel</th>
+                        <th style="width:80px;">Move</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @{ var letter = 0; }
+                    @for (var i = 0; i < _design.Count; i++)
+                    {
+                        var index = i;
+                        var c = _design[i];
+                        var shown = c.Show || c.Required;
+                        var col = shown ? ColumnLetter(letter++) : "";
+                        var rowClass = string.Join(" ", new[] { shown ? "" : "hidden-col", _dragIndex == index ? "dragging" : "" }.Where(x => x != ""));
+                        <tr @key="c.Field" draggable="true" class="@rowClass"
+                            @ondragstart="() => _dragIndex = index" @ondragend="() => _dragIndex = -1"
+                            @ondragover="() => { }" @ondragover:preventDefault="true" @ondrop="() => DropOn(index)">
+                            <td class="grip" title="Drag to move">☰</td>
+                            <td class="txt" style="text-align:center;"><b>@col</b></td>
+                            <td style="text-align:center;">
+                                <input type="checkbox" checked="@shown" disabled="@(c.Required || _busy)" @onchange="e => SetShow(c, e.Value is true)"
+                                       aria-label="@($"Show {c.Field}")" />
+                            </td>
+                            <td class="txt">@c.Field@(c.Required ? " (required)" : "")</td>
+                            <td>
+                                <input type="text" value="@c.Heading" maxlength="100" disabled="@(!shown || _busy)" dir="auto"
+                                       @onchange="e => SetHeading(c, e.Value?.ToString())" aria-label="@($"Excel heading for {c.Field}")" />
+                            </td>
+                            <td style="white-space:nowrap;">
+                                <button type="button" class="move" disabled="@(index == 0 || _busy)" @onclick="() => Move(index, -1)" aria-label="@($"Move {c.Field} up")">↑</button>
+                                <button type="button" class="move" disabled="@(index == _design.Count - 1 || _busy)" @onclick="() => Move(index, 1)" aria-label="@($"Move {c.Field} down")">↓</button>
+                            </td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+        <div class="d-flex align-center flex-wrap" style="gap:12px;">
+            <MudTextField @bind-Value="_formatName" Label="Layout name" MaxLength="100" Style="max-width:320px;" Disabled="_busy" />
+            <MudButton Variant="Variant.Filled" Color="Color.Primary" StartIcon="@Icons.Material.Filled.Save" OnClick="SaveLayoutAsync"
+                       Disabled="@(_busy || string.IsNullOrWhiteSpace(_formatName))">Save layout</MudButton>
+            <MudButton Variant="Variant.Text" OnClick="ResetDesign" Disabled="_busy">Undo changes</MudButton>
+            <MudText Typo="Typo.caption">The same name replaces that layout. A new name makes a new layout.</MudText>
+        </div>
+    }
+</MudPaper>
+
+<MudPaper Class="pa-4 mb-4">
+    <MudGrid>
+        <MudItem xs="12" md="6">
+            <MudSelect T="int" Value="_projectId" ValueChanged="OnProjectChangedAsync" Label="1. Project" Disabled="_busy">
+                <MudSelectItem T="int" Value="0">Choose a project</MudSelectItem>
+                @foreach (var p in _projects)
+                {
+                    <MudSelectItem T="int" Value="@p.ProjectId">@p.ProjectCode - @p.ProjectName</MudSelectItem>
+                }
+            </MudSelect>
+            @if (SelectedProject is { } project)
+            {
+                <MudText Typo="Typo.caption">
+                    Project currency: @project.Currency.Trim(), rate @project.ExchangeRate.ToString("0.######") to @_baseCurrency.
+                </MudText>
+            }
+        </MudItem>
+        <MudItem xs="12" md="6">
+            <MudText Typo="Typo.subtitle2" Class="mb-1">2. Excel file (.xlsx)</MudText>
+            @if (_projectId == 0)
+            {
+                <MudText Typo="Typo.body2">Choose the project first.</MudText>
+            }
+            else
+            {
+                <InputFile @key="_uploadKey" OnChange="OnFileSelectedAsync" accept=".xlsx" disabled="@_busy" />
+            }
+            <MudCheckBox T="bool" Value="_makeUnique" ValueChanged="OnMakeUniqueChangedAsync" Disabled="_busy" Dense="true" Class="mt-2"
+                         Label="Make repeated budget codes unique (adds a sequence: 2.1-01, 2.1-02; a blank code takes the activity's code)" />
+        </MudItem>
+    </MudGrid>
+</MudPaper>
+
+@if (_busy)
+{
+    <MudProgressLinear Indeterminate="true" Color="Color.Primary" Class="mb-3" />
+}
+@if (_error is not null)
+{
+    <MudAlert Severity="Severity.Error" Class="mb-3">@_error</MudAlert>
+}
+@if (_done is not null)
+{
+    <MudAlert Severity="Severity.Success" Class="mb-3">
+        @_done <MudLink Href="@MasterBudgetUrl">Open the master budget</MudLink>
+    </MudAlert>
+}
+
+@if (_layout is not null)
+{
+    <MudPaper Class="pa-3 mb-4">
+        <MudText Typo="Typo.h6">3. Columns of your file</MudText>
+        <MudText Typo="Typo.body2" Class="mb-2">
+            Use your own budget file as it is: choose which column of the file fills each budget line column.
+            @(SavedFormat is { } chosenLayout ? $"Columns are matched by the headings of the layout \"{chosenLayout.FormatName}\"." : "Matching headings are chosen for you.")
+            Leave a column at "(not uploaded)" when your file does not have it. @BudgetImportExcel.RequiredNote
+        </MudText>
+        <div class="d-flex align-center flex-wrap mb-2" style="gap:12px;">
+            <MudSelect T="string" Value="_layout.SheetName" ValueChanged="OnSheetChangedAsync" Label="Sheet" Disabled="_busy" Style="min-width:180px; max-width:260px;">
+                @foreach (var name in _layout.Sheets)
+                {
+                    <MudSelectItem T="string" Value="@name">@name</MudSelectItem>
+                }
+            </MudSelect>
+            <MudNumericField T="int" Value="_layout.HeadingRow" ValueChanged="OnHeadingRowChangedAsync" Label="Heading row" Min="1" Max="200"
+                             Disabled="_busy" Style="max-width:120px;" />
+        </div>
+        <MudCheckBox T="bool" Value="_layout.GroupHeaders" ValueChanged="OnGroupHeadersChangedAsync" Disabled="_busy" Dense="true" Class="mb-1"
+                     Label="Group header rows: my file has group rows between the lines, numbered like 3, 3.1, 3.1.1" />
+        @if (_layout.GroupHeaders)
+        {
+            <MudText Typo="Typo.caption" Class="d-block mb-2">
+                A row whose code has longer codes under it is a group header and is not saved. Each line takes Budget group, Group level 2 and
+                Group level 3 from the headers its code starts with (3.1.1.4 is under 3, 3.1 and 3.1.1). A row with quantity or unit cost is always a line.
+                A row without a matching code goes into the group above it and is marked ⚠. A header's amount is compared with the sum of its lines.
+            </MudText>
+        }
+
+        <div class="sheet-wrap mb-2" style="max-height:420px;">
+            <table class="sheet">
+                <thead>
+                    <tr>
+                        <th style="min-width:160px;">Budget line column</th>
+                        <th style="min-width:260px;">Column of your file</th>
+                        <th style="min-width:200px;">Example from your file</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @foreach (var f in BudgetImportExcel.Fields)
+                    {
+                        var field = f;
+                        var chosen = _layout.Map.TryGetValue(field, out var number) ? number : 0;
+                        <tr @key="field" class="@(chosen == 0 ? null : "changed")">
+                            <td class="txt">@field</td>
+                            <td>
+                                <select value="@chosen" @onchange="e => OnColumnChangedAsync(field, e.Value?.ToString())" disabled="@_busy" aria-label="@($"File column for {field}")">
+                                    <option value="0">(not uploaded)</option>
+                                    @foreach (var c in _layout.Columns)
+                                    {
+                                        <option value="@c.Number">@c.Label</option>
+                                    }
+                                </select>
+                            </td>
+                            <td class="txt clip">@(_layout.Columns.FirstOrDefault(c => c.Number == chosen)?.Sample)</td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+        <div class="d-flex align-center flex-wrap" style="gap:12px;">
+            <MudTextField @bind-Value="_formatName" Label="Save these columns as a layout" MaxLength="100" Style="max-width:320px;" Disabled="_busy" />
+            <MudButton Variant="Variant.Outlined" Color="Color.Primary" StartIcon="@Icons.Material.Filled.Save" OnClick="SaveFormatAsync"
+                       Disabled="@(_busy || string.IsNullOrWhiteSpace(_formatName))">Save layout</MudButton>
+            <MudText Typo="Typo.caption">A layout saved here keeps your file's headings, their order, the sheet and the heading row, so the same budget can be uploaded again, and its template downloaded.</MudText>
+        </div>
+    </MudPaper>
+}
+
+@if (_sheet is not null && _preview is not null)
+{
+    <MudText Typo="Typo.h6">4. Check the data</MudText>
+    <MudText Typo="Typo.body2" Class="mb-2">
+        @_fileName, sheet "@_sheet.SheetName", for project <b>@_preview.Project.ProjectCode - @_preview.Project.ProjectName</b>.
+        Rows: @_preview.Lines.Count. Ready: @(_preview.Lines.Count - _preview.ErrorRows). With errors: @_preview.ErrorRows.
+    </MudText>
+
+    @foreach (var warning in _sheet.Warnings)
+    {
+        <MudAlert Severity="Severity.Warning" Dense="true" Class="mb-2">@warning</MudAlert>
+    }
+    @if (_preview.ErrorRows > 0)
+    {
+        <MudAlert Severity="Severity.Error" Dense="true" Class="mb-2">
+            Nothing can be saved while any row has an error. Correct the red rows in your Excel file, then choose the file again, or change the columns above.
+        </MudAlert>
+        <MudCheckBox T="bool" @bind-Value="_onlyErrors" Label="Show only rows with errors" Dense="true" />
+    }
+
+    <div class="import-grid mb-1">
+        <table>
+            <thead>
+                <tr>
+                    <th>Excel row</th>
+                    <th>Check</th>
+                    <th>Budget group</th>
+                    <th>Group level 2</th>
+                    <th>Group level 3</th>
+                    <th>Budget code</th>
+                    <th>Location</th>
+                    <th>Fund code</th>
+                    <th>Activity</th>
+                    <th>Sub-activity</th>
+                    <th>Description</th>
+                    <th>Unit</th>
+                    <th class="num">Unit qty</th>
+                    <th class="num">Duration</th>
+                    <th class="num">Unit cost</th>
+                    <th>Account</th>
+                    <th>Currency</th>
+                    <th class="num">Exchange rate</th>
+                    <th class="num">Approved amount</th>
+                    <th>Note</th>
+                </tr>
+            </thead>
+            <tbody>
+                @foreach (var l in _preview.Lines.Where(x => !_onlyErrors || _preview.ErrorRows == 0 || !x.IsValid))
+                {
+                    var line = l;
+                    var row = line.Source;
+                    <tr @key="row" class="@(line.IsValid ? null : "bad")">
+                        <td class="num">@row.RowNumber</td>
+                        <td class="check">
+                            @if (line.IsValid)
+                            {
+                                <span class="ok">✓ Ready</span>
+                            }
+                            else
+                            {
+                                foreach (var error in line.Errors)
+                                {
+                                    <div>✗ @error</div>
+                                }
+                            }
+                            @foreach (var note in row.Notes)
+                            {
+                                <div class="note">⚠ @note</div>
+                            }
+                        </td>
+                        <td>@row.BudgetGroup</td>
+                        <td>@row.BudgetGroup2</td>
+                        <td>@row.BudgetGroup3</td>
+                        <td class="@(line.CodeMadeUnique ? "filled" : null)" title="@(line.CodeMadeUnique ? $"In the file: {row.BudgetCode}" : null)">@line.Code</td>
+                        <td>@row.Location</td>
+                        <td>@row.FundCode</td>
+                        <td>@row.Activity</td>
+                        <td class="@(row.SubActivityFromActivity ? "filled" : null)" title="@(row.SubActivityFromActivity ? "No sub-activity in the file: the activity is used" : null)">@row.SubActivity</td>
+                        <td>@row.Description</td>
+                        <td>@row.Unit</td>
+                        <td class="num">@(row.Quantity?.ToString("0.###") ?? row.QuantityText)</td>
+                        <td class="num">@(row.Duration?.ToString("0.##") ?? row.DurationText)</td>
+                        <td class="num">@(row.UnitCost?.ToString("N2") ?? row.UnitCostText)</td>
+                        <td>
+                            @row.AccountCode
+                            @if (line.AccountName is not null)
+                            {
+                                <span class="filled">@line.AccountName</span>
+                            }
+                        </td>
+                        <td class="@(row.Currency == "" ? "filled" : null)">@line.Currency</td>
+                        <td class="@(row.RateText == "" && row.Rate is null ? "num filled" : "num")">@RateText(line)</td>
+                        <td class="@(line.AmountWorkedOut ? "num filled" : "num")">@(line.AmountWorkedOut ? line.Amount!.Value.ToString("N2") : AmountText(row))</td>
+                        <td>@row.Note</td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+    </div>
+    <MudText Typo="Typo.caption" Class="d-block mb-3">
+        Grey italic text was filled in by the system, not read from your file. A row with no sub-activity takes its activity
+        (an Activity column, or else the budget group).
+    </MudText>
+
+    <MudPaper Class="pa-3">
+        @if (_preview.CanImport)
+        {
+            <MudText Class="mb-2">
+                Total approved amount: <b>@Totals(_preview)</b>
+            </MudText>
+        }
+        <MudButton Variant="Variant.Filled" Color="Color.Primary" StartIcon="@Icons.Material.Filled.CheckCircle" Class="mr-2"
+                   Disabled="@(_busy || !_preview.CanImport)" OnClick="ConfirmAsync">
+            @(_preview.CanImport ? $"Confirm and add {Count(_preview.Lines.Count)}" : "Confirm")
+        </MudButton>
+        <MudButton Variant="Variant.Text" Disabled="_busy" OnClick="Clear">Cancel</MudButton>
+    </MudPaper>
+}
+
+@code {
+    /// <summary>The project already chosen on the Master budget page, if any.</summary>
+    [SupplyParameterFromQuery(Name = "project")] public int? ProjectFromQuery { get; set; }
+
+    private List<Project> _projects = new();
+    private string _baseCurrency = "USD";
+    private int _projectId;
+    private BudgetSheet? _sheet;
+    private BudgetImportPreview? _preview;
+    private string _fileName = "";
+    private string? _error;
+    private string? _done;
+    private bool _onlyErrors;
+    private bool _makeUnique;
+    private bool _busy;
+    private int _uploadKey;
+    private byte[]? _file;
+    private BudgetFileLayout? _layout;
+    private List<BudgetImportFormat> _formats = new();
+    private int _formatId;
+    private string _formatName = "";
+
+    // the budget layout as designed on screen
+    private List<BudgetTemplateColumn> _design = BudgetImportExcel.DesignOf(null);
+    private bool _designOpen, _designDirty;
+    private int _dragIndex = -1;
+
+    private Project? SelectedProject => _projects.FirstOrDefault(p => p.ProjectId == _projectId);
+
+    /// <summary>The Master budget page, opened on the project chosen here.</summary>
+    private string MasterBudgetUrl => _projectId > 0 ? $"/budget-lines?project={_projectId}" : "/budget-lines";
+
+    private string TemplateUrl => "/budget-lines/import-template.xlsx" + (_formatId == 0 ? "" : $"?format={_formatId}");
+
+    protected override async Task OnPageInitializedAsync()
+    {
+        _projects = await Data.GetProjectsAsync();
+        _baseCurrency = await Data.GetBaseCurrencyAsync();
+        _formats = await Importer.GetFormatsAsync();
+        if (_projects.Any(p => p.ProjectId == ProjectFromQuery)) _projectId = ProjectFromQuery!.Value;
+    }
+
+    /// <summary>Shows the chosen layout's columns, dropping changes not saved.</summary>
+    private void ResetDesign()
+    {
+        _design = BudgetImportExcel.DesignOf(SavedFormat is { } f ? BudgetImportService.MapOf(f) : null);
+        _designDirty = false;
+    }
+
+    private static string ColumnLetter(int index) =>
+        index < 26 ? ((char)('A' + index)).ToString() : $"{(char)('A' + index / 26 - 1)}{(char)('A' + index % 26)}";
+
+    private void SetShow(BudgetTemplateColumn c, bool show)
+    {
+        if (c.Required) return;
+        c.Show = show;
+        _designDirty = true;
+    }
+
+    private void SetHeading(BudgetTemplateColumn c, string? heading)
+    {
+        c.Heading = (heading ?? "").Trim();
+        _designDirty = true;
+    }
+
+    private void Move(int index, int step)
+    {
+        var to = index + step;
+        if (to < 0 || to >= _design.Count) return;
+        (_design[index], _design[to]) = (_design[to], _design[index]);
+        _designDirty = true;
+    }
+
+    private void DropOn(int index)
+    {
+        var from = _dragIndex;
+        _dragIndex = -1;
+        if (from < 0 || from == index || from >= _design.Count) return;
+        var item = _design[from];
+        _design.RemoveAt(from);
+        _design.Insert(index, item);
+        _designDirty = true;
+    }
+
+    private Task SaveLayoutAsync() => RunAsync(async () =>
+    {
+        var name = _formatName.Trim();
+        var result = await Importer.SaveLayoutAsync(name, _design, CurrentUserId);
+        if (!result.Ok) { Snackbar.Add(result.Error!, Severity.Error); return; }
+        _formats = await Importer.GetFormatsAsync();
+        _formatId = _formats.FirstOrDefault(f => f.FormatName == name)?.FormatId ?? 0;
+        ResetDesign();
+        Snackbar.Add($"Layout \"{name}\" saved. Its template can be downloaded now.", Severity.Success);
+        // a file already on screen is matched again with the saved headings
+        if (_file is not null && Inspect(SavedFormat, _layout?.SheetName)) await ReadAndCheckAsync();
+    });
+
+    private async Task OnProjectChangedAsync(int projectId)
+    {
+        _projectId = projectId;
+        _error = null;
+        _done = null;
+        if (projectId == 0) { Clear(); return; }
+        if (_file is null) return;
+
+        // the same file is checked again: existing codes, currency and rate depend on the project
+        _busy = true;
+        try { await ReadAndCheckAsync(); }
+        finally { _busy = false; }
+    }
+
+    /// <summary>The same file is checked again: the option changes the codes that would be saved.</summary>
+    private async Task OnMakeUniqueChangedAsync(bool on)
+    {
+        _makeUnique = on;
+        if (_file is null || _projectId == 0) return;
+        _busy = true;
+        try { await ReadAndCheckAsync(); }
+        finally { _busy = false; }
+    }
+
+    private async Task OnFileSelectedAsync(InputFileChangeEventArgs e)
+    {
+        if (_busy || _projectId == 0 || e.FileCount != 1) return;
+        var file = e.File;
+        Clear();
+        _done = null;
+        _busy = true;
+        try
+        {
+            if (!file.Name.EndsWith(".xlsx", StringComparison.OrdinalIgnoreCase))
+            {
+                _error = "Choose an .xlsx file. In Excel, use Save As and pick \"Excel Workbook (.xlsx)\".";
+                return;
+            }
+            if (file.Size > BudgetImportExcel.MaxBytes)
+            {
+                _error = $"The file is larger than {BudgetImportExcel.MaxBytes / (1024 * 1024)} MB.";
+                return;
+            }
+            using var memory = new MemoryStream();
+            try
+            {
+                await using var input = file.OpenReadStream(BudgetImportExcel.MaxBytes);
+                await input.CopyToAsync(memory);
+            }
+            catch (IOException)
+            {
+                _error = "The file could not be uploaded. Try again.";
+                return;
+            }
+            _file = memory.ToArray();
+            _fileName = file.Name;
+            if (!Inspect(SavedFormat)) return;
+            await ReadAndCheckAsync();
+        }
+        finally
+        {
+            _busy = false;
+            _uploadKey++;   // so the corrected file can be chosen again, even with the same name
+        }
+    }
+
+    private BudgetImportFormat? SavedFormat => _formats.FirstOrDefault(f => f.FormatId == _formatId);
+
+    /// <summary>Looks at the file again: with a saved map its sheet, heading row and headings; otherwise the given sheet and row.</summary>
+    private bool Inspect(BudgetImportFormat? format, string? sheetName = null, int? headingRow = null)
+    {
+        if (_file is null) return false;
+        using var stream = new MemoryStream(_file);
+        var (result, layout) = format is null
+            ? BudgetImportExcel.Inspect(stream, sheetName, headingRow)
+            : BudgetImportExcel.Inspect(stream, format.SheetName, format.HeadingRow, BudgetImportService.MapOf(format));
+        if (!result.Ok || layout is null) { _error = result.Error; _layout = null; return false; }
+        if (format is null) layout.GroupHeaders = _layout?.GroupHeaders ?? false;   // keep the option when only the sheet or row changes
+        _layout = layout;
+        return true;
+    }
+
+    /// <summary>Reads the rows with the chosen columns and checks them. A wrong map shows its problem and keeps the map on screen.</summary>
+    private async Task ReadAndCheckAsync()
+    {
+        _sheet = null;
+        _preview = null;
+        _error = null;
+        if (_file is null || _layout is null || _projectId == 0) return;
+        using var stream = new MemoryStream(_file);
+        var (result, sheet) = BudgetImportExcel.Read(stream, _layout.SheetName, _layout.HeadingRow, _layout.Map, _layout.GroupHeaders);
+        if (!result.Ok || sheet is null) { _error = result.Error; return; }
+        _preview = await Importer.CheckAsync(sheet, _projectId, _makeUnique);
+        if (_preview is null) { _error = "The project no longer exists."; return; }
+        _sheet = sheet;
+    }
+
+    private async Task RunAsync(Func<Task> work)
+    {
+        if (_busy) return;
+        _busy = true;
+        _done = null;
+        try { await work(); }
+        finally { _busy = false; }
+    }
+
+    private Task OnFormatChangedAsync(int formatId) => RunAsync(async () =>
+    {
+        _formatId = formatId;
+        _formatName = SavedFormat?.FormatName ?? _formatName;
+        ResetDesign();
+        if (_file is not null && Inspect(SavedFormat, _layout?.SheetName)) await ReadAndCheckAsync();
+    });
+
+    private Task OnSheetChangedAsync(string sheetName) => RunAsync(async () =>
+    {
+        if (Inspect(null, sheetName)) await ReadAndCheckAsync();
+    });
+
+    private Task OnHeadingRowChangedAsync(int row) => RunAsync(async () =>
+    {
+        if (_layout is null || row < 1) return;
+        if (Inspect(null, _layout.SheetName, row)) await ReadAndCheckAsync();
+    });
+
+    private Task OnColumnChangedAsync(string field, string? value) => RunAsync(async () =>
+    {
+        if (_layout is null) return;
+        if (int.TryParse(value, out var number) && number > 0) _layout.Map[field] = number;
+        else _layout.Map.Remove(field);
+        await ReadAndCheckAsync();
+    });
+
+    private Task OnGroupHeadersChangedAsync(bool on) => RunAsync(async () =>
+    {
+        if (_layout is null) return;
+        _layout.GroupHeaders = on;
+        await ReadAndCheckAsync();
+    });
+
+    private Task SaveFormatAsync() => RunAsync(async () =>
+    {
+        if (_layout is null) return;
+        var result = await Importer.SaveFormatAsync(_formatName, _layout, CurrentUserId);
+        if (!result.Ok) { Snackbar.Add(result.Error!, Severity.Error); return; }
+        _formats = await Importer.GetFormatsAsync();
+        _formatId = _formats.FirstOrDefault(f => f.FormatName == _formatName.Trim())?.FormatId ?? 0;
+        ResetDesign();
+        Snackbar.Add($"Layout \"{_formatName.Trim()}\" saved, in your file's column order.", Severity.Success);
+    });
+
+    private Task DeleteFormatAsync() => RunAsync(async () =>
+    {
+        if (SavedFormat is not { } format) return;
+        var result = await Importer.DeleteFormatAsync(format.FormatId);
+        if (!result.Ok) { Snackbar.Add(result.Error!, Severity.Error); return; }
+        _formats = await Importer.GetFormatsAsync();
+        _formatId = 0;
+        _formatName = "";
+        ResetDesign();
+        Snackbar.Add($"Layout \"{format.FormatName}\" deleted.", Severity.Success);
+    });
+
+    private async Task ConfirmAsync()
+    {
+        if (_busy || _sheet is null || _preview is not { CanImport: true } shown) return;
+        _busy = true;
+        _error = null;
+        try
+        {
+            var (result, checkedAgain) = await Importer.ImportAsync(_sheet, shown.Project.ProjectId, _makeUnique, CurrentUserId);
+            if (!result.Ok)
+            {
+                if (checkedAgain is not null) _preview = checkedAgain;
+                _error = $"Nothing was added. {result.Error}";
+                return;
+            }
+            var count = checkedAgain!.Lines.Count;
+            Clear();
+            _done = $"Added {Count(count)} to {shown.Project.ProjectCode}.";
+        }
+        finally { _busy = false; }
+    }
+
+    private void Clear()
+    {
+        _file = null;
+        _layout = null;
+        _sheet = null;
+        _preview = null;
+        _fileName = "";
+        _error = null;
+        _onlyErrors = false;
+    }
+
+    private static string Count(int lines) => lines == 1 ? "1 budget line" : $"{lines} budget lines";
+
+    private static string Totals(BudgetImportPreview preview) =>
+        string.Join(", ", preview.Lines.GroupBy(l => l.Currency).Select(g => $"{g.Sum(l => l.Amount ?? 0m):N2} {g.Key}"));
+
+    /// <summary>Two decimals, unless that would hide what is wrong with the value.</summary>
+    private static string AmountText(BudgetSheetRow row) =>
+        row.Amount is not decimal a ? row.AmountText
+        : Math.Round(a, 2) == a ? a.ToString("N2") : a.ToString();
+
+    private static string RateText(BudgetImportLine line) =>
+        line.Rate?.ToString("0.######") ?? line.Source.Rate?.ToString() ?? line.Source.RateText;
+}

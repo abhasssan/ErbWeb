@@ -1,0 +1,229 @@
+@page "/hr/payroll/amounts"
+@attribute [Authorize(Policy = AppPages.View + AppPages.HrPayroll)]
+@inherits ErbPageBase
+@inject PayrollService Pay
+@inject SchemaStatus Schema
+@inject ISnackbar Snackbar
+@using System.Globalization
+
+<PageTitle>Allowances and deductions</PageTitle>
+
+<PageHeading Icon="PageIcons.HrPayAmounts" Class="mb-1">Allowances and deductions <span class="trk-ar" lang="ar" dir="rtl">البدلات والاستقطاعات</span></PageHeading>
+<MudText Typo="Typo.body2" Class="mb-3">What each employee gets or pays besides the salary, and their bank details. The types and their default amounts are on the Payroll settings page.</MudText>
+
+@if (!_ready)
+{
+    <MudAlert Severity="Severity.Error">@HrSchema.PayrollMessage</MudAlert>
+    return;
+}
+@if (!_allowed)
+{
+    <MudAlert Severity="Severity.Info">@PayrollService.Refused Only the main office keeps the payroll.</MudAlert>
+    return;
+}
+
+<div class="d-flex mb-3" style="gap:8px;">
+    <MudButton Variant="@(_details ? Variant.Outlined : Variant.Filled)" Color="Color.Primary" OnClick="() => ShowAsync(false)">Amounts</MudButton>
+    <MudButton Variant="@(_details ? Variant.Filled : Variant.Outlined)" Color="Color.Primary" OnClick="() => ShowAsync(true)">Bank and pay details</MudButton>
+</div>
+
+@if (!_details)
+{
+    <MudPaper Class="pa-4 mb-3">
+        <MudGrid>
+            <MudItem xs="12" sm="4">
+                <MudSelect T="int" Value="_itemId" ValueChanged="async v => { _itemId = v; await LoadAsync(); }" Label="Type">
+                    @foreach (var i in _items)
+                    {
+                        <MudSelectItem T="int" Value="@i.ItemId">@i.Name (@i.Kind.ToLowerInvariant())</MudSelectItem>
+                    }
+                </MudSelect>
+            </MudItem>
+            <MudItem xs="12" sm="3"><MudText Typo="Typo.caption">Month</MudText><InputDate Type="InputDateType.Month" @bind-Value="_month" @bind-Value:after="LoadAsync" class="date-input" aria-label="Month" /></MudItem>
+            <MudItem xs="12" sm="5">
+                <MudRadioGroup T="bool" Value="_oneMonth" ValueChanged="v => { _oneMonth = v; Fill(); }">
+                    <MudRadio T="bool" Value="false" Color="Color.Primary">From this month on</MudRadio>
+                    <MudRadio T="bool" Value="true" Color="Color.Primary">This month only</MudRadio>
+                </MudRadioGroup>
+            </MudItem>
+        </MudGrid>
+        @if (_items.FirstOrDefault(i => i.ItemId == _itemId) is { } item)
+        {
+            <MudText Typo="Typo.caption" Class="d-block">
+                @(item.IsForAll ? $"Everybody gets the default of {item.DefaultAmount:N2} unless an amount is entered here. Enter 0 for somebody who does not get it." : "Only employees with an amount here.")
+                @(item.IsProrated ? "It is lower in a month with fewer paid days." : "") Leave the box empty to keep what counts now.
+            </MudText>
+        }
+    </MudPaper>
+}
+
+<MudPaper Class="pa-4">
+    <div class="d-flex align-center flex-wrap mb-2" style="gap:12px;">
+        <MudTextField @bind-Value="_search" Placeholder="Name, code or office" Immediate="true" Clearable="true" Adornment="Adornment.Start" AdornmentIcon="@Icons.Material.Filled.Search" Style="max-width:260px;" />
+        <MudSpacer />
+        @if (!_details && _canEdit) { <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="SaveAsync" Disabled="@(_busy || Changes.Count == 0)">Save @(Changes.Count == 0 ? "" : $"{Changes.Count} change(s)")</MudButton> }
+    </div>
+    <div class="sheet-wrap">
+        @if (!_details)
+        {
+            <table class="sheet">
+                <thead><tr><th>Employee</th><th>Office</th><th class="num">Counts in this month</th><th>Where it comes from</th><th class="num" style="min-width:150px;">@(_oneMonth ? "This month only" : "From this month on")</th><th>Currency</th></tr></thead>
+                <tbody>
+                    @foreach (var r in _rows.Where(r => Match(r.Name, r.Code, r.Office)))
+                    {
+                        <tr @key="r.UserId" class="@(IsChanged(r) ? "changed" : "")">
+                            <td class="txt">@r.Name<span class="cap">@r.Code</span></td>
+                            <td class="txt">@r.Office</td>
+                            <td class="ro">@r.InForce.ToString("N2")</td>
+                            <td class="txt">@r.Source</td>
+                            <td>
+                                @if (_canEdit && !r.IsMe)
+                                {
+                                    <input class="num" type="number" min="0" step="0.01" aria-label="@($"Amount for {r.Name}")" value="@_typed.GetValueOrDefault(r.UserId)" @onchange="e => _typed[r.UserId] = e.Value?.ToString() ?? string.Empty" />
+                                }
+                                else { <span class="d-block px-2" style="text-align:right;">@_typed.GetValueOrDefault(r.UserId)@(r.IsMe ? "your own" : "")</span> }
+                            </td>
+                            <td class="txt">@r.Currency</td>
+                        </tr>
+                    }
+                    @if (_rows.Count == 0) { <tr><td class="txt" colspan="6">@(_loading ? "Loading" : "No employees in this month. Add them on the Employees page.")</td></tr> }
+                </tbody>
+            </table>
+        }
+        else
+        {
+            <table class="sheet">
+                <thead><tr><th>Employee</th><th>Office</th><th>Group</th><th>On payroll</th><th>Insurance</th><th>Zakat</th><th>Bank</th><th>Branch</th><th>Account</th><th>Account in the name of</th>@if (_canEdit) { <th></th> }</tr></thead>
+                <tbody>
+                    @foreach (var r in _people.Where(r => Match(r.Name, r.Code, r.Office)))
+                    {
+                        var d = r.Details;
+                        @if (_edit is { } f && f.UserId == d.UserId)
+                        {
+                            <tr @key="@($"e{d.UserId}")" class="changed">
+                                <td class="txt">@r.Name<span class="cap">@r.Code</span></td><td class="txt">@r.Office</td>
+                                <td><select @bind="f.StaffGroup" aria-label="Group">@foreach (var g in PayrollService.StaffGroups) { <option value="@g">@g</option> }</select></td>
+                                <td><input type="checkbox" @bind="f.OnPayroll" aria-label="On payroll" /></td>
+                                <td><input type="checkbox" @bind="f.HasInsurance" aria-label="Insurance" /></td>
+                                <td><input type="checkbox" @bind="f.PaysZakat" aria-label="Zakat" /></td>
+                                <td><input @bind="f.BankName" maxlength="100" aria-label="Bank" /></td>
+                                <td><input @bind="f.BankBranch" maxlength="100" aria-label="Branch" /></td>
+                                <td><input @bind="f.BankAccount" maxlength="50" aria-label="Account" /></td>
+                                <td><input @bind="f.AccountHolder" maxlength="150" aria-label="Account in the name of" placeholder="the employee" /></td>
+                                <td class="txt" style="white-space:nowrap;"><MudButton Size="Size.Small" Color="Color.Primary" Variant="Variant.Filled" OnClick="SaveDetailsAsync" Disabled="_busy">Save</MudButton> <MudButton Size="Size.Small" OnClick="() => _edit = null">Cancel</MudButton></td>
+                            </tr>
+                        }
+                        else
+                        {
+                            <tr @key="d.UserId">
+                                <td class="txt">@r.Name<span class="cap">@r.Code</span></td><td class="txt">@r.Office</td><td class="txt">@d.StaffGroup</td>
+                                <td class="txt">@YesNo(d.OnPayroll)</td><td class="txt">@YesNo(d.HasInsurance)</td><td class="txt">@YesNo(d.PaysZakat)</td>
+                                <td class="txt">@d.BankName</td><td class="txt">@d.BankBranch</td><td class="txt">@d.BankAccount</td><td class="txt">@d.AccountHolder</td>
+                                @if (_canEdit) { <td class="txt">@if (r.IsMe) { <text>your own</text> } else { <MudButton Size="Size.Small" StartIcon="@Icons.Material.Filled.Edit" OnClick="() => Edit(d)">Edit</MudButton> }</td> }
+                            </tr>
+                        }
+                    }
+                    @if (_people.Count == 0) { <tr><td class="txt" colspan="11">@(_loading ? "Loading" : "No employees. Add them on the Employees page.")</td></tr> }
+                </tbody>
+            </table>
+        }
+    </div>
+</MudPaper>
+
+@code {
+    [SupplyParameterFromQuery(Name = "month")] public string? MonthFromQuery { get; set; }
+    [SupplyParameterFromQuery(Name = "details")] public bool DetailsFromQuery { get; set; }
+
+    private List<PayrollItem> _items = new();
+    private List<PayAmountRow> _rows = new();
+    private List<PayDetailRow> _people = new();
+    private readonly Dictionary<int, string> _typed = new();
+    private PayrollEmployee? _edit;
+    private int _itemId;
+    private DateOnly _month = new(DateTime.Today.Year, DateTime.Today.Month, 1);
+    private bool _oneMonth;
+    private bool _details;
+    private string? _search;
+    private bool _ready;
+    private bool _allowed;
+    private bool _canEdit;
+    private bool _busy;
+    private bool _loading = true;
+
+    protected override async Task OnPageInitializedAsync()
+    {
+        _ready = Schema.PayrollReady();
+        _allowed = Rights.CanView(AppPages.HrSalaries) && await InMainOfficeAsync();
+        if (!_ready || !_allowed) return;
+        _canEdit = MayEdit(AppPages.HrPayroll);
+        if (DateOnly.TryParseExact(MonthFromQuery + "-01", "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var m)) _month = m;
+        _items = await Pay.GetItemsAsync(activeOnly: true);
+        _itemId = _items.FirstOrDefault()?.ItemId ?? 0;
+        await ShowAsync(DetailsFromQuery);
+    }
+
+    private async Task ShowAsync(bool details)
+    {
+        _details = details;
+        _edit = null;
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        _loading = true;
+        if (_details) _people = await Pay.GetDetailsAsync(CurrentUserId);
+        else { _rows = await Pay.GetAmountsAsync(_itemId, _month, CurrentUserId); Fill(); }
+        _loading = false;
+    }
+
+    /// <summary>The boxes show what was entered for exactly this month.</summary>
+    private void Fill()
+    {
+        _typed.Clear();
+        foreach (var r in _rows) _typed[r.UserId] = Text(Here(r));
+    }
+
+    private decimal? Here(PayAmountRow r) => _oneMonth ? r.OneMonthHere : r.StandingHere;
+    private static string Text(decimal? v) => v?.ToString("0.##", CultureInfo.InvariantCulture) ?? "";
+    private bool IsChanged(PayAmountRow r) => Read(_typed.GetValueOrDefault(r.UserId)) != Here(r);
+    private static decimal? Read(string? text) => decimal.TryParse(text, NumberStyles.Number, CultureInfo.InvariantCulture, out var v) ? v : null;
+    private Dictionary<int, decimal?> Changes => _rows.Where(IsChanged).ToDictionary(r => r.UserId, r => Read(_typed.GetValueOrDefault(r.UserId)));
+    private bool Match(params string[] texts) => string.IsNullOrWhiteSpace(_search) || texts.Any(t => t.Contains(_search.Trim(), StringComparison.OrdinalIgnoreCase));
+    private static string YesNo(bool v) => v ? "Yes" : "No";
+
+    private async Task SaveAsync()
+    {
+        if (_busy) return;
+        _busy = true;
+        try
+        {
+            var result = await Pay.SaveAmountsAsync(_itemId, _month, _oneMonth, Changes, CurrentUserId);
+            if (!result.Ok) { Snackbar.Add(result.Error!, Severity.Error); return; }
+            Snackbar.Add("Amounts saved. Calculate the payroll of the month again to use them.", Severity.Success);
+            await LoadAsync();
+        }
+        finally { _busy = false; }
+    }
+
+    private void Edit(PayrollEmployee d) => _edit = new PayrollEmployee
+    {
+        UserId = d.UserId, StaffGroup = d.StaffGroup, OnPayroll = d.OnPayroll, HasInsurance = d.HasInsurance, PaysZakat = d.PaysZakat, BankName = d.BankName,
+        BankBranch = d.BankBranch, BankAccount = d.BankAccount, AccountHolder = d.AccountHolder, RowVersion = d.RowVersion
+    };
+
+    private async Task SaveDetailsAsync()
+    {
+        if (_edit is null || _busy) return;
+        _busy = true;
+        try
+        {
+            var result = await Pay.SaveDetailsAsync(_edit, CurrentUserId);
+            if (!result.Ok) { Snackbar.Add(result.Error!, Severity.Error); return; }
+            Snackbar.Add("Pay details saved.", Severity.Success);
+            _edit = null;
+            await LoadAsync();
+        }
+        finally { _busy = false; }
+    }
+}

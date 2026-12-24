@@ -1,0 +1,143 @@
+@page "/hr/employees"
+@attribute [Authorize(Policy = AppPages.View + AppPages.HrEmployees)]
+@inherits ErbPageBase
+@inject HrService Hr
+@inject SchemaStatus Schema
+@inject NavigationManager Nav
+@inject ISnackbar Snackbar
+
+<PageTitle>Employees</PageTitle>
+
+<PageHeading Icon="PageIcons.HrEmployees" Class="mb-1">Employees <span class="trk-ar" lang="ar" dir="rtl">الموظفون</span></PageHeading>
+<MudText Typo="Typo.body2" Class="mb-3">
+    Every employee is also a user of the system. An employee without an email or password is kept here for leave, timesheets and salary, and cannot sign in.
+</MudText>
+
+@if (!_ready)
+{
+    <MudAlert Severity="Severity.Error">@HrSchema.Message</MudAlert>
+    return;
+}
+
+@if (_canEdit && _editId is int editId)
+{
+    <EmployeeForm @key="editId" EmployeeId="editId" OnSaved="SavedAsync" OnCancel="() => _editId = null" />
+}
+
+@if (_canEdit && _toAdd.Count > 0)
+{
+    <MudAlert Severity="Severity.Info" Class="mb-3">
+        <div class="d-flex align-center flex-wrap" style="gap:12px;">
+            <div>@_toAdd.Count user@(_toAdd.Count == 1 ? " has" : "s have") no HR record yet: @string.Join(", ", _toAdd.Take(8).Select(u => u.Name))@(_toAdd.Count > 8 ? " and more" : ""). After adding them, open each one to enter the supervisor, hire date and salary.</div>
+            <MudButton Variant="Variant.Filled" Color="Color.Primary" Size="Size.Small" StartIcon="@Icons.Material.Filled.GroupAdd" OnClick="AddAllAsync" Disabled="_busy">Add all to the employees</MudButton>
+        </div>
+    </MudAlert>
+}
+
+<MudTable Items="Shown" Dense="true" Hover="true" Loading="_loading" Breakpoint="Breakpoint.None" T="EmployeeRow" OnRowClick="e => Open(e.Item)" RowStyle="cursor:pointer;">
+    <ToolBarContent>
+        <MudTextField @bind-Value="_search" Placeholder="Search" Immediate="true" Adornment="Adornment.Start" AdornmentIcon="@Icons.Material.Filled.Search" AdornmentColor="Color.Primary" Class="mt-0 mr-3" Style="max-width:260px;" />
+        <MudCheckBox T="bool" @bind-Value="_inactive" Label="Show inactive" Color="Color.Primary" />
+        <MudSpacer />
+        @if (_canEdit)
+        {
+            @if (_users.Count > 0)
+            {
+                <MudMenu Label="Add a user" Variant="Variant.Outlined" Color="Color.Primary" StartIcon="@Icons.Material.Filled.PersonSearch" Class="mr-2" Dense="true" MaxHeight="320">
+                    @foreach (var u in _users)
+                    {
+                        <MudMenuItem OnClick="() => _editId = u.UserId">@u.Name</MudMenuItem>
+                    }
+                </MudMenu>
+            }
+            <MudButton Variant="Variant.Filled" Color="Color.Primary" StartIcon="@Icons.Material.Filled.PersonAdd" OnClick="() => _editId = 0">New employee</MudButton>
+        }
+    </ToolBarContent>
+    <HeaderContent>
+        <MudTh>Code</MudTh>
+        <MudTh>Name</MudTh>
+        <MudTh>Job title</MudTh>
+        <MudTh>Department</MudTh>
+        <MudTh>Office</MudTh>
+        <MudTh>HR supervisor</MudTh>
+        <MudTh>Hired</MudTh>
+        @if (_seesSalaries) { <MudTh Style="text-align:right;">Monthly salary</MudTh> }
+        <MudTh>Signs in</MudTh>
+        <MudTh>Active</MudTh>
+    </HeaderContent>
+    <RowTemplate Context="r">
+        <MudTd>@r.Code</MudTd>
+        <MudTd><MudLink Href="@($"/hr/employees/{r.UserId}")">@r.Name</MudLink></MudTd>
+        <MudTd>@r.JobTitle</MudTd>
+        <MudTd>@r.Department</MudTd>
+        <MudTd>@r.Office</MudTd>
+        <MudTd>@r.Supervisor</MudTd>
+        <MudTd Style="white-space:nowrap;">@r.HireDate?.ToString("yyyy-MM-dd")</MudTd>
+        @if (_seesSalaries) { <MudTd Style="text-align:right; white-space:nowrap;">@(r.Salary is decimal s ? $"{s:N2} {r.Currency}" : "")</MudTd> }
+        <MudTd>@(r.CanSignIn ? "Yes" : "No")</MudTd>
+        <MudTd>@(r.IsActive ? "Yes" : "No")</MudTd>
+    </RowTemplate>
+    <NoRecordsContent><MudText>@(_rows.Count == 0 ? "No employees yet. Add the users of the system, or a new employee." : "Nothing matches the search.")</MudText></NoRecordsContent>
+    <PagerContent><MudTablePager PageSizeOptions="new[] { 25, 50, 100 }" /></PagerContent>
+</MudTable>
+
+@code {
+    private List<EmployeeRow> _rows = new();
+    private List<HrPerson> _users = new();
+    private List<HrPerson> _toAdd = new();
+    private bool _busy;
+    private string _search = "";
+    private bool _inactive;
+    private bool _ready;
+    private bool _canEdit;
+    private bool _seesSalaries;
+    private bool _loading = true;
+    private int? _editId;
+
+    protected override async Task OnPageInitializedAsync()
+    {
+        _ready = Schema.HrReady();
+        if (!_ready) return;
+        _canEdit = MayEdit(AppPages.HrEmployees);
+        _seesSalaries = Rights.CanView(AppPages.HrSalaries);
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        _loading = true;
+        _rows = await Hr.GetEmployeesAsync(CurrentUserId);
+        _users = await Hr.GetUsersWithoutProfileAsync(CurrentUserId);
+        _toAdd = await Hr.GetUsersToAddAsync(CurrentUserId);
+        _loading = false;
+    }
+
+    private IEnumerable<EmployeeRow> Shown => _rows.Where(r => (_inactive || r.IsActive)
+        && (string.IsNullOrWhiteSpace(_search) || new[] { r.Code, r.Name, r.JobTitle, r.Department, r.Office, r.Supervisor, r.Email }
+            .Any(t => t?.Contains(_search.Trim(), StringComparison.OrdinalIgnoreCase) ?? false)));
+
+    private void Open(EmployeeRow? row)
+    {
+        if (row is not null) Nav.NavigateTo($"/hr/employees/{row.UserId}");
+    }
+
+    private async Task AddAllAsync()
+    {
+        if (_busy) return;
+        _busy = true;
+        try
+        {
+            var (result, added) = await Hr.AddAllUsersAsync(CurrentUserId);
+            if (result.Ok) Snackbar.Add($"{added} added. Open each one to enter the supervisor, hire date and salary.", Severity.Success);
+            else Snackbar.Add(result.Error!, Severity.Error);
+            await LoadAsync();
+        }
+        finally { _busy = false; }
+    }
+
+    private async Task SavedAsync(int id)
+    {
+        _editId = null;
+        await LoadAsync();
+    }
+}

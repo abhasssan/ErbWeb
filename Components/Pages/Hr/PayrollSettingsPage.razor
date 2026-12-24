@@ -1,0 +1,236 @@
+@page "/hr/payroll/settings"
+@attribute [Authorize(Policy = AppPages.View + AppPages.HrPayrollSettings)]
+@inherits ErbPageBase
+@inject PayrollService Pay
+@inject MasterDataService Data
+@inject SchemaStatus Schema
+@inject ISnackbar Snackbar
+
+<PageTitle>Payroll settings</PageTitle>
+
+<PageHeading Icon="PageIcons.HrPayrollSettings" Class="mb-3">Payroll settings <span class="trk-ar" lang="ar" dir="rtl">إعدادات الرواتب</span></PageHeading>
+
+@if (!_ready)
+{
+    <MudAlert Severity="Severity.Error">@HrSchema.PayrollMessage</MudAlert>
+    return;
+}
+@if (!_canEdit) { <MudAlert Severity="Severity.Info" Class="mb-3">You can read these settings. Changing them needs Edit on "Payroll settings", the tick "See salaries" and the main office.</MudAlert> }
+
+@* ---------------------------------------------------------------- pay rules *@
+<MudPaper Class="pa-4 mb-3">
+    <div class="d-flex align-center flex-wrap mb-2" style="gap:8px;">
+        <MudText Typo="Typo.h6">Pay rules</MudText>
+        <MudSpacer />
+        @if (_canEdit && _rule is null) { <MudButton Size="Size.Small" Variant="Variant.Outlined" Color="Color.Primary" StartIcon="@Icons.Material.Filled.Add" OnClick="NewRule">New rules from a month</MudButton> }
+    </div>
+    <MudText Typo="Typo.body2" Class="mb-2">The percents and tax amounts, valid from a month until the next rules. Rules used by an approved payroll cannot be changed. A payroll can only be approved after finance confirmed its rules.</MudText>
+    @if (_rule is { } r)
+    {
+        <MudGrid Class="mb-3">
+            <MudItem xs="12" sm="3"><MudText Typo="Typo.caption">From month</MudText><InputDate Type="InputDateType.Month" @bind-Value="r.EffectiveFrom" class="date-input" aria-label="From month" /></MudItem>
+            <MudItem xs="6" sm="3"><MudNumericField T="decimal" @bind-Value="r.CostOfLivingPercent" Label="Cost of living, % of gross" Min="0m" Max="100m" HideSpinButtons="true" /></MudItem>
+            <MudItem xs="6" sm="3"><MudNumericField T="decimal" @bind-Value="r.TransportPercent" Label="Transport, % of gross" Min="0m" Max="100m" HideSpinButtons="true" /></MudItem>
+            <MudItem xs="6" sm="3"><MudNumericField T="decimal" @bind-Value="r.EmployeeNsiPercent" Label="Insurance, employee %" Min="0m" Max="100m" HideSpinButtons="true" /></MudItem>
+            <MudItem xs="6" sm="3"><MudNumericField T="decimal" @bind-Value="r.EmployerNsiPercent" Label="Insurance, employer %" Min="0m" Max="100m" HideSpinButtons="true" /></MudItem>
+            <MudItem xs="6" sm="3"><MudNumericField T="decimal" @bind-Value="r.TaxPercent" Label="Income tax %" Min="0m" Max="100m" HideSpinButtons="true" /></MudItem>
+            <MudItem xs="6" sm="3"><MudNumericField T="decimal" @bind-Value="r.TaxExemptAmount" Label="@($"Taken off before tax ({_baseCurrency})")" Min="0m" Format="N2" HideSpinButtons="true" /></MudItem>
+            <MudItem xs="6" sm="3"><MudNumericField T="decimal" @bind-Value="r.TaxFixedAmount" Label="@($"Fixed tax added ({_baseCurrency})")" Min="0m" Format="N2" HideSpinButtons="true" /></MudItem>
+            <MudItem xs="6" sm="3"><MudNumericField T="decimal" @bind-Value="r.AllowanceTaxPercent" Label="Tax on allowances %" Min="0m" Max="100m" HideSpinButtons="true" /></MudItem>
+            <MudItem xs="6" sm="3"><MudNumericField T="decimal" @bind-Value="r.ZakatPercent" Label="Zakat %" Min="0m" Max="100m" HideSpinButtons="true" /></MudItem>
+            <MudItem xs="12">
+                <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="SaveRuleAsync" Disabled="_busy" Class="mr-2">Save rules</MudButton>
+                <MudButton OnClick="() => _rule = null">Cancel</MudButton>
+            </MudItem>
+        </MudGrid>
+    }
+    <div class="sheet-wrap">
+        <table class="sheet">
+            <thead><tr><th>From</th><th class="num">Cost of living</th><th class="num">Transport</th><th class="num">Insurance, employee</th><th class="num">Insurance, employer</th><th class="num">Income tax</th><th class="num">Off before tax</th><th class="num">Fixed tax</th><th class="num">Tax on allowances</th><th class="num">Zakat</th><th>Checked by finance</th>@if (_canEdit) { <th></th> }</tr></thead>
+            <tbody>
+                @foreach (var x in _rules)
+                {
+                    <tr @key="x.Rule.RuleId">
+                        <td class="txt">@PayrollService.MonthName(x.Rule.EffectiveFrom)</td>
+                        <td class="ro">@P(x.Rule.CostOfLivingPercent)</td><td class="ro">@P(x.Rule.TransportPercent)</td><td class="ro">@P(x.Rule.EmployeeNsiPercent)</td><td class="ro">@P(x.Rule.EmployerNsiPercent)</td>
+                        <td class="ro">@P(x.Rule.TaxPercent)</td><td class="ro">@x.Rule.TaxExemptAmount.ToString("N2") @_baseCurrency</td><td class="ro">@x.Rule.TaxFixedAmount.ToString("N2") @_baseCurrency</td><td class="ro">@P(x.Rule.AllowanceTaxPercent)</td><td class="ro">@P(x.Rule.ZakatPercent)</td>
+                        <td class="txt">@(x.Rule.CheckedAt is { } at ? $"{x.CheckedBy}, {at:yyyy-MM-dd}" : "Not yet")</td>
+                        @if (_canEdit)
+                        {
+                            <td class="txt" style="white-space:nowrap;">
+                                @if (x.Rule.CheckedAt is null)
+                                {
+                                    @if (_confirm == x.Rule.RuleId)
+                                    {
+                                        <MudButton Size="Size.Small" Variant="Variant.Filled" Color="Color.Success" OnClick="() => ConfirmAsync(x.Rule)" Disabled="_busy">These values are right</MudButton>
+                                        <MudButton Size="Size.Small" OnClick="() => _confirm = 0">Not yet</MudButton>
+                                    }
+                                    else { <MudButton Size="Size.Small" Color="Color.Success" OnClick="() => _confirm = x.Rule.RuleId">Confirm</MudButton> }
+                                }
+                                @if (!x.Used) { <MudButton Size="Size.Small" OnClick="() => _rule = Copy(x.Rule, x.Rule.RuleId)">Edit</MudButton> }
+                            </td>
+                        }
+                    </tr>
+                }
+            </tbody>
+        </table>
+    </div>
+</MudPaper>
+
+@* ---------------------------------------------------------------- types *@
+<MudPaper Class="pa-4 mb-3">
+    <div class="d-flex align-center flex-wrap mb-2" style="gap:8px;">
+        <MudText Typo="Typo.h6">Allowance and deduction types</MudText>
+        <MudSpacer />
+        @if (_canEdit && _item is null) { <MudButton Size="Size.Small" Variant="Variant.Outlined" Color="Color.Primary" StartIcon="@Icons.Material.Filled.Add" OnClick="() => _item = new PayrollItem()">New type</MudButton> }
+    </div>
+    <MudText Typo="Typo.body2" Class="mb-2">Cost of living, transport, income tax, insurance and zakat are worked out from the pay rules above, so they are not in this list. Default amounts are per month in @_s?.Currency.</MudText>
+    @if (_item is { } i)
+    {
+        <MudGrid Class="mb-3">
+            <MudItem xs="12" sm="2">
+                <MudSelect T="string" @bind-Value="i.Kind" Label="Kind" Disabled="@(i.ItemId != 0)">
+                    <MudSelectItem T="string" Value="@PayrollItem.Allowance">Allowance</MudSelectItem>
+                    <MudSelectItem T="string" Value="@PayrollItem.Deduction">Deduction</MudSelectItem>
+                </MudSelect>
+            </MudItem>
+            <MudItem xs="12" sm="3"><MudTextField @bind-Value="i.Name" Label="Name" MaxLength="100" /></MudItem>
+            <MudItem xs="12" sm="3"><MudTextField @bind-Value="i.NameAr" Label="Arabic name" MaxLength="100" /></MudItem>
+            <MudItem xs="6" sm="2"><MudNumericField T="decimal" @bind-Value="i.DefaultAmount" Label="Default amount" Min="0m" Format="N2" HideSpinButtons="true" /></MudItem>
+            <MudItem xs="6" sm="2"><MudNumericField T="int" @bind-Value="i.SortOrder" Label="Order in the list" HideSpinButtons="true" /></MudItem>
+            <MudItem xs="12" Class="d-flex flex-wrap" Style="gap:8px;">
+                <MudCheckBox T="bool" @bind-Value="i.IsForAll" Color="Color.Primary" Label="Everybody gets the default amount" />
+                <MudCheckBox T="bool" @bind-Value="i.IsProrated" Color="Color.Primary" Label="Less in a month with fewer paid days" />
+                @if (i.Kind == PayrollItem.Allowance)
+                {
+                    <MudCheckBox T="bool" @bind-Value="i.IsTaxed" Color="Color.Primary" Label="Taxed as an allowance" />
+                }
+                else
+                {
+                    <MudCheckBox T="bool" @bind-Value="i.IsTax" Color="Color.Primary" Label="It is a tax" />
+                    <MudCheckBox T="bool" @bind-Value="i.ReducesCost" Color="Color.Primary" Label="The projects pay less too" />
+                }
+                <MudCheckBox T="bool" @bind-Value="i.IsActive" Color="Color.Primary" Label="In use" />
+            </MudItem>
+            <MudItem xs="12">
+                <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="SaveItemAsync" Disabled="_busy" Class="mr-2">Save type</MudButton>
+                <MudButton OnClick="() => _item = null">Cancel</MudButton>
+            </MudItem>
+        </MudGrid>
+    }
+    <div class="sheet-wrap">
+        <table class="sheet">
+            <thead><tr><th>Kind</th><th>Name</th><th>Arabic name</th><th class="num">Default amount</th><th>Everybody</th><th>Follows paid days</th><th>Tax</th><th>In use</th>@if (_canEdit) { <th></th> }</tr></thead>
+            <tbody>
+                @foreach (var x in _items)
+                {
+                    <tr @key="x.ItemId" class="@(x.IsActive ? "" : "muted")">
+                        <td class="txt">@x.Kind</td><td class="txt">@x.Name@(x.ReducesCost ? " (the projects pay less too)" : "")</td><td class="txt" lang="ar" dir="rtl">@x.NameAr</td>
+                        <td class="ro">@(x.DefaultAmount == 0 ? "" : x.DefaultAmount.ToString("N2"))</td>
+                        <td class="txt">@(x.IsForAll ? "Yes" : "")</td><td class="txt">@(x.IsProrated ? "Yes" : "")</td><td class="txt">@(x.IsTaxed ? "Taxed" : x.IsTax ? "Is a tax" : "")</td><td class="txt">@(x.IsActive ? "Yes" : "No")</td>
+                        @if (_canEdit) { <td class="txt"><MudButton Size="Size.Small" OnClick="() => _item = Copy(x)">Edit</MudButton></td> }
+                    </tr>
+                }
+            </tbody>
+        </table>
+    </div>
+</MudPaper>
+
+@* ---------------------------------------------------------------- general *@
+@if (_s is { } s)
+{
+    <MudPaper Class="pa-4 mb-3">
+        <MudText Typo="Typo.h6" Class="mb-2">General</MudText>
+        <MudGrid>
+            <MudItem xs="6" sm="3"><MudTextField @bind-Value="s.Currency" Label="Payroll currency" MaxLength="3" Disabled="!_canEdit" HelperText="Of the default amounts and the rate of the month" /></MudItem>
+            <MudItem xs="6" sm="3"><MudNumericField T="decimal" @bind-Value="s.StartExchangeRate" Label="@($"First month: {_baseCurrency} for 1")" Min="0m" Format="0.######" HideSpinButtons="true" Disabled="!_canEdit" /></MudItem>
+            <MudItem xs="6" sm="3"><MudNumericField T="decimal" @bind-Value="s.StartNissab" Label="@($"First month: nissab ({_baseCurrency})")" Min="0m" Format="N2" HideSpinButtons="true" Disabled="!_canEdit" /></MudItem>
+            <MudItem xs="6" sm="3"><MudNumericField T="decimal" @bind-Value="s.StartBasicNeeds" Label="@($"First month: basic needs ({_baseCurrency})")" Min="0m" Format="N2" HideSpinButtons="true" Disabled="!_canEdit" /></MudItem>
+            <MudItem xs="12" sm="6">
+                <MudSelect T="int?" @bind-Value="s.PayableAccountId" Label="Account for tax and insurance to pay" Clearable="true" Disabled="!_canEdit"
+                           HelperText="@(_accounts.Count == 0 ? "There is no liability account that takes entries yet. Add one on the Chart of accounts page." : "The journal entry of the salaries books here what is held back: tax, zakat, insurance and other deductions")">
+                    @foreach (var a in _accounts)
+                    {
+                        <MudSelectItem T="int?" Value="@((int?)a.AccountId)">@a.AccountCode - @a.AccountName</MudSelectItem>
+                    }
+                </MudSelect>
+            </MudItem>
+            @if (_canEdit) { <MudItem xs="12"><MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="SaveSettingsAsync" Disabled="_busy">Save</MudButton></MudItem> }
+        </MudGrid>
+    </MudPaper>
+}
+
+@code {
+    private PayrollSetting? _s;
+    private List<(PayrollRule Rule, bool Used, string? CheckedBy)> _rules = new();
+    private List<PayrollItem> _items = new();
+    private List<ChartOfAccount> _accounts = new();
+    private PayrollRule? _rule;
+    private PayrollItem? _item;
+    private int _confirm;
+    private string _baseCurrency = "";
+    private bool _ready;
+    private bool _canEdit;
+    private bool _busy;
+
+    protected override async Task OnPageInitializedAsync()
+    {
+        _ready = Schema.PayrollReady();
+        if (!_ready) return;
+        _canEdit = MayEdit(AppPages.HrPayrollSettings) && Rights.CanView(AppPages.HrSalaries) && await InMainOfficeAsync();
+        _baseCurrency = await Data.GetBaseCurrencyAsync();
+        _accounts = await Pay.GetLiabilityAccountsAsync();
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        _s = await Pay.GetSettingsAsync();
+        _rules = await Pay.GetRulesAsync();
+        _items = await Pay.GetItemsAsync();
+        _confirm = 0;
+    }
+
+    private static string P(decimal v) => v.ToString("0.####") + "%";
+
+    private void NewRule()
+    {
+        var last = _rules.Count > 0 ? _rules[0].Rule : new PayrollRule();
+        _rule = Copy(last, 0);
+        var next = new DateOnly(DateTime.Today.Year, DateTime.Today.Month, 1).AddMonths(1);
+        _rule.EffectiveFrom = next > last.EffectiveFrom ? next : last.EffectiveFrom.AddMonths(1);
+    }
+
+    private static PayrollRule Copy(PayrollRule r, int id) => new()
+    {
+        RuleId = id, EffectiveFrom = r.EffectiveFrom, CostOfLivingPercent = r.CostOfLivingPercent, TransportPercent = r.TransportPercent, EmployeeNsiPercent = r.EmployeeNsiPercent,
+        EmployerNsiPercent = r.EmployerNsiPercent, TaxPercent = r.TaxPercent, TaxExemptAmount = r.TaxExemptAmount, TaxFixedAmount = r.TaxFixedAmount,
+        AllowanceTaxPercent = r.AllowanceTaxPercent, ZakatPercent = r.ZakatPercent, RowVersion = r.RowVersion
+    };
+
+    private static PayrollItem Copy(PayrollItem i) => new()
+    {
+        ItemId = i.ItemId, Kind = i.Kind, Name = i.Name, NameAr = i.NameAr, DefaultAmount = i.DefaultAmount, IsForAll = i.IsForAll, IsTaxed = i.IsTaxed, IsProrated = i.IsProrated,
+        IsTax = i.IsTax, ReducesCost = i.ReducesCost, IsActive = i.IsActive, SortOrder = i.SortOrder, RowVersion = i.RowVersion
+    };
+
+    private async Task RunAsync(Func<Task<Result>> action, string done, Action? after = null)
+    {
+        if (_busy) return;
+        _busy = true;
+        try
+        {
+            var result = await action();
+            if (!result.Ok) { Snackbar.Add(result.Error!, Severity.Error); return; }
+            Snackbar.Add(done, Severity.Success);
+            after?.Invoke();
+            await LoadAsync();
+        }
+        finally { _busy = false; }
+    }
+
+    private Task SaveRuleAsync() => RunAsync(() => Pay.SaveRuleAsync(_rule!, CurrentUserId), "Rules saved. Confirm them when finance has checked them.", () => _rule = null);
+    private Task ConfirmAsync(PayrollRule r) => RunAsync(() => Pay.ConfirmRuleAsync(r.RuleId, r.RowVersion, CurrentUserId), "Rules confirmed.");
+    private Task SaveItemAsync() => RunAsync(() => Pay.SaveItemAsync(_item!, CurrentUserId), "Type saved.", () => _item = null);
+    private Task SaveSettingsAsync() => RunAsync(() => Pay.SaveSettingsAsync(_s!, CurrentUserId), "Settings saved.");
+}

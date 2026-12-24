@@ -1,0 +1,132 @@
+@page "/admin/workflows"
+@attribute [Authorize(Roles = "Administrator")]
+@inherits ErbPageBase
+@inject WorkflowAdminService Admin
+@inject WorkQueueService Queue
+@inject ISnackbar Snackbar
+@inject NavigationManager Nav
+
+<PageTitle>Approval routes</PageTitle>
+
+<PageHeading Icon="PageIcons.ApprovalRoutes" Class="mb-2">Approval routes</PageHeading>
+<MudText Typo="Typo.body2" Class="mb-4">
+    A route is the list of steps a document goes through. When a document is submitted, the active route of its kind that
+    fits its amount and currency is used (if several fit, the one with the highest starting amount).
+</MudText>
+
+<div class="mb-3">
+    <MudButton Variant="Variant.Filled" Color="Color.Primary" StartIcon="@Icons.Material.Filled.Add" Href="/admin/workflows/new">New route</MudButton>
+</div>
+
+@if (_loading)
+{
+    <MudProgressLinear Indeterminate="true" />
+}
+else
+{
+    @foreach (var group in _rows.GroupBy(r => r.DocType))
+    {
+        <MudText Typo="Typo.h6" Class="mt-4 mb-2">@WorkflowAdminService.DocTypeName(group.Key)</MudText>
+        <MudPaper Class="pa-2" Style="overflow-x:auto;">
+            <MudSimpleTable Dense="true" Hover="true" Style="min-width:760px;">
+                <thead><tr><th>Name</th><th>Applies to</th><th>Steps</th><th>Running</th><th>Status</th><th></th></tr></thead>
+                <tbody>
+                    @foreach (var r in group)
+                    {
+                        <tr>
+                            <td>@r.TemplateName</td>
+                            <td>@Range(r)</td>
+                            <td>@r.Steps</td>
+                            <td>@(r.InProgress == 0 ? "" : r.InProgress.ToString())</td>
+                            <td><MudChip T="string" Size="Size.Small" Color="@(r.IsActive ? Color.Success : Color.Default)">@(r.IsActive ? "On" : "Off")</MudChip></td>
+                            <td><MudButton Size="Size.Small" Href="@($"/admin/workflows/{r.TemplateId}")">Open</MudButton></td>
+                        </tr>
+                    }
+                </tbody>
+            </MudSimpleTable>
+        </MudPaper>
+    }
+    @if (_rows.Count == 0)
+    {
+        <MudAlert Severity="Severity.Warning">There is no route yet. Nobody can submit a document until a route exists.</MudAlert>
+    }
+
+    <MudText Typo="Typo.h6" Class="mt-6 mb-1">After the last approval</MudText>
+    <MudText Typo="Typo.body2" Class="mb-2">
+        The roles that take an approved document from here. It shows in their Inbox (at its location, and for main office users)
+        until they do the next step. The person who prepared it gets a notice in their Inbox.
+    </MudText>
+    @if (_queueRoles is null)
+    {
+        <MudAlert Severity="Severity.Info">Run ngo_procurement_alter_27_work_queues_notices.sql on the database to use this.</MudAlert>
+    }
+    else
+    {
+        <MudPaper Class="pa-2" Style="overflow-x:auto;">
+            <MudSimpleTable Dense="true" Style="min-width:760px;">
+                <thead><tr><th>Document</th><th>Next step</th><th style="width:40%;">Goes to</th><th></th></tr></thead>
+                <tbody>
+                    @foreach (var kind in WorkQueueService.Kinds)
+                    {
+                        var k = kind;
+                        <tr>
+                            <td>@WorkflowAdminService.DocTypeName(k)</td>
+                            <td>@WorkQueueService.NextAction(k)</td>
+                            <td>
+                                <MudSelect T="int" MultiSelection="true" Dense="true" Margin="Margin.Dense" Variant="Variant.Outlined"
+                                           Placeholder="Nobody (only the notice)"
+                                           SelectedValues="_queueRoles[k]" SelectedValuesChanged="@(v => _queueRoles[k] = v.ToHashSet())"
+                                           MultiSelectionTextFunc="@(names => string.Join(", ", names))"
+                                           ToStringFunc="@(id => _roles.FirstOrDefault(r => r.RoleId == id)?.RoleName ?? "")">
+                                    @foreach (var r in _roles)
+                                    {
+                                        <MudSelectItem T="int" Value="r.RoleId">@r.RoleName</MudSelectItem>
+                                    }
+                                </MudSelect>
+                            </td>
+                            <td><MudButton Size="Size.Small" Variant="Variant.Outlined" Disabled="_saving" OnClick="() => SaveQueueAsync(k)">Save</MudButton></td>
+                        </tr>
+                    }
+                </tbody>
+            </MudSimpleTable>
+        </MudPaper>
+    }
+}
+
+@code {
+    private List<TemplateRow> _rows = new();
+    private bool _loading = true;
+
+    private List<RoleChoice> _roles = new();
+    /// <summary>Roles per kind of document; null while alter_27 has not run.</summary>
+    private Dictionary<string, HashSet<int>>? _queueRoles;
+    private bool _saving;
+
+    protected override async Task OnPageInitializedAsync()
+    {
+        _rows = await Admin.GetListAsync();
+        _roles = await Admin.GetRoleChoicesAsync();
+        var saved = await Queue.GetQueueRolesAsync();
+        _queueRoles = saved is null ? null
+            : WorkQueueService.Kinds.ToDictionary(k => k, k => saved.Where(s => s.DocType == k).Select(s => s.RoleId).ToHashSet());
+        _loading = false;
+    }
+
+    private async Task SaveQueueAsync(string kind)
+    {
+        if (_queueRoles is null) return;
+        _saving = true;
+        var result = await Queue.SaveQueueRolesAsync(kind, _queueRoles[kind]);
+        _saving = false;
+        if (result.Ok) Snackbar.Add($"{WorkflowAdminService.DocTypeName(kind)}: saved.", Severity.Success);
+        else Snackbar.Add(result.Error ?? "Not saved.", Severity.Error);
+    }
+
+    private static string Range(TemplateRow r)
+    {
+        if (r.MinAmount is null && r.MaxAmount is null) return r.Currency is null ? "Every amount" : $"Every amount in {r.Currency}";
+        var from = r.MinAmount is decimal lo ? $"from {lo:N2}" : "";
+        var to = r.MaxAmount is decimal hi ? $"up to (not including) {hi:N2}" : "";
+        return $"{from} {to} {r.Currency}".Trim();
+    }
+}

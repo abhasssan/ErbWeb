@@ -1,0 +1,150 @@
+@* Chooses the budget line of one document row: a drop-down with a search box and collapsed group headers. *@
+<div class="budget-picker">
+    <button type="button" class="budget-picker-field" aria-expanded="@(_open ? "true" : "false")" @onclick="Toggle">
+        <span class="@(Selected is null ? "budget-picker-empty" : null)">@(Selected?.Label ?? "Choose budget line")</span>
+        <MudIcon Icon="@(_open ? Icons.Material.Filled.ExpandLess : Icons.Material.Filled.ExpandMore)" Size="Size.Small" />
+    </button>
+    @if (Selected is { IsOpen: true } chosen)
+    {
+        <MudText Typo="Typo.caption">@chosen.Available.ToString("N2") @chosen.Currency left@(QuantityText(chosen) is { } q ? " · " + q : "")</MudText>
+    }
+
+    <MudPopover Open="_open" AnchorOrigin="Origin.BottomLeft" TransformOrigin="Origin.TopLeft" OverflowBehavior="OverflowBehavior.FlipOnOpen">
+        @if (_open)
+        {
+            var list = BudgetPickerRules.Build(Options, State, Value, Currency, _search);
+            var searching = !string.IsNullOrWhiteSpace(_search);
+            <div class="budget-picker-panel" @onkeydown="OnKeyDown">
+                <MudTextField T="string" @bind-Value="_search" Immediate="true" AutoFocus="true" Placeholder="Search in the shown budgets"
+                              Adornment="Adornment.Start" AdornmentIcon="@Icons.Material.Filled.Search" Margin="Margin.Dense" />
+                <div class="budget-picker-list">
+                    @foreach (var g in list.Groups)
+                    {
+                        var group = g;
+                        // a search opens what it finds, and a single group needs no click
+                        var forced = searching || list.Groups.Count == 1;
+                        var expanded = forced || State.OpenGroups.Contains(group.Key) || group.Key == _selectedGroup;
+                        <button type="button" @key="group.Key" class="budget-picker-group" aria-expanded="@(expanded ? "true" : "false")"
+                                @onclick="() => ToggleGroup(group.Key, expanded, forced)">
+                            <MudIcon Icon="@(expanded ? Icons.Material.Filled.ExpandMore : Icons.Material.Filled.ChevronRight)" Size="Size.Small" />
+                            <span class="budget-picker-title">@group.Title</span>
+                            <span class="budget-picker-note">@group.Summary</span>
+                        </button>
+                        if (expanded)
+                        {
+                            foreach (var o in group.Lines)
+                            {
+                                var line = o;
+                                var current = line.SubBudgetLineId == Value;
+                                var detail = line.Detail;
+                                <button type="button" @key="line.Key" class="@(current ? "budget-picker-line current" : "budget-picker-line")"
+                                        @onclick="() => ChooseAsync(line)">
+                                    <span class="budget-picker-title">
+                                        @line.BudgetCode@(string.IsNullOrWhiteSpace(detail) ? "" : " · " + detail)
+                                        @if (UnitText(line) is { } unit)
+                                        {
+                                            <span class="budget-picker-sub">@unit</span>
+                                        }
+                                    </span>
+                                    <span class="budget-picker-note">
+                                        @(line.IsOpen ? $"{line.Available:N2} {line.Currency} left" : line.Status)
+                                        @if (QuantityText(line) is { } q)
+                                        {
+                                            <span class="budget-picker-sub @(line.RemainingQty <= 0 ? "over" : null)">@q</span>
+                                        }
+                                    </span>
+                                </button>
+                            }
+                        }
+                    }
+                    @if (list.Groups.Count == 0)
+                    {
+                        <MudText Typo="Typo.body2" Class="pa-2">No lines match. Check the search and the budgets ticked at the top.</MudText>
+                    }
+                </div>
+                <div class="budget-picker-foot">
+                    <div>
+                        @if (list.HiddenWithoutMoney > 0)
+                        {
+                            <MudText Typo="Typo.caption" Class="d-block">Hidden because no money is left: @list.HiddenWithoutMoney</MudText>
+                        }
+                        @if (Currency != "")
+                        {
+                            <MudText Typo="Typo.caption" Class="d-block">Other currencies are hidden: this document is in @Currency.</MudText>
+                        }
+                        @if (BudgetPickerRules.ActiveFilter(Options, State).Count > 0)
+                        {
+                            <MudText Typo="Typo.caption" Class="d-block">Showing the budgets ticked at the top.</MudText>
+                        }
+                    </div>
+                    <MudButton Size="Size.Small" Variant="Variant.Text" OnClick="Close">Close</MudButton>
+                </div>
+            </div>
+        }
+    </MudPopover>
+</div>
+<MudOverlay @bind-Visible="_open" AutoClose="true" />
+
+@code {
+    [Parameter, EditorRequired] public IReadOnlyList<BudgetLineOption> Options { get; set; } = default!;
+    [Parameter, EditorRequired] public BudgetViewState State { get; set; } = default!;
+    /// <summary>The chosen sub-budget line.</summary>
+    [Parameter] public int? Value { get; set; }
+    [Parameter] public EventCallback<int?> ValueChanged { get; set; }
+    /// <summary>Only offer lines in this currency; empty means any.</summary>
+    [Parameter] public string Currency { get; set; } = "";
+
+    private bool _open;
+    private string _search = "";
+    private string? _selectedGroup;
+
+    private BudgetLineOption? Selected => Value is null ? null : Options.FirstOrDefault(o => o.SubBudgetLineId == Value);
+
+    private void Toggle()
+    {
+        if (_open) { Close(); return; }
+        _search = "";
+        // the group of the row's own line starts open
+        _selectedGroup = Value is null ? null
+            : BudgetPickerRules.Build(Options, State, Value, Currency, null).Groups
+                .FirstOrDefault(g => g.Lines.Any(l => l.SubBudgetLineId == Value))?.Key;
+        _open = true;
+    }
+
+    private void Close() => _open = false;
+
+    /// <summary>"Unit: Person · unit cost 120.00", or null when the line has neither.</summary>
+    private static string? UnitText(BudgetLineOption o)
+    {
+        var parts = new List<string>();
+        if (!string.IsNullOrWhiteSpace(o.Unit)) parts.Add($"Unit: {o.Unit}");
+        if (o.UnitCost is decimal c) parts.Add($"unit cost {c:N2}");
+        return parts.Count == 0 ? null : string.Join(" · ", parts);
+    }
+
+    /// <summary>"Qty 300 budgeted, 50 used, 250 left", or null when the line has no budgeted quantity.</summary>
+    private static string? QuantityText(BudgetLineOption o) =>
+        o.BudgetedQty is decimal b ? $"Qty {b:0.###} budgeted, {o.UsedQty:0.###} used, {o.RemainingQty:0.###} left" : null;
+
+    private void ToggleGroup(string key, bool expanded, bool forced)
+    {
+        if (forced) return;
+        if (expanded)
+        {
+            State.OpenGroups.Remove(key);
+            if (_selectedGroup == key) _selectedGroup = null;
+        }
+        else State.OpenGroups.Add(key);
+    }
+
+    private async Task ChooseAsync(BudgetLineOption line)
+    {
+        Close();
+        await ValueChanged.InvokeAsync(line.SubBudgetLineId);
+    }
+
+    private void OnKeyDown(KeyboardEventArgs e)
+    {
+        if (e.Key == "Escape") Close();
+    }
+}

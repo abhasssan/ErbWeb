@@ -1,0 +1,20 @@
+@* One labelled value on the number line under a document's title (DocSheetHeader Start/End), such as the date or the currency.
+   Put an input in it to edit, or give Value to show. *@
+<span class="xdoc-meta-item">
+    <span class="xdoc-meta-label">@Label@if (!string.IsNullOrWhiteSpace(LabelAr)) { <span class="ar" dir="rtl" lang="ar">@LabelAr</span> }</span>
+    @if (ChildContent is not null)
+    {
+        <span class="xdoc-meta-value edit">@ChildContent</span>
+    }
+    else
+    {
+        <b class="xdoc-meta-value">@(string.IsNullOrWhiteSpace(Value) ? "-" : Value)</b>
+    }
+</span>
+
+@code {
+    [Parameter, EditorRequired] public string Label { get; set; } = "";
+    [Parameter] public string? LabelAr { get; set; }
+    [Parameter] public string? Value { get; set; }
+    [Parameter] public RenderFragment? ChildContent { get; set; }
+}

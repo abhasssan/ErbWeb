@@ -1,0 +1,18 @@
+@page "/"
+@attribute [Authorize]
+
+<PageTitle>Home</PageTitle>
+
+<AuthorizeView>
+    <PageHeading Icon="PageIcons.Home" Class="mb-1">Welcome, @context.User.Identity?.Name</PageHeading>
+    <MudText Class="mb-4">Role: @(context.User.FindFirst(System.Security.Claims.ClaimTypes.Role)?.Value)</MudText>
+</AuthorizeView>
+
+<MudAlert Severity="Severity.Info">
+    The master data pages are ready: projects, budget lines, suppliers, locations, users and roles.
+    The inbox, purchase requests, purchase orders and payment vouchers come next.
+</MudAlert>
+
+@* Main screen picture (wwwroot/images/background.png). It is shown whole, never cropped, because it contains text;
+   see .erb-home in wwwroot/css/erb-theme.css. Only this page uses it. *@
+<div class="erb-home mt-3" role="img" aria-label="Welcome - Patients Helping Fund"></div>

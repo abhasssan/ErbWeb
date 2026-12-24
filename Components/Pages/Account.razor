@@ -1,0 +1,66 @@
+@page "/account"
+@attribute [Authorize]
+@inherits ErbPageBase
+@using System.Security.Claims
+@inject AuthService Auth
+@inject ISnackbar Snackbar
+
+<PageTitle>My account</PageTitle>
+
+<MudText Typo="Typo.h5" Class="mb-4">My account</MudText>
+
+<MudPaper Class="pa-4" Style="max-width:480px;">
+    <MudText Typo="Typo.subtitle1">@CurrentUser.Identity?.Name</MudText>
+    <MudText Typo="Typo.body2" Class="mb-4">
+        @CurrentUser.FindFirst(ClaimTypes.Email)?.Value · @CurrentUser.FindFirst(ClaimTypes.Role)?.Value
+    </MudText>
+
+    <MudText Typo="Typo.h6" Class="mb-2">Change password</MudText>
+    <EditForm Model="_model" OnValidSubmit="SaveAsync">
+        <MudTextField @bind-Value="_model.Current" InputType="InputType.Password" Label="Current password" Class="mb-2" />
+        <MudTextField @bind-Value="_model.NewPassword" InputType="InputType.Password" Label="New password"
+                      HelperText="At least 8 characters" Class="mb-2" />
+        <MudTextField @bind-Value="_model.Confirm" InputType="InputType.Password" Label="Repeat the new password" Class="mb-4" />
+        @if (!string.IsNullOrEmpty(_error))
+        {
+            <MudAlert Severity="Severity.Error" Class="mb-3">@_error</MudAlert>
+        }
+        <MudButton ButtonType="ButtonType.Submit" Variant="Variant.Filled" Color="Color.Primary" Disabled="_busy">
+            Change password
+        </MudButton>
+    </EditForm>
+</MudPaper>
+
+@code {
+    private readonly PasswordModel _model = new();
+    private string? _error;
+    private bool _busy;
+
+    private async Task SaveAsync()
+    {
+        _error = null;
+        if (_model.NewPassword != _model.Confirm) { _error = "The two new passwords do not match."; return; }
+        if (!int.TryParse(CurrentUser.FindFirst(ClaimTypes.NameIdentifier)?.Value, out var userId))
+        {
+            _error = "Sign in again and retry.";
+            return;
+        }
+
+        _busy = true;
+        try
+        {
+            var result = await Auth.ChangePasswordAsync(userId, _model.Current, _model.NewPassword);
+            if (!result.Ok) { _error = result.Error; return; }
+            Snackbar.Add("Password changed.", Severity.Success);
+            _model.Current = _model.NewPassword = _model.Confirm = "";
+        }
+        finally { _busy = false; }
+    }
+
+    private sealed class PasswordModel
+    {
+        public string Current { get; set; } = "";
+        public string NewPassword { get; set; } = "";
+        public string Confirm { get; set; } = "";
+    }
+}

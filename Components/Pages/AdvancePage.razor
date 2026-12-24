@@ -1,0 +1,9 @@
+@page "/advances/new"
+@page "/advances/{Id:int}"
+@attribute [Authorize]
+
+<AdvanceForm Id="Id" />
+
+@code {
+    [Parameter] public int Id { get; set; }
+}

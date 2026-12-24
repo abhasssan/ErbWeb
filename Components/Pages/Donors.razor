@@ -1,0 +1,183 @@
+@page "/donors"
+@attribute [Authorize(Policy = AppPages.View + AppPages.Donors)]
+@inherits ErbPageBase
+@inject DonorService DonorSvc
+@inject ISnackbar Snackbar
+
+<PageTitle>Donors</PageTitle>
+
+<PageHeading Icon="PageIcons.Donors" Class="mb-1">Donors</PageHeading>
+<MudText Typo="Typo.body2" Class="mb-4">
+    The donors that fund the projects. Choose each project's donor on the Projects page. Purchase requests, purchase orders and
+    payment vouchers show their donor, and the donor's logo prints on the right of the document header. A donor that is in use
+    cannot be deleted; make it inactive to stop it being chosen.
+</MudText>
+
+@if (!_canEdit)
+{
+    <MudAlert Severity="Severity.Info" Class="mb-3">Only the main office (administrators and finance officers) can change donors. You can read them here.</MudAlert>
+}
+
+@if (_form is not null)
+{
+    <MudPaper Class="pa-4 mb-4">
+        <MudText Typo="Typo.h6" Class="mb-2">@(_form.DonorId == 0 ? "New donor" : "Edit donor")</MudText>
+        <MudGrid>
+            <MudItem xs="12" sm="6"><MudTextField @bind-Value="_form.DonorName" Label="Donor name" MaxLength="DonorService.MaxNameLength" /></MudItem>
+            <MudItem xs="12" sm="2"><MudCheckBox T="bool" @bind-Value="_form.IsActive" Label="Active" Color="Color.Primary" /></MudItem>
+            <MudItem xs="12">
+                <MudText Typo="Typo.caption" Class="d-block">Logo (PNG or JPG, under 500 KB). A wide logo on a white or clear background prints best.</MudText>
+                <InputFile OnChange="OnLogoSelected" accept=".png,.jpg,.jpeg" />
+                @if (_form.LogoImage is { Length: > 0 })
+                {
+                    <div class="mt-2">
+                        <img alt="Logo" style="max-height:70px; max-width:240px; border:1px solid #ddd; padding:4px; background:#fff;"
+                             src="data:@(DonorService.ImageType(_form.LogoImage) ?? "image/png");base64,@Convert.ToBase64String(_form.LogoImage)" />
+                        <MudButton Size="Size.Small" OnClick="RemoveLogo" Class="ml-2">Remove logo</MudButton>
+                    </div>
+                }
+            </MudItem>
+            <MudItem xs="12">
+                <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="SaveAsync" Disabled="_busy" Class="mr-2">Save</MudButton>
+                <MudButton OnClick="() => _form = null">Cancel</MudButton>
+            </MudItem>
+        </MudGrid>
+    </MudPaper>
+}
+
+<MudTable Items="_rows" Dense="true" Hover="true" Loading="_loading" Breakpoint="Breakpoint.None">
+    <ToolBarContent>
+        <MudText Typo="Typo.h6">All donors</MudText>
+        <MudSpacer />
+        @if (_canEdit)
+        {
+            <MudButton Variant="Variant.Filled" Color="Color.Primary" StartIcon="@Icons.Material.Filled.Add" OnClick="New">New donor</MudButton>
+        }
+    </ToolBarContent>
+    <HeaderContent>
+        <MudTh>Logo</MudTh>
+        <MudTh>Donor</MudTh>
+        <MudTh>Active</MudTh>
+        <MudTh Style="text-align:right;">Used in (records)</MudTh>
+        <MudTh></MudTh>
+    </HeaderContent>
+    <RowTemplate Context="r">
+        <MudTd DataLabel="Logo">
+            @if (r.Donor.LogoImage is { Length: > 0 } logo)
+            {
+                <img alt="" style="max-height:32px; max-width:120px;" src="data:@(r.Donor.LogoContentType ?? "image/png");base64,@Convert.ToBase64String(logo)" />
+            }
+            else { <span style="color:var(--mud-palette-text-secondary);">No logo</span> }
+        </MudTd>
+        <MudTd DataLabel="Donor">@r.Donor.DonorName</MudTd>
+        <MudTd DataLabel="Active">@(r.Donor.IsActive ? "Yes" : "No")</MudTd>
+        <MudTd DataLabel="Used in (records)" Style="text-align:right;">@r.Uses</MudTd>
+        <MudTd Style="text-align:right; white-space:nowrap;">
+            @if (_canEdit)
+            {
+                @if (_confirmDeleteId == r.Donor.DonorId)
+                {
+                    <MudButton Size="Size.Small" Color="Color.Error" Variant="Variant.Filled" OnClick="() => DeleteAsync(r.Donor.DonorId)">Confirm delete</MudButton>
+                    <MudButton Size="Size.Small" OnClick="() => _confirmDeleteId = null">Keep</MudButton>
+                }
+                else
+                {
+                    <MudIconButton Icon="@Icons.Material.Filled.Edit" Color="Color.Warning" Size="Size.Small" OnClick="() => Edit(r.Donor)" />
+                    <MudIconButton Icon="@Icons.Material.Filled.Delete" Color="Color.Error" Size="Size.Small" Disabled="@(r.Uses > 0)"
+                                   OnClick="() => _confirmDeleteId = r.Donor.DonorId" />
+                }
+            }
+        </MudTd>
+    </RowTemplate>
+    <NoRecordsContent><MudText>No donors yet.</MudText></NoRecordsContent>
+</MudTable>
+
+@code {
+    private List<DonorRow> _rows = new();
+    private Donor? _form;
+    private bool _logoChanged;
+    private bool _canEdit;
+    private bool _loading = true;
+    private bool _busy;
+    private int? _confirmDeleteId;
+
+    protected override async Task OnPageInitializedAsync()
+    {
+        _canEdit = MayEdit(AppPages.Donors) && await InMainOfficeAsync();
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        _loading = true;
+        _rows = await DonorSvc.GetRowsAsync();
+        _loading = false;
+    }
+
+    private void New()
+    {
+        _form = new Donor { DonorName = "", IsActive = true };
+        _logoChanged = false;
+    }
+
+    private void Edit(Donor d)
+    {
+        _form = new Donor
+        {
+            DonorId = d.DonorId, DonorName = d.DonorName, IsActive = d.IsActive, LogoImage = d.LogoImage,
+            LogoContentType = d.LogoContentType, RowVersion = d.RowVersion
+        };
+        _logoChanged = false;
+    }
+
+    private async Task OnLogoSelected(InputFileChangeEventArgs e)
+    {
+        if (_form is null) return;
+        if (e.File.Size > DonorService.MaxLogoBytes)
+        {
+            Snackbar.Add("The logo must be under 500 KB.", Severity.Warning);
+            return;
+        }
+        using var stream = new MemoryStream();
+        await e.File.OpenReadStream(DonorService.MaxLogoBytes).CopyToAsync(stream);
+        var bytes = stream.ToArray();
+        if (DonorService.ImageType(bytes) is null)
+        {
+            Snackbar.Add("The logo must be a PNG or JPG picture.", Severity.Warning);
+            return;
+        }
+        _form.LogoImage = bytes;
+        _logoChanged = true;
+    }
+
+    private void RemoveLogo()
+    {
+        if (_form is null) return;
+        _form.LogoImage = null;
+        _logoChanged = true;
+    }
+
+    private async Task SaveAsync()
+    {
+        if (_form is null || !_canEdit) return;
+        _busy = true;
+        try
+        {
+            var result = await DonorSvc.SaveAsync(_form, _logoChanged, CurrentUserId);
+            if (!result.Ok) { Snackbar.Add(result.Error!, Severity.Error); return; }
+            Snackbar.Add("Donor saved.", Severity.Success);
+            _form = null;
+            await LoadAsync();
+        }
+        finally { _busy = false; }
+    }
+
+    private async Task DeleteAsync(int id)
+    {
+        _confirmDeleteId = null;
+        var result = await DonorSvc.DeleteAsync(id, CurrentUserId);
+        if (!result.Ok) { Snackbar.Add(result.Error!, Severity.Error); return; }
+        Snackbar.Add("Donor deleted.", Severity.Success);
+        await LoadAsync();
+    }
+}

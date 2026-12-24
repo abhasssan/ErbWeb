@@ -1,0 +1,29 @@
+@* Chooses a unit from the Units table: type to search. Offers the active units, plus the one the row already has. *@
+<MudAutocomplete T="int?" Value="Value" ValueChanged="ValueChanged" ToStringFunc="Name" SearchFunc="SearchAsync"
+                 ResetValueOnEmptyText="true" MaxItems="200" Margin="Margin" Dense="true" Label="@Label" Placeholder="Unit" />
+@if (Value is null && !string.IsNullOrWhiteSpace(OldText))
+{
+    <MudText Typo="Typo.caption" Color="Color.Warning">Was "@OldText". Choose a unit.</MudText>
+}
+
+@code {
+    [Parameter, EditorRequired] public IReadOnlyList<UnitOfMeasure> Units { get; set; } = [];
+    [Parameter] public int? Value { get; set; }
+    [Parameter] public EventCallback<int?> ValueChanged { get; set; }
+    /// <summary>A unit name typed before the list existed and not linked to a unit.</summary>
+    [Parameter] public string? OldText { get; set; }
+    [Parameter] public string? Label { get; set; }
+    [Parameter] public Margin Margin { get; set; } = Margin.Dense;
+
+    private string Name(int? id) => Units.FirstOrDefault(u => u.UnitId == id)?.UnitName ?? "";
+
+    private Task<IEnumerable<int?>> SearchAsync(string? text, CancellationToken token)
+    {
+        var typed = (text ?? "").Trim();
+        // opening the list with a unit already chosen shows every unit, not only that one
+        var all = typed == "" || string.Equals(typed, Name(Value), StringComparison.OrdinalIgnoreCase);
+        return Task.FromResult(Units
+            .Where(u => (u.IsActive || u.UnitId == Value) && (all || u.UnitName.Contains(typed, StringComparison.OrdinalIgnoreCase)))
+            .Select(u => (int?)u.UnitId));
+    }
+}

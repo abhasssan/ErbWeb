@@ -1,0 +1,4 @@
+@page "/po"
+@attribute [Authorize(Policy = AppPages.View + AppPages.PurchaseOrders)]
+
+<DocList Kind="PO" />

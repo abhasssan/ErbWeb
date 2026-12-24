@@ -1,0 +1,264 @@
+@page "/monitoring/reports"
+@attribute [Authorize]
+@inherits ErbPageBase
+@inject ActivityReportService Reports
+@inject ActivityReminderService ReportSettings
+@inject MasterDataService Data
+@inject ProjectScope Scope
+@inject SchemaStatus Schema
+@inject ISnackbar Snackbar
+
+<PageTitle>Reports</PageTitle>
+
+@* Monitoring redesign (2026-12-23): My progress reports and Reports to review in one page. Write, submit and review happen in a
+   drawer that shows the same report page (ActivityReportPage) with the same rules: the writer is a team member, the reviewer
+   their supervisor on the project team. Reviewing adds the achieved quantities to the activities, as before. *@
+<section class="pg-card pg-titlebar">
+    <div class="pg-card-head">
+        <div class="pg-card-title">
+            <PageHeading Icon="PageIcons.MyReports" Class="mb-0">Reports <span class="trk-ar" lang="ar" dir="rtl">تقارير الإنجاز</span></PageHeading>
+            <div class="pg-card-desc">
+                Weekly or monthly progress reports on the activities you follow: what was achieved on each line, and a comment. A report goes to
+                your supervisor on the project team, who reviews it or returns it. Reporting only: it never changes the accounts, the budget or a document.
+            </div>
+        </div>
+        @if (_mayWrite && _myProjects.Count > 0)
+        {
+            <div class="pg-card-actions">
+                <MudButton Variant="Variant.Filled" Color="Color.Primary" Size="Size.Small" OnClick="() => _newOpen = !_newOpen">+ New report <span class="trk-ar" lang="ar" dir="rtl">تقرير جديد</span></MudButton>
+            </div>
+        }
+    </div>
+    <MonitoringBar Page="reports" Projects="_projects" ProjectId="_projectId" ProjectIdChanged="p => _projectId = p" FromAddress="@(ProjectFromQuery is not null)" AllowAll="true" />
+    <div class="mon-subtabs" role="tablist">
+        @if (_seeMine)
+        {
+            <button type="button" role="tab" class="@(_tab == "mine" ? "on" : "")" aria-selected="@(_tab == "mine" ? "true" : "false")" @onclick="@(() => _tab = "mine")">My reports (@Mine().Count()) <span class="trk-ar" lang="ar" dir="rtl">تقاريري</span></button>
+        }
+        @if (_seeReview)
+        {
+            <button type="button" role="tab" class="@(_tab == "review" ? "on" : "")" aria-selected="@(_tab == "review" ? "true" : "false")" @onclick="@(() => _tab = "review")">To review (@Waiting().Count()) <span class="trk-ar" lang="ar" dir="rtl">للمراجعة</span></button>
+        }
+    </div>
+</section>
+
+@if (_schemaMissing)
+{
+    <MudAlert Severity="Severity.Error" Class="mb-2">The database needs ngo_procurement_alter_29_activity_plan_status.sql (Database\upgrade_scripts) before this page can open.</MudAlert>
+}
+else if (!_seeMine && !_seeReview)
+{
+    <MudAlert Severity="Severity.Warning">Your role may not open the progress reports. An administrator can tick them on the Roles page.</MudAlert>
+}
+else if (_mine is null || _waiting is null || _done is null)
+{
+    <MudProgressLinear Indeterminate="true" />
+}
+else
+{
+    @if (_newOpen && _mayWrite)
+    {
+        <section class="pg-card">
+            <div class="d-flex align-end flex-wrap" style="gap:12px;">
+                <MudSelect T="int" Value="_newProject" ValueChanged="OnNewProjectAsync" Label="Project" Style="min-width:240px; max-width:380px;">
+                    @foreach (var p in _myProjects)
+                    {
+                        <MudSelectItem T="int" Value="@p.ProjectId">@p.ProjectCode - @p.ProjectName@(ActivityTrackingService.HasEnded(p) ? " (ended)" : "")</MudSelectItem>
+                    }
+                </MudSelect>
+                <MudSelect T="string" @bind-Value="_kind" Label="Report" Style="min-width:140px; max-width:180px;">
+                    <MudSelectItem T="string" Value="@("Week")">Weekly</MudSelectItem>
+                    <MudSelectItem T="string" Value="@("Month")">Monthly</MudSelectItem>
+                </MudSelect>
+                <label class="cap">Period that holds the date<br />
+                    <input type="date" class="act-in" value="@_date.ToString("yyyy-MM-dd")" max="@DateTime.Today.ToString("yyyy-MM-dd")"
+                           @onchange="e => { if (DateOnly.TryParse(e.Value?.ToString(), out var d)) _date = d; }" />
+                </label>
+                <span class="cap">@PeriodText</span>
+                <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="StartAsync" Disabled="@(_busy || _newProject == 0)">Start or open the report</MudButton>
+                <MudButton Variant="Variant.Text" OnClick="() => _newOpen = false">Cancel</MudButton>
+            </div>
+        </section>
+    }
+
+    @if (_tab == "mine" && _seeMine)
+    {
+        <section class="pg-card pg-card-table">
+            <div class="sheet-wrap">
+                <table class="sheet mon-cards">
+                    <thead><tr><th>Period</th><th>Project</th><th>Status</th><th class="num">Lines</th><th>Reviewed by</th><th>Supervisor's comment</th><th></th></tr></thead>
+                    <tbody>
+                        @foreach (var r in Mine())
+                        {
+                            <tr>
+                                <td class="txt nowrap" data-label="Period"><button type="button" class="act-link" @onclick="() => _open = r.Report.ReportId">@MyReports.Period(r.Report)</button></td>
+                                <td class="txt" data-label="Project">@r.ProjectName</td>
+                                <td class="txt" data-label="Status"><span class="@MyReports.StatusCss(r.Report.Status)">@MyReports.StatusText(r.Report.Status)</span></td>
+                                <td class="num" data-label="Lines">@r.Lines</td>
+                                <td class="txt" data-label="Reviewed by">@r.ReviewerName</td>
+                                <td class="txt" data-label="Comment">@r.Report.ReviewComment</td>
+                                <td class="txt">
+                                    <MudButton Size="Size.Small" Variant="Variant.Outlined" OnClick="() => _open = r.Report.ReportId">Open</MudButton>
+                                    @if (r.Report.Status == "Draft" && _mayWrite)
+                                    {
+                                        <MudButton Size="Size.Small" Variant="Variant.Text" Color="Color.Error" OnClick="() => DeleteAsync(r.Report)" Disabled="_busy">Delete</MudButton>
+                                    }
+                                </td>
+                            </tr>
+                        }
+                        @if (!Mine().Any())
+                        {
+                            <tr><td class="txt" colspan="7">No progress report yet@(_projectId > 0 ? " on this project" : "").</td></tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        </section>
+    }
+    else if (_seeReview)
+    {
+        <section class="pg-card pg-card-table">
+            <div class="pg-card-head"><div class="pg-card-title"><h2>Waiting for your review <span class="pg-count">@Waiting().Count()</span></h2></div></div>
+            @ReviewTable(Waiting().ToList(), "Nothing is waiting for your review.")
+        </section>
+        <section class="pg-card pg-card-table">
+            <div class="pg-card-head"><div class="pg-card-title"><h2>Reviewed or returned by you lately</h2></div></div>
+            @ReviewTable(_done.Where(InProject).ToList(), "You have not reviewed a report yet.")
+        </section>
+    }
+
+    @if (_open is int id)
+    {
+        <div class="act-panel mon-drawer" role="dialog" aria-label="Progress report">
+            <div class="act-panel-head">
+                <div class="ttl">Progress report</div>
+                <MudIconButton Icon="@Icons.Material.Filled.Close" Size="Size.Small" OnClick="() => _open = null" aria-label="Close" />
+            </div>
+            <div class="act-tab">
+                <ActivityReportPage @key="id" ReportId="id" OnDone="DoneAsync" />
+            </div>
+        </div>
+    }
+}
+
+@code {
+    private bool _schemaMissing, _seeMine, _seeReview, _mayWrite, _busy, _newOpen;
+    private string _tab = "mine";
+    private List<Project> _projects = new(), _myProjects = new();
+    private int _projectId, _newProject;
+    private List<ReportRow>? _mine, _waiting, _done;
+    private int? _open;
+    private string _kind = "Week";
+    private DateOnly _date = DateOnly.FromDateTime(DateTime.Today);
+
+    [SupplyParameterFromQuery(Name = "project")] public int? ProjectFromQuery { get; set; }
+    /// <summary>?tab=review opens To review (old /reports-review links come here); ?tab=new opens the new-report form.</summary>
+    [SupplyParameterFromQuery(Name = "tab")] public string? TabFromQuery { get; set; }
+    /// <summary>?report=N opens that report in the drawer.</summary>
+    [SupplyParameterFromQuery(Name = "report")] public int? ReportFromQuery { get; set; }
+
+    protected override async Task OnPageInitializedAsync()
+    {
+        _schemaMissing = Schema.Missing.Any(s => new[] { "alter_28", "alter_29", "alter_35" }.Any(a => s.Contains(a, StringComparison.OrdinalIgnoreCase)));
+        if (_schemaMissing) return;
+        _seeMine = Rights.CanView(AppPages.MyReports);
+        _seeReview = Rights.CanView(AppPages.ReportsReview);
+        _mayWrite = MayEdit(AppPages.MyReports);
+        if (!_seeMine && !_seeReview) return;
+        var scope = await Scope.ForUserAsync(CurrentUserId);
+        _projects = scope.Filter(await Data.GetProjectsAsync());
+        if (ProjectFromQuery is int p && _projects.Any(x => x.ProjectId == p)) _projectId = p;
+        _myProjects = _mayWrite ? await Reports.GetMyProjectsAsync(CurrentUserId) : new();
+        _tab = !_seeMine || string.Equals(TabFromQuery, "review", StringComparison.OrdinalIgnoreCase) && _seeReview ? "review" : "mine";
+        _newOpen = string.Equals(TabFromQuery, "new", StringComparison.OrdinalIgnoreCase) && _mayWrite;
+        await OnNewProjectAsync(_myProjects.FirstOrDefault(x => x.ProjectId == _projectId)?.ProjectId
+                                ?? _myProjects.FirstOrDefault(x => !ActivityTrackingService.HasEnded(x))?.ProjectId ?? _myProjects.FirstOrDefault()?.ProjectId ?? 0);
+        await LoadAsync();
+        if (ReportFromQuery is int r) _open = r;   // the report page itself checks who may open it
+    }
+
+    private async Task LoadAsync()
+    {
+        _mine = _seeMine ? await Reports.GetMyReportsAsync(CurrentUserId) : new();
+        (_waiting, _done) = _seeReview ? await Reports.GetReviewQueueAsync(CurrentUserId) : (new(), new());
+    }
+
+    private bool InProject(ReportRow r) => _projectId == 0 || r.Report.ProjectId == _projectId;
+    private IEnumerable<ReportRow> Mine() => (_mine ?? new()).Where(InProject);
+    private IEnumerable<ReportRow> Waiting() => (_waiting ?? new()).Where(InProject);
+
+    private async Task OnNewProjectAsync(int projectId)
+    {
+        _newProject = projectId;
+        if (projectId != 0) _kind = await ReportSettings.GetReportPeriodAsync(projectId);
+    }
+
+    private string PeriodText
+    {
+        get
+        {
+            var (s, e) = ActivityReportService.PeriodOf(_kind, _date);
+            return $"{s:ddd dd MMM yyyy} – {e:ddd dd MMM yyyy}";
+        }
+    }
+
+    private async Task StartAsync()
+    {
+        if (_busy) return;
+        _busy = true;
+        try
+        {
+            var (result, id) = await Reports.CreateAsync(_newProject, _kind, _date, CurrentUserId);
+            if (!result.Ok) { Snackbar.Add(result.Error!, Severity.Error); return; }
+            _newOpen = false;
+            _tab = "mine";
+            await LoadAsync();
+            _open = id;
+        }
+        finally { _busy = false; }
+    }
+
+    private async Task DeleteAsync(ActivityReport report)
+    {
+        if (_busy) return;
+        _busy = true;
+        try
+        {
+            var result = await Reports.DeleteDraftAsync(report.ReportId, CurrentUserId);
+            if (!result.Ok) { Snackbar.Add(result.Error!, Severity.Error); return; }
+            Snackbar.Add("Draft deleted.", Severity.Success);
+            await LoadAsync();
+        }
+        finally { _busy = false; }
+    }
+
+    private async Task DoneAsync()
+    {
+        _open = null;
+        await LoadAsync();
+    }
+
+    private RenderFragment ReviewTable(List<ReportRow> rows, string empty) => @<div class="sheet-wrap">
+        <table class="sheet mon-cards">
+            <thead><tr><th>Period</th><th>Written by</th><th>Project</th><th>Status</th><th class="num">Lines</th><th>Sent</th><th></th></tr></thead>
+            <tbody>
+                @foreach (var r in rows)
+                {
+                    <tr>
+                        <td class="txt nowrap" data-label="Period"><button type="button" class="act-link" @onclick="() => _open = r.Report.ReportId">@MyReports.Period(r.Report)</button></td>
+                        <td class="txt" data-label="Written by">@r.WriterName</td>
+                        <td class="txt" data-label="Project">@r.ProjectName</td>
+                        <td class="txt" data-label="Status"><span class="@MyReports.StatusCss(r.Report.Status)">@MyReports.StatusText(r.Report.Status)</span></td>
+                        <td class="num" data-label="Lines">@r.Lines</td>
+                        <td class="txt nowrap" data-label="Sent">@r.Report.SubmittedAt?.ToString("dd MMM yyyy HH:mm")</td>
+                        <td class="txt"><MudButton Size="Size.Small" Variant="Variant.Outlined" OnClick="() => _open = r.Report.ReportId">Open</MudButton></td>
+                    </tr>
+                }
+                @if (rows.Count == 0)
+                {
+                    <tr><td class="txt" colspan="7">@empty</td></tr>
+                }
+            </tbody>
+        </table>
+    </div>;
+}

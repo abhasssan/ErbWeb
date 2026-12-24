@@ -1,0 +1,92 @@
+@page "/itt"
+@inject IDbContextFactory<ErbDbContext> DbFactory
+@inject SchemaStatus Schema
+
+<PageTitle>Indicator tracking</PageTitle>
+
+<h1>Projects</h1>
+<p class="text-muted">
+    Indicators are added and updated on the <a href="activity-tracker">Activity tracker</a>: open a line or a group, then its
+    Indicators tab. The LogFrame editor was removed; its items with indicators became tracked lines (alter_35).
+</p>
+
+@if (!Schema.TrackedLinesReady)
+{
+    <div class="alert alert-warning">The database needs ngo_procurement_alter_35_tracked_lines.sql before indicators can be shown here.</div>
+}
+else if (projects is null)
+{
+    <p><em>Loading projects...</em></p>
+}
+else if (projects.Count == 0 && noTeam)
+{
+    <div class="alert alert-info">@ProjectScope.NoTeamText</div>
+}
+else if (projects.Count == 0)
+{
+    <p class="text-muted">No projects yet.</p>
+}
+else
+{
+    <div class="table-responsive">
+        <table class="table table-bordered table-hover align-middle">
+            <thead class="table-dark">
+                <tr>
+                    <th>Code</th>
+                    <th>Title</th>
+                    <th>Donor</th>
+                    <th>Period</th>
+                    <th class="text-end">Indicators</th>
+                    <th class="text-center">Open</th>
+                </tr>
+            </thead>
+            <tbody>
+                @foreach (var p in projects)
+                {
+                    <tr @key="p.Id">
+                        <td>@p.Code</td>
+                        <td>@p.Title</td>
+                        <td>@p.Donor</td>
+                        <td>@Month(p.StartDate) – @Month(p.EndDate)</td>
+                        <td class="text-end">@p.IndicatorCount</td>
+                        <td class="text-center text-nowrap">
+                            <a class="btn btn-sm btn-primary" href="@($"itt/{p.Id}")">Indicators</a>
+                            <a class="btn btn-sm btn-outline-secondary" href="@($"activity-tracker?project={p.Id}")">Tracker</a>
+                        </td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+    </div>
+}
+
+@code {
+    private sealed record ProjectRow(
+        int Id, string Code, string Title, string? Donor,
+        DateOnly? StartDate, DateOnly? EndDate, int IndicatorCount);
+
+    private List<ProjectRow>? projects;
+    /// <summary>The user is on no project team and may not see all projects (ProjectScope).</summary>
+    private bool noTeam;
+
+    protected override async Task OnPageInitializedAsync() => await LoadAsync();
+
+    private static string Month(DateOnly? date) => date?.ToString("MMM yyyy", CultureInfo.InvariantCulture) ?? "?";
+
+    private async Task LoadAsync()
+    {
+        if (!Schema.TrackedLinesReady) return;   // Indicators.ProjectId comes with alter_35
+        await using var db = await DbFactory.CreateDbContextAsync();
+        // alter_35: indicators belong to a project directly (lines, groups, the whole project)
+        var all = await db.Projects.AsNoTracking()
+            .OrderBy(p => p.ProjectCode)
+            .Select(p => new ProjectRow(
+                p.ProjectId, p.ProjectCode, p.ProjectName, p.DonorName, p.StartDate, p.EndDate,
+                db.Indicators.Count(i => i.ProjectId == p.ProjectId)))
+            .ToListAsync();
+        // only the projects whose team the user is on, unless the role sees all projects
+        var scope = await Scope.ForUserAsync(CurrentUserId);
+        noTeam = scope.NoTeam;
+        projects = all.Where(p => scope.Can(p.Id)).ToList();
+    }
+}

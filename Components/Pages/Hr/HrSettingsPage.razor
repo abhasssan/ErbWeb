@@ -1,0 +1,115 @@
+@page "/hr/settings"
+@attribute [Authorize(Policy = AppPages.View + AppPages.HrSettings)]
+@inherits ErbPageBase
+@inject HrService Hr
+@inject CompanyBudgetService Company
+@inject SchemaStatus Schema
+@inject ISnackbar Snackbar
+
+<PageTitle>HR settings</PageTitle>
+
+<PageHeading Icon="PageIcons.HrSettings" Class="mb-3">HR settings <span class="trk-ar" lang="ar" dir="rtl">إعدادات الموارد البشرية</span></PageHeading>
+
+@if (!_ready)
+{
+    <MudAlert Severity="Severity.Error">@HrSchema.Message</MudAlert>
+    return;
+}
+@if (!_canEdit) { <MudAlert Severity="Severity.Info" Class="mb-3">Only the main office can change these settings. You can read them here.</MudAlert> }
+
+@if (_s is not null)
+{
+    <MudPaper Class="pa-4 mb-3">
+        <MudText Typo="Typo.h6" Class="mb-2">Leave and timesheets</MudText>
+        <MudGrid>
+            <MudItem xs="12" sm="4"><MudNumericField T="decimal" @bind-Value="_s.AnnualLeaveDays" Label="Annual leave days per year" Min="0m" Max="366m" HideSpinButtons="true" Disabled="!_canEdit" /></MudItem>
+            <MudItem xs="12" sm="4"><MudNumericField T="decimal" @bind-Value="_s.StandardMonthlyHours" Label="Working hours in a month" Min="1m" Max="744m" HideSpinButtons="true" Disabled="!_canEdit" /></MudItem>
+            <MudItem xs="12" sm="4">
+                <MudNumericField T="decimal" @bind-Value="_s.WeeklyTolerancePercent" Label="Allowed difference (%)" Min="0m" Max="100m" HideSpinButtons="true" Disabled="!_canEdit"
+                                 HelperText="How far a project's hours may be from its percent. More in a week gives a warning; more in the month and the timesheet cannot be submitted" />
+            </MudItem>
+            <MudItem xs="12">
+                <MudText Typo="Typo.caption">Weekend days</MudText>
+                <div class="d-flex flex-wrap">
+                    @foreach (var d in Enum.GetValues<DayOfWeek>())
+                    {
+                        <MudCheckBox T="bool" Value="_weekend.Contains(d)" ValueChanged="v => { if (v) _weekend.Add(d); else _weekend.Remove(d); }" Label="@d.ToString()" Color="Color.Primary" Disabled="!_canEdit" />
+                    }
+                </div>
+            </MudItem>
+            @if (_canEdit) { <MudItem xs="12"><MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="SaveAsync" Disabled="_busy">Save</MudButton></MudItem> }
+        </MudGrid>
+        <MudText Typo="Typo.caption" Class="d-block mt-2">Requests already saved keep the days they were counted with.</MudText>
+    </MudPaper>
+}
+
+<MudPaper Class="pa-4 mb-3">
+    <MudText Typo="Typo.h6" Class="mb-1">Company budget</MudText>
+    <MudText Typo="Typo.body2" Class="mb-2">
+        The permanent budget of the company takes the part of a salary that no project pays. Enter its approved amount on the <MudLink Href="/budget-lines">Master budget</MudLink> page before you charge salaries to it.
+    </MudText>
+    <MudSelect T="int" Value="_lineId" ValueChanged="SetLineAsync" Label="Budget line for salaries" Style="max-width:460px;" Disabled="@(!_canEdit || _busy)">
+        @foreach (var l in _lines)
+        {
+            <MudSelectItem T="int" Value="@l.BudgetLineId">@l.BudgetCode - @l.Description (approved @l.ApprovedAmount.ToString("N2") @l.Currency.Trim())</MudSelectItem>
+        }
+    </MudSelect>
+    @if (_lines.FirstOrDefault(l => l.BudgetLineId == _lineId) is { } line && line.ApprovedAmount - line.CommittedAmount - line.SpentAmount <= 0)
+    {
+        <MudAlert Severity="Severity.Warning" Dense="true" Class="mt-2">This line has no money left, so salaries cannot be charged to it yet.</MudAlert>
+    }
+</MudPaper>
+
+@code {
+    private HrSetting? _s;
+    private HashSet<DayOfWeek> _weekend = new();
+    private List<BudgetLine> _lines = new();
+    private int _lineId;
+    private bool _ready;
+    private bool _canEdit;
+    private bool _busy;
+
+    protected override async Task OnPageInitializedAsync()
+    {
+        _ready = Schema.HrReady();
+        if (!_ready) return;
+        _canEdit = MayEdit(AppPages.HrSettings) && await InMainOfficeAsync();
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        _s = await Hr.GetSettingsAsync();
+        _weekend = HrRules.Weekend(_s);
+        _lines = await Company.GetLinesAsync();
+        _lineId = (await Company.GetAsync())?.SalaryBudgetLineId ?? 0;
+    }
+
+    private async Task SaveAsync()
+    {
+        if (_s is null || _busy) return;
+        _busy = true;
+        try
+        {
+            _s.WeekendDays = string.Join(",", _weekend);
+            var result = await Hr.SaveSettingsAsync(_s, CurrentUserId);
+            if (!result.Ok) { Snackbar.Add(result.Error!, Severity.Error); return; }
+            Snackbar.Add("Settings saved.", Severity.Success);
+            await LoadAsync();
+        }
+        finally { _busy = false; }
+    }
+
+    private async Task SetLineAsync(int id)
+    {
+        if (id == _lineId) return;
+        _busy = true;
+        try
+        {
+            var result = await Company.SetSalaryLineAsync(id, CurrentUserId);
+            if (!result.Ok) Snackbar.Add(result.Error!, Severity.Error); else Snackbar.Add("Budget line saved.", Severity.Success);
+            await LoadAsync();
+        }
+        finally { _busy = false; }
+    }
+}

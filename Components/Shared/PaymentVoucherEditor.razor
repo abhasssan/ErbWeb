@@ -1,0 +1,991 @@
+﻿@inherits ErbPageBase
+@inject PaymentVoucherService Vouchers
+@inject PurchasingService Purchasing
+@inject MasterDataService Master
+@inject DonorService DonorSvc
+@inject WorkflowService Workflow
+@inject AccountingService Accounting
+@inject FileStore Files
+@inject NavigationManager Nav
+@inject ISnackbar Snackbar
+@inject IJSRuntime JS
+
+<PageTitle>@(_detail is null ? "Payment voucher" : $"Payment voucher {_detail.Voucher.PVNumber}")</PageTitle>
+
+@if (!Embedded)
+{
+    <MudButton Variant="Variant.Text" Href="/pv" StartIcon="@Icons.Material.Filled.ArrowBack" IconColor="Color.Primary" Class="mb-2 no-print">Payment vouchers</MudButton>
+}
+
+@if (_loading)
+{
+    <MudProgressLinear Indeterminate="true" />
+}
+else if (Id == 0 && DocumentId is null && AdvanceId is null && !Direct)
+{
+    @* ---------------------------------------------------------- choose the order *@
+    <PageHeading Icon="PageIcons.PaymentVouchers" ShowIcon="!Embedded" Class="mb-2">New payment voucher</PageHeading>
+    @if (!Actor.CanPrepareVoucher)
+    {
+        <MudAlert Severity="Severity.Warning">Only the administrator, finance officers and procurement officers prepare payment vouchers.</MudAlert>
+    }
+    else
+    {
+        <MudPaper Outlined="true" Class="pa-3 mb-4 d-flex align-center flex-wrap" Style="gap:12px; border-color:var(--mud-palette-primary);">
+            <MudIcon Icon="@Icons.Material.Filled.Payments" Color="Color.Primary" />
+            <div style="flex:1 1 380px;">
+                <MudText Typo="Typo.subtitle1"><b>Direct payment</b> · صرف مباشر</MudText>
+                <MudText Typo="Typo.body2">
+                    For a payment that is not a purchase: salaries, per diem, incentives, beneficiary cash, rent or fees under a contract.
+                    Paid straight from budget lines, to an employee, a supplier or another payee. Attach the payroll sheet, list or contract.
+                </MudText>
+            </div>
+            <MudButton Variant="Variant.Filled" Color="Color.Primary" Href="/pv/new?direct=true">Prepare direct payment</MudButton>
+        </MudPaper>
+        <MudText Typo="Typo.body2" Class="mb-3">Or choose the order or advance to pay. Only those with something left to pay are listed.</MudText>
+        <MudPaper Class="pa-2" Style="overflow-x:auto;">
+            <MudSimpleTable Dense="true" Hover="true">
+                <thead><tr><th>Order</th><th>Kind</th><th>Supplier</th><th>Status</th><th style="text-align:right;">Left to pay</th><th></th></tr></thead>
+                <tbody>
+                    @foreach (var p in _payable)
+                    {
+                        <tr>
+                            <td>@p.DocNumber</td>
+                            <td>@(p.SourceType == "PO" ? "Purchase order" : "Direct purchase")</td>
+                            <td>@p.Supplier</td>
+                            <td><StatusChip Status="@p.Status" /></td>
+                            <td style="text-align:right;">@p.Remaining.ToString("N2") @p.Currency</td>
+                            <td><MudButton Size="Size.Small" Variant="Variant.Filled" Color="Color.Primary" Href="@($"/pv/new?doc={p.DocumentId}")">Prepare voucher</MudButton></td>
+                        </tr>
+                    }
+                    @if (_payable.Count == 0)
+                    {
+                        <tr><td colspan="6">No order is waiting for payment.</td></tr>
+                    }
+                </tbody>
+            </MudSimpleTable>
+        </MudPaper>
+
+        <MudText Typo="Typo.h6" Class="mt-5 mb-2">Approved advances</MudText>
+        <MudPaper Class="pa-2" Style="overflow-x:auto;">
+            <MudSimpleTable Dense="true" Hover="true">
+                <thead><tr><th>Advance</th><th>Employee</th><th>Purpose</th><th style="text-align:right;">Amount</th><th></th></tr></thead>
+                <tbody>
+                    @foreach (var a in _advances)
+                    {
+                        <tr>
+                            <td>@a.AdvanceNumber</td>
+                            <td>@a.Requester</td>
+                            <td style="max-width:360px;">@(a.Purpose.Length > 120 ? a.Purpose[..120] + "..." : a.Purpose)</td>
+                            <td style="text-align:right;">@a.Amount.ToString("N2") @a.Currency</td>
+                            <td><MudButton Size="Size.Small" Variant="Variant.Filled" Color="Color.Primary" Href="@($"/pv/new?advance={a.AdvanceId}")">Prepare voucher</MudButton></td>
+                        </tr>
+                    }
+                    @if (_advances.Count == 0)
+                    {
+                        <tr><td colspan="5">No approved advance is waiting for payment.</td></tr>
+                    }
+                </tbody>
+            </MudSimpleTable>
+        </MudPaper>
+    }
+}
+else if (Id != 0 && _detail is null)
+{
+    <MudAlert Severity="Severity.Warning">This voucher does not exist, or you cannot see it.</MudAlert>
+}
+else if (Id == 0 && _edit is null)
+{
+    <MudAlert Severity="Severity.Warning">This cannot be paid: the order is not open for payment, everything on it is already claimed by other vouchers, or the advance is not approved, already has a voucher, or is your own.</MudAlert>
+}
+else
+{
+    @if (_detail is not null)
+    {
+        var v = _detail.Voucher;
+        @if (!Embedded && _detail.PendingTaskId is int taskId && _detail.PendingAssigneeId == CurrentUserId)
+        {
+            <MudAlert Severity="Severity.Info" Class="mb-3 no-print">
+                @if (_detail.PendingAssigneeId == v.PreparedById)
+                {
+                    <text>This voucher was returned to you for changes. Edit it, then submit it again.</text>
+                }
+                else
+                {
+                    <text>This voucher is waiting for your decision.</text>
+                    <MudButton Href="@($"/inbox/{taskId}")" Size="Size.Small" Variant="Variant.Filled" Color="Color.Primary" Class="ml-3">Open in inbox</MudButton>
+                }
+            </MudAlert>
+        }
+    }
+
+    @if (_edit is not null && _canEdit)
+    {
+        @* ---------------------------------------------------------- editable *@
+        @if (_edit.IsDirect)
+        {
+        @* a direct payment: not a purchase, paid straight from budget lines *@
+        <div class="xdoc">
+        <DocSheetHeader Title="Payment voucher" TitleAr="سند صرف" Number="@(_detail?.Voucher.PVNumber ?? "(new)")" Status="@_detail?.Voucher.Status" DonorId="_edit.DonorId">
+            <ChildContent><span class="ml-2" style="font-size:.8rem; color:var(--mud-palette-text-secondary);">Direct payment · صرف مباشر</span></ChildContent>
+            <Start><DocMeta Label="Date" LabelAr="تاريخ السند"><InputDate @bind-Value="_edit.PVDate" /></DocMeta></Start>
+            <End><DocMeta Label="Currency" LabelAr="العملة" Value="@(DirectCurrency() is { Length: > 0 } c ? c : "From budget lines")" /></End>
+        </DocSheetHeader>
+        <DocFields>
+            <Left>
+                <DocField Label="Office" LabelAr="المكتب">
+                    <InputSelect @bind-Value="_edit.LocationId" disabled="@(_scope?.Unlimited != true)">
+                        @if (_edit.LocationId is null) { <option value="">(choose)</option> }
+                        @foreach (var l in DirectLocations())
+                        {
+                            <option value="@l.LocationId">@l.LocationName</option>
+                        }
+                    </InputSelect>
+                </DocField>
+                <DocField Label="Document no." LabelAr="رقم المستند" Note="Payroll sheet, list, contract or invoice number">
+                    <InputText @bind-Value="_edit.InvoiceNumber" maxlength="100" />
+                </DocField>
+                <DocField Label="Document date" LabelAr="تاريخ المستند"><InputDate TValue="DateOnly?" @bind-Value="_edit.InvoiceDate" /></DocField>
+                <DocField Label="Payment method" LabelAr="طريقة الدفع المخططة">
+                    <InputSelect @bind-Value="_edit.PaymentMethod">
+                        <option value="">(not chosen)</option>
+                        @foreach (var m in PaymentVoucherService.Methods)
+                        {
+                            <option value="@m">@m</option>
+                        }
+                    </InputSelect>
+                </DocField>
+                <DocField Label="Bank account" LabelAr="الحساب البنكي"><InputText @bind-Value="_edit.BankAccount" maxlength="100" /></DocField>
+            </Left>
+            <Right>
+                <DocField Label="Donor" LabelAr="المانح" Note="@(_edit.DonorId is null ? "Taken from the project of the budget lines when saved." : null)">
+                    <InputSelect @bind-Value="_edit.DonorId">
+                        <option value="">(from the project of the budget lines)</option>
+                        @foreach (var dn in _donors)
+                        {
+                            <option value="@dn.Id">@dn.Name@(dn.IsActive ? "" : " (inactive)")</option>
+                        }
+                    </InputSelect>
+                </DocField>
+                <DocField Label="Pay to" LabelAr="المستفيد">
+                    <InputSelect @bind-Value="_edit.PayeeType">
+                        <option value="@PaymentVoucherService.PayeeEmployee">Employee</option>
+                        <option value="@PaymentVoucherService.PayeeSupplier">Supplier</option>
+                        <option value="@PaymentVoucherService.PayeeOther">Other (beneficiary, volunteer, person)</option>
+                    </InputSelect>
+                </DocField>
+                @if (_edit.PayeeType == PaymentVoucherService.PayeeEmployee)
+                {
+                    <DocField Label="Employee" LabelAr="الموظف">
+                        <InputSelect @bind-Value="_edit.PayeeUserId">
+                            <option value="">(choose)</option>
+                            @foreach (var p in _employees)
+                            {
+                                <option value="@p.Id">@p.Name</option>
+                            }
+                        </InputSelect>
+                    </DocField>
+                }
+                else if (_edit.PayeeType == PaymentVoucherService.PayeeSupplier)
+                {
+                    <DocField Label="Supplier" LabelAr="المورد">
+                        <InputSelect @bind-Value="_edit.SupplierId">
+                            <option value="">(choose)</option>
+                            @foreach (var s in _suppliers)
+                            {
+                                <option value="@s.SupplierId">@s.DisplayName</option>
+                            }
+                        </InputSelect>
+                    </DocField>
+                }
+                else
+                {
+                    <DocField Label="Name" LabelAr="الاسم"><InputText @bind-Value="_edit.PayeeName" maxlength="200" /></DocField>
+                    <DocField Label="ID or phone" LabelAr="الهوية أو الهاتف"><InputText @bind-Value="_edit.PayeeReference" maxlength="100" /></DocField>
+                }
+                <DocField Label="Prepared by" LabelAr="أعدّه" Value="@(_detail?.PreparedBy ?? "You")" />
+            </Right>
+            <Wide>
+                <DocField Label="Description" LabelAr="الوصف" Required="true" Note="Required: what is paid and why.">
+                    <InputTextArea @bind-Value="_edit.Description" maxlength="1000" rows="2" required />
+                </DocField>
+            </Wide>
+        </DocFields>
+
+        <div class="xdoc-section mb-2">Lines<span class="ar">البنود</span></div>
+        @if (!_options.Any(o => o.IsOpen))
+        {
+            <MudAlert Severity="Severity.Info" Dense="true" Class="mb-2 no-print">
+                There is no open sub-budget to pay from. <MudLink Href="/sub-budgets">Sub-budgets</MudLink> are prepared and opened by finance.
+            </MudAlert>
+        }
+        <div class="no-print"><BudgetFilterBar Options="_options" State="_view" Changed="StateHasChanged" /></div>
+        <div class="sheet-wrap">
+            <table class="sheet" style="min-width:820px;">
+                <thead>
+                    <tr>
+                        <th style="width:36px;">#</th><th style="min-width:300px;">Budget line</th><th style="min-width:260px;">Description</th>
+                        <th class="num" style="width:160px;">Amount</th><th class="no-print" style="width:40px;"></th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @for (var i = 0; i < _edit.Lines.Count; i++)
+                    {
+                        var index = i;
+                        var l = _edit.Lines[i];
+                        <tr>
+                            <td class="ro" style="text-align:center;">@(i + 1)</td>
+                            <td>
+                                <BudgetLinePicker @key="l" Options="_options" State="_view" Currency="@DirectCurrencyFor(l)"
+                                                  Value="l.SubBudgetLineId" ValueChanged="(int? v) => OnDirectLineChanged(l, v)" />
+                            </td>
+                            <td><input @bind="l.Description" maxlength="500" placeholder="For example: Salaries, December 2026" aria-label="@($"Description of line {i + 1}")" /></td>
+                            <td><input type="number" class="num" min="0" step="any" @bind="l.Amount" aria-label="@($"Amount of line {i + 1}")" /></td>
+                            <td class="no-print" style="text-align:center;">
+                                <MudIconButton Icon="@Icons.Material.Filled.Delete" Color="Color.Error" Size="Size.Small" OnClick="() => RemoveDirectLine(index)" aria-label="@($"Remove line {i + 1}")" />
+                            </td>
+                        </tr>
+                    }
+                </tbody>
+                <tfoot>
+                    <tr>
+                        <td colspan="3" style="text-align:right;"><b>Total</b></td>
+                        <td class="num"><b>@Gross.ToString("N2") @DirectCurrency()</b></td>
+                        <td class="no-print"></td>
+                    </tr>
+                    <tr>
+                        <td colspan="3" style="text-align:right;">Tax withheld</td>
+                        <td style="padding:0;"><input type="number" class="num" min="0" step="any" @bind="_edit.TaxWithheld" aria-label="Tax withheld" /></td>
+                        <td class="no-print"></td>
+                    </tr>
+                    <tr>
+                        <td colspan="3" style="text-align:right;"><b>Net to pay</b></td>
+                        <td class="num"><b>@((Gross - _edit.TaxWithheld).ToString("N2")) @DirectCurrency()</b></td>
+                        <td class="no-print"></td>
+                    </tr>
+                </tfoot>
+            </table>
+        </div>
+        <MudButton Size="Size.Small" Variant="Variant.Outlined" StartIcon="@Icons.Material.Filled.Add" OnClick="AddDirectLine" Class="mt-2 no-print">Add line</MudButton>
+        <MudText Typo="Typo.caption" Class="d-block mt-2">
+            One voucher pays in one currency. The money is checked when you submit, reserved (Committed) at final approval and Spent when it is paid.
+            Before submitting, save and attach the supporting document: payroll sheet, attendance or distribution list, contract or invoice.
+        </MudText>
+        </div>
+        }
+        else
+        {
+        <div class="xdoc">
+        <DocSheetHeader Title="Payment voucher" TitleAr="سند صرف" Number="@(_detail?.Voucher.PVNumber ?? "(new)")" Status="@_detail?.Voucher.Status" DonorId="_edit.DonorId">
+            <Start><DocMeta Label="Date" LabelAr="تاريخ السند"><InputDate @bind-Value="_edit.PVDate" /></DocMeta></Start>
+            <End><DocMeta Label="Currency" LabelAr="العملة" Value="@_edit.Currency" /></End>
+        </DocSheetHeader>
+        <DocFields>
+            <Left>
+                @if (IsAdvance)
+                {
+                    <DocField Label="Advance" LabelAr="السلفة" Value="@_edit.AdvanceNumber" />
+                    <DocField Label="Advance amount" LabelAr="مبلغ السلفة" Value="@($"{_edit.AdvanceAmount:N2} {_edit.Currency}")" />
+                }
+                else
+                {
+                    <DocField Label="Order" LabelAr="الطلب" Value="@($"{_edit.DocNumber} ({(_edit.SourceType == "PO" ? "purchase order" : "direct purchase")})")" />
+                    <DocField Label="Invoice no." LabelAr="رقم فاتورة المورد"><InputText @bind-Value="_edit.InvoiceNumber" maxlength="100" /></DocField>
+                    <DocField Label="Invoice date" LabelAr="تاريخ الفاتورة"><InputDate TValue="DateOnly?" @bind-Value="_edit.InvoiceDate" /></DocField>
+                }
+                <DocField Label="@(IsAdvance ? "Employee" : "Supplier")" LabelAr="@(IsAdvance ? "الموظف" : "المورد")" Value="@_edit.Supplier" />
+            </Left>
+            <Right>
+                <DocField Label="Donor" LabelAr="المانح" Note="@(_edit.DonorId is null ? "Taken from the order or the advance's project when saved." : null)">
+                    <InputSelect @bind-Value="_edit.DonorId">
+                        <option value="">(from the order or advance)</option>
+                        @foreach (var dn in _donors)
+                        {
+                            <option value="@dn.Id">@dn.Name@(dn.IsActive ? "" : " (inactive)")</option>
+                        }
+                    </InputSelect>
+                </DocField>
+                <DocField Label="Payment method" LabelAr="طريقة الدفع المخططة">
+                    <InputSelect @bind-Value="_edit.PaymentMethod">
+                        <option value="">(not chosen)</option>
+                        @foreach (var m in PaymentVoucherService.Methods)
+                        {
+                            <option value="@m">@m</option>
+                        }
+                    </InputSelect>
+                </DocField>
+                <DocField Label="Bank account" LabelAr="@(IsAdvance ? "الحساب البنكي للموظف" : "الحساب البنكي للمورد")">
+                    <InputText @bind-Value="_edit.BankAccount" maxlength="100" />
+                </DocField>
+                <DocField Label="Prepared by" LabelAr="أعدّه" Value="@(_detail?.PreparedBy ?? "You")" />
+                @if (_detail?.Holder is not null) { <DocField Label="With" LabelAr="لدى" Value="@_detail.Holder" /> }
+            </Right>
+            <Wide>
+                <DocField Label="Description" LabelAr="الوصف" Required="true" Note="Required: what is paid and why.">
+                    <InputTextArea @bind-Value="_edit.Description" maxlength="1000" rows="2" required />
+                </DocField>
+            </Wide>
+        </DocFields>
+
+        @if (!IsAdvance)
+        {
+        <div class="xdoc-section mb-2">Lines<span class="ar">البنود</span></div>
+        <div class="sheet-wrap">
+            <table class="sheet" style="min-width:1000px;">
+                <thead>
+                    <tr>
+                        <th style="width:36px;">#</th><th style="min-width:200px;">Item</th><th style="min-width:200px;">Budget line</th>
+                        <th class="num">Payable</th><th class="num">Paid or claimed</th>
+                        <th class="num">Received / ordered</th><th class="num" style="width:110px;">Quantity paid</th><th class="num" style="width:150px;">Amount</th>
+                        <th class="no-print" style="width:40px;"></th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @for (var i = 0; i < _edit.Lines.Count; i++)
+                    {
+                        var index = i;
+                        var l = _edit.Lines[i];
+                        if (l.ItemId is not null)
+                        {
+                            <tr>
+                                <td class="ro" style="text-align:center;">@l.LineNumber</td>
+                                <td class="txt">@l.Description</td>
+                                <td class="txt">@l.BudgetLabel</td>
+                                <td class="ro">@l.Payable.ToString("N2")</td>
+                                <td class="ro">@l.ClaimedElsewhere.ToString("N2")</td>
+                                <td class="ro">
+                                    @l.Received.ToString("0.###") / @l.Ordered.ToString("0.###") @l.Unit
+                                    @if (l.Received > l.Ordered)
+                                    {
+                                        <span class="cap" style="color:var(--mud-palette-error);">@((l.Received - l.Ordered).ToString("0.###")) more than ordered</span>
+                                    }
+                                </td>
+                                <td><input type="number" class="num" min="0" step="any" @bind="l.PaidQuantity" aria-label="@($"Quantity paid on line {l.LineNumber}")" /></td>
+                                <td>
+                                    <input type="number" class="num" min="0" step="any" @bind="l.Amount" aria-label="@($"Amount of line {l.LineNumber}")" />
+                                    <button type="button" class="no-print" style="border:0; background:none; color:var(--mud-palette-primary); cursor:pointer; font-size:.72rem; padding:0 6px 4px; float:right;"
+                                            @onclick="() => FillLine(l)">Pay the rest</button>
+                                </td>
+                                <td class="no-print"></td>
+                            </tr>
+                        }
+                        else
+                        {
+                            <tr>
+                                <td class="ro" style="text-align:center;">+</td>
+                                <td><input @bind="l.Description" maxlength="500" placeholder="Other charge (freight, fees)" aria-label="Other charge" /></td>
+                                <td>
+                                    <select value="@ChargeKey(l)" @onchange="e => OnChargeLineChanged(l, int.TryParse(e.Value?.ToString(), out var k) ? (int?)k : null)" aria-label="Budget line of the charge">
+                                        <option value="">(choose)</option>
+                                        @foreach (var b in _edit.BudgetChoices)
+                                        {
+                                            <option value="@b.Key">@b.Label</option>
+                                        }
+                                    </select>
+                                </td>
+                                <td></td><td></td><td></td>
+                                <td></td>
+                                <td><input type="number" class="num" min="0" step="any" @bind="l.Amount" aria-label="Amount of the charge" /></td>
+                                <td class="no-print" style="text-align:center;"><MudIconButton Icon="@Icons.Material.Filled.Delete" Color="Color.Error" Size="Size.Small" OnClick="() => RemoveLine(index)" aria-label="Remove the charge" /></td>
+                            </tr>
+                        }
+                    }
+                </tbody>
+                <tfoot>
+                    <tr>
+                        <td colspan="7" style="text-align:right;"><b>Total</b></td>
+                        <td class="num"><b>@Gross.ToString("N2") @_edit.Currency</b></td>
+                        <td class="no-print"></td>
+                    </tr>
+                    <tr>
+                        <td colspan="7" style="text-align:right;">Tax withheld</td>
+                        <td style="padding:0;"><input type="number" class="num" min="0" step="any" @bind="_edit.TaxWithheld" aria-label="Tax withheld" /></td>
+                        <td class="no-print"></td>
+                    </tr>
+                    <tr>
+                        <td colspan="7" style="text-align:right;"><b>Net to pay</b></td>
+                        <td class="num"><b>@((Gross - _edit.TaxWithheld).ToString("N2")) @_edit.Currency</b></td>
+                        <td class="no-print"></td>
+                    </tr>
+                </tfoot>
+            </table>
+        </div>
+        <MudButton Size="Size.Small" Variant="Variant.Outlined" StartIcon="@Icons.Material.Filled.Add" OnClick="AddCharge" Class="mt-2 no-print">Add other charge (freight, fees)</MudButton>
+        <MudText Typo="Typo.caption" Class="d-block mt-2">
+            Each item can be paid up to its agreed value, across all vouchers. Amounts use the order's currency, which must be the budget line's currency.
+        </MudText>
+        }
+        </div>
+        }
+
+        <div class="mt-3 no-print">
+            <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="SaveAsync" Disabled="_busy" Class="mr-2">Save</MudButton>
+            @if (_detail is not null && _detail.CanSubmit)
+            {
+                <MudButton Variant="Variant.Filled" Color="Color.Success" OnClick="OpenSubmitAsync" Disabled="_busy" Class="mr-2">Submit for approval</MudButton>
+            }
+            @if (_detail is not null && _detail.CanDelete)
+            {
+                @if (_confirmDelete)
+                {
+                    <MudButton Color="Color.Error" Variant="Variant.Filled" OnClick="DeleteAsync">Confirm delete</MudButton>
+                    <MudButton OnClick="() => _confirmDelete = false">Keep</MudButton>
+                }
+                else
+                {
+                    <MudButton Color="Color.Error" OnClick="() => _confirmDelete = true">Delete draft</MudButton>
+                }
+            }
+        </div>
+    }
+    else if (_detail is not null)
+    {
+        @* ---------------------------------------------------------- read only *@
+        var d = _detail;
+        var v = d.Voucher;
+        <QuantityWarnings Warnings="d.QuantityWarnings" />
+        <PaperSheet Kind="PV" DocumentId="Id" Version="_version" PreparedBy="@d.PreparedBy" PreparedOn="@v.PVDate.ToDateTime(TimeOnly.MinValue)"
+                    Signatures="@(new[] { "Paid by", d.DocKind == "AD" ? "Received by (employee)" : "Received by" })"
+                    FooterText="@($"Payment voucher {v.PVNumber}")">
+        <DocSheetHeader Title="Payment voucher" TitleAr="سند صرف" Number="@v.PVNumber" Status="@v.Status" DonorId="v.DonorId">
+            <Start><DocMeta Label="Date" LabelAr="تاريخ السند" Value="@v.PVDate.ToString("yyyy-MM-dd")" /></Start>
+            <End><DocMeta Label="Currency" LabelAr="العملة" Value="@v.Currency.Trim()" /></End>
+        </DocSheetHeader>
+        <DocFields>
+            <Left>
+                @if (d.DocKind == PaymentVoucherService.DirectType)
+                {
+                    <DocField Label="Office" LabelAr="المكتب" Value="@d.OfficeName" />
+                    <DocField Label="Type" LabelAr="النوع" Value="Direct payment (not a purchase)" />
+                    <DocField Label="Document no." LabelAr="رقم المستند" Value="@v.InvoiceNumber" />
+                    <DocField Label="Document date" LabelAr="تاريخ المستند" Value="@v.InvoiceDate?.ToString("yyyy-MM-dd")" />
+                }
+                else
+                {
+                    <DocField Label="@(d.DocKind == "AD" ? "Advance" : "Order")" LabelAr="@(d.DocKind == "AD" ? "السلفة" : "الطلب")">
+                        @if (d.DocNumber is not null) { <span class="v"><MudLink Href="@OrderUrl">@d.DocNumber</MudLink></span> } else { <span class="v">-</span> }
+                    </DocField>
+                }
+                @if (d.DocKind is not ("AD" or PaymentVoucherService.DirectType))
+                {
+                    <DocField Label="Invoice no." LabelAr="رقم فاتورة المورد" Value="@v.InvoiceNumber" />
+                    <DocField Label="Invoice date" LabelAr="تاريخ الفاتورة" Value="@v.InvoiceDate?.ToString("yyyy-MM-dd")" />
+                }
+                <DocField Label="@(d.DocKind == "AD" ? "Employee" : "Payee")" LabelAr="@(d.DocKind == "AD" ? "الموظف" : "المستفيد")" Value="@d.Supplier"
+                          Note="@PayeeNote(d)" />
+                @if (!string.IsNullOrWhiteSpace(d.PayeeReference)) { <DocField Label="ID or phone" LabelAr="الهوية أو الهاتف" Value="@d.PayeeReference" /> }
+                <DocField Label="Prepared by" LabelAr="أعدّه" Value="@d.PreparedBy" />
+            </Left>
+            <Right>
+                <DocField Label="Donor" LabelAr="المانح" Value="@d.DonorName" />
+                <DocField Label="Payment method" LabelAr="طريقة الدفع" Value="@v.PaymentMethod?.Trim()" />
+                @if (d.CashOfficeName is not null) { <DocField Label="Cash of" LabelAr="الصندوق" Value="@d.CashOfficeName" /> }
+                <DocField Label="Bank account" LabelAr="الحساب البنكي" Value="@v.BankAccount" />
+                @if (v.PaymentDate is DateOnly paidOn)
+                {
+                    <DocField Label="Paid on" LabelAr="تاريخ الدفع" Value="@paidOn.ToString("yyyy-MM-dd")" />
+                    <DocField Label="Payment reference" LabelAr="مرجع الدفع" Value="@v.PaymentReference" />
+                }
+                @if (d.Holder is not null) { <DocField Label="With" LabelAr="لدى" Value="@d.Holder" /> }
+            </Right>
+            <Wide>
+                <DocField Label="Description" LabelAr="الوصف" Value="@v.Description" />
+            </Wide>
+        </DocFields>
+
+        @if (d.DocKind == "AD")
+        {
+            <div class="xdoc-section mb-2">Amount<span class="ar">المبلغ</span></div>
+            <div class="sheet-wrap">
+                <table class="sheet">
+                    <tbody>
+                        <tr>
+                            <td class="txt"><b>Amount paid to the employee</b><span class="cap">An advance has no lines and does not touch the budget.</span></td>
+                            <td class="txt num" style="width:200px;"><b>@v.GrossAmount.ToString("N2") @v.Currency.Trim()</b></td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+        }
+        else
+        {
+        <div class="xdoc-section mb-2">Lines<span class="ar">البنود</span></div>
+        <div class="sheet-wrap">
+            <table class="sheet" style="min-width:760px;">
+                <thead>
+                    <tr><th style="width:36px;">#</th><th>Item</th><th>Budget line</th><th>Details</th><th class="num">Quantity paid</th><th class="num">Amount</th></tr>
+                </thead>
+                <tbody>
+                    @foreach (var l in d.Lines)
+                    {
+                        <tr>
+                            <td class="ro" style="text-align:center;">@l.LineNumber</td>
+                            <td class="txt">@l.Item</td>
+                            <td class="txt">@l.BudgetLabel</td>
+                            <td class="txt">@l.Description</td>
+                            <td class="txt num">@(l.PaidQuantity?.ToString("0.###"))</td>
+                            <td class="txt num">@l.Amount.ToString("N2")</td>
+                        </tr>
+                    }
+                </tbody>
+                <tfoot>
+                    <tr><td colspan="5" style="text-align:right;"><b>Total</b></td><td class="num"><b>@v.GrossAmount.ToString("N2") @v.Currency.Trim()</b></td></tr>
+                    <tr><td colspan="5" style="text-align:right;">Tax withheld</td><td class="num">@v.TaxWithheld.ToString("N2")</td></tr>
+                    <tr><td colspan="5" style="text-align:right;"><b>@(d.DocKind == PaymentVoucherService.DirectType ? "Net paid" : "Net paid to the supplier")</b></td><td class="num"><b>@((v.NetAmount ?? 0).ToString("N2")) @v.Currency.Trim()</b></td></tr>
+                </tfoot>
+            </table>
+        </div>
+        }
+        </PaperSheet>
+
+        <div class="no-print mb-3">
+            <MudButton Variant="Variant.Outlined" StartIcon="@Icons.Material.Filled.Print" IconColor="Color.Info" OnClick="PrintAsync" Class="mr-2">Print</MudButton>
+            @if (d.CanPay && !Embedded)
+            {
+                <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="() => _showPay = !_showPay" Class="mr-2">Record the payment</MudButton>
+            }
+        </div>
+
+        @if (_showPay && d.CanPay && !Embedded)
+        {
+            <MudPaper Class="pa-4 mb-4 no-print">
+                <MudText Typo="Typo.h6" Class="mb-2">Record the payment</MudText>
+                <MudText Typo="Typo.body2" Class="mb-3">
+                    Net amount to pay: <b>@((v.NetAmount ?? 0).ToString("N2")) @v.Currency.Trim()</b>. @if (d.DocKind == "AD")
+                    {
+                        <text>The advance becomes Paid; the budget is not changed.</text>
+                    }
+                    else if (d.DocKind == PaymentVoucherService.DirectType)
+                    {
+                        <text>Recording the payment moves the amounts from Committed to Spent on the budget lines.</text>
+                    }
+                    else
+                    {
+                        <text>Recording the payment adds the amounts to Spent on the budget lines and takes the paid order items off Committed.</text>
+                    }
+                </MudText>
+                <MudGrid>
+                    <MudItem xs="12" sm="3">
+                        <MudSelect T="string" @bind-Value="_payMethod" Label="Payment method / طريقة الدفع">
+                            @foreach (var m in PaymentVoucherService.Methods)
+                            {
+                                <MudSelectItem T="string" Value="@m">@m</MudSelectItem>
+                            }
+                        </MudSelect>
+                    </MudItem>
+                    <MudItem xs="12" sm="3">
+                        <MudText Typo="Typo.caption">Payment date / تاريخ الدفع</MudText>
+                        <InputDate @bind-Value="_payDate" class="date-input" />
+                    </MudItem>
+                    <MudItem xs="12" sm="3">
+                        <MudTextField @bind-Value="_payReference" Label="@(_payMethod == "Cheque" ? "Cheque number / رقم الشيك" : "Transfer reference / مرجع التحويل")" MaxLength="100" />
+                    </MudItem>
+                    <MudItem xs="12" sm="3">
+                        <MudTextField @bind-Value="_payBank" Label="Bank account paid from or to / الحساب البنكي المدفوع منه أو إليه" MaxLength="100" />
+                    </MudItem>
+                    @if (_payMethod == CashBoxes.Method && d.Cash is { } cash)
+                    {
+                        <MudItem xs="12" sm="6">
+                            <MudSelect T="int" @bind-Value="_payCash" Label="Cash paid from / الصندوق المدفوع منه" Disabled="@cash.Fixed"
+                                       HelperText="The office whose cash paid. It can differ from the office that owns the document.">
+                                @foreach (var o in cash.Options)
+                                {
+                                    <MudSelectItem T="int" Value="@o.Id">@o.Name</MudSelectItem>
+                                }
+                            </MudSelect>
+                        </MudItem>
+                    }
+                </MudGrid>
+                <MudButton Variant="Variant.Filled" Color="Color.Success" OnClick="PayAsync" Disabled="_busy" Class="mt-3 mr-2">Confirm payment</MudButton>
+                <MudButton OnClick="() => _showPay = false">Close</MudButton>
+            </MudPaper>
+        }
+
+        @if (v.Status is "Paid" or "Closed")
+        {
+            <MudPaper Class="pa-3 mb-4 no-print">
+                <MudText Typo="Typo.subtitle1" Class="mb-1">Accounting</MudText>
+                @if (d.JournalEntryId is int jeId)
+                {
+                    <MudText>
+                        Journal entry
+                        @if (d.CanOpenJournal) { <MudLink Href="@($"/journal/{jeId}")">@d.JournalEntryNumber</MudLink> } else { <text>@d.JournalEntryNumber</text> }
+                        (@d.JournalEntryStatus)
+                    </MudText>
+                }
+                else if (d.CanCreateJournalEntry && !Embedded)
+                {
+                    <MudText Typo="Typo.body2" Class="mb-2">No journal entry yet. It is made as a draft; a different person posts it.</MudText>
+                    <MudButton Variant="Variant.Outlined" OnClick="CreateEntryAsync" Disabled="_busy">Create journal entry</MudButton>
+                }
+                else
+                {
+                    <MudText Typo="Typo.body2">No journal entry yet.</MudText>
+                }
+            </MudPaper>
+        }
+    }
+
+    @if (_detail is not null)
+    {
+        @if (_detail.CanCancel && !Embedded)
+        {
+            <div class="mt-3 no-print">
+                @if (_confirmCancel)
+                {
+                    <MudButton Color="Color.Error" Variant="Variant.Filled" OnClick="CancelVoucherAsync" Disabled="_busy">Confirm: cancel this voucher</MudButton>
+                    <MudButton OnClick="() => _confirmCancel = false">Keep</MudButton>
+                }
+                else
+                {
+                    <MudButton Color="Color.Error" Variant="Variant.Outlined" OnClick="() => _confirmCancel = true">Cancel this voucher</MudButton>
+                }
+            </div>
+        }
+
+        @if (_showSubmit && _plan is not null)
+        {
+            <MudPaper Class="pa-4 my-4 no-print">
+                <MudText Typo="Typo.h6" Class="mb-2">Submit for approval</MudText>
+                @if (_plan.Error is not null)
+                {
+                    <MudAlert Severity="Severity.Error" Class="mb-3">@_plan.Error</MudAlert>
+                }
+                else
+                {
+                    <MudText Typo="Typo.body2" Class="mb-2">Route: @string.Join(" → ", _plan.StepNames)</MudText>
+                    @if (_plan.SignsNowAs is not null)
+                    {
+                        <MudText Typo="Typo.body2" Class="mb-2">Submitting signs the step "@_plan.SignsNowAs" with your signature.</MudText>
+                        @if (_plan.SignatureMissing)
+                        {
+                            <MudAlert Severity="Severity.Warning" Class="mb-3">You have no signature image. Add one on your account page first.</MudAlert>
+                        }
+                    }
+                    @if (_plan.NextStepName is not null)
+                    {
+                        <MudSelect T="int?" @bind-Value="_nextUserId" Label="@($"Send to / إرسال إلى ({_plan.NextStepName})")" Style="max-width:420px;" Class="mb-3">
+                            @foreach (var c in _plan.Candidates)
+                            {
+                                <MudSelectItem T="int?" Value="@((int?)c.UserId)">@c.FullName (@c.RoleName)</MudSelectItem>
+                            }
+                        </MudSelect>
+                    }
+                    <MudButton Variant="Variant.Filled" Color="Color.Success" OnClick="SubmitAsync" Disabled="_busy || _plan.SignatureMissing" Class="mr-2">Sign and send</MudButton>
+                }
+                <MudButton OnClick="() => _showSubmit = false">Close</MudButton>
+            </MudPaper>
+        }
+
+        <MudDivider Class="my-4 no-print" />
+        <WorkflowTrail Kind="PV" DocumentId="Id" Version="_version" />
+
+        <MudDivider Class="my-4 no-print" />
+        <DocAttachments Owner="PV" OwnerId="Id" CanEdit="_detail.CanAttach" />
+    }
+    else
+    {
+        <MudText Typo="Typo.caption" Class="d-block mt-3">Save the voucher first; then you can attach the supplier invoice and submit it for approval.</MudText>
+    }
+}
+
+@code {
+    [Parameter] public int Id { get; set; }
+    /// <summary>For a new voucher: the order to pay.</summary>
+    [Parameter] public int? DocumentId { get; set; }
+    /// <summary>For a new voucher that pays an advance.</summary>
+    [Parameter] public int? AdvanceId { get; set; }
+    /// <summary>Shown inside the inbox task page: no back link and no payment or cancel actions.</summary>
+    [Parameter] public bool Embedded { get; set; }
+    /// <summary>For a new voucher: a direct payment (not a purchase), paid straight from budget lines.</summary>
+    [Parameter] public bool Direct { get; set; }
+
+    // direct vouchers: the choices on the form
+    private List<BudgetLineOption> _options = new();
+    private BudgetViewState _view = new();
+    private List<PayeeOption> _employees = new();
+    private List<Supplier> _suppliers = new();
+    private List<Location> _locations = new();
+    private LocationScope? _scope;
+
+    private PvDetail? _detail;
+    private PvEdit? _edit;
+    private List<DonorOption> _donors = new();
+
+    private List<PayableDoc> _payable = new();
+    private List<PayableAdvance> _advances = new();
+    private SubmitPlan? _plan;
+    private int? _nextUserId;
+    private int _version;
+    private bool _loading = true;
+    private bool _busy;
+    private bool _canEdit;
+    private bool _showSubmit;
+    private bool _showPay;
+    private bool _confirmDelete;
+    private bool _confirmCancel;
+
+    private string _payMethod = "BankTransfer";
+    private DateOnly _payDate = DateOnly.FromDateTime(DateTime.Today);
+    private string? _payReference;
+    private string? _payBank;
+    private int _payCash;
+
+    private decimal Gross => _edit?.Lines.Sum(l => l.Amount) ?? 0m;
+    private bool IsAdvance => _edit?.SourceType == "AD" || _detail?.DocKind == "AD";
+    private string OrderUrl => _detail?.DocKind switch
+    {
+        "AD" => $"/advances/{_detail.Voucher.AdvanceId}",
+        "PO" => $"/po/{_detail.Voucher.DocumentId}",
+        _ => $"/pr/{_detail?.Voucher.DocumentId}"
+    };
+
+    protected override async Task OnParametersSetAsync()
+    {
+        _loading = true;
+        _showSubmit = _showPay = _confirmDelete = _confirmCancel = false;
+        _detail = null;
+        _edit = null;
+        _canEdit = false;
+        _payable = new();
+        _advances = new();
+
+        if (Id == 0)
+        {
+            if (Direct)
+            {
+                _edit = await Vouchers.NewDirectEditAsync(Actor);
+                _canEdit = _edit is not null;
+            }
+            else if (AdvanceId is int advanceId)
+            {
+                if (Actor.CanPrepareVoucher)
+                {
+                    _edit = await Vouchers.NewAdvanceEditAsync(advanceId, Actor);
+                    _canEdit = _edit is not null;
+                }
+            }
+            else if (DocumentId is int documentId)
+            {
+                if (Actor.CanPrepareVoucher)
+                {
+                    _edit = await Vouchers.NewEditAsync(documentId, CurrentUserId);
+                    _canEdit = _edit is not null;
+                }
+            }
+            else if (Actor.CanPrepareVoucher)
+            {
+                _payable = await Vouchers.GetPayableDocsAsync(CurrentUserId);
+                _advances = await Vouchers.GetPayableAdvancesAsync(CurrentUserId);
+            }
+        }
+        else
+        {
+            _detail = await Vouchers.GetDetailAsync(Id, Actor);
+            if (_detail is not null)
+            {
+                _edit = await Vouchers.GetEditAsync(Id);
+                _canEdit = _detail.Editable && _edit is not null;
+                if (_detail.Voucher.PaymentMethod is string m) _payMethod = m.Trim();
+                _payCash = _detail.Cash?.Default ?? Offices.MainOffice;
+                _payBank = _detail.Voucher.BankAccount;
+            }
+        }
+        if (_edit is { IsDirect: true } && _canEdit) await LoadDirectChoicesAsync();
+        if (_edit is not null && _canEdit) _donors = await DonorSvc.GetOptionsAsync(_edit.DonorId);
+        _loading = false;
+    }
+
+    // ---------------------------------------------------------------- direct vouchers
+
+    private async Task LoadDirectChoicesAsync()
+    {
+        var used = _edit!.Lines.Where(l => l.SubBudgetLineId is not null).Select(l => l.SubBudgetLineId!.Value).ToList();
+        _options = await Purchasing.GetBudgetLineOptionsAsync(used, CurrentUserId);
+        _view = BudgetViewState.For(_options, _edit.Lines.Select(l => l.SubBudgetLineId));
+        _employees = await Vouchers.GetEmployeesAsync(CurrentUserId, _edit.PayeeUserId);
+        _suppliers = await Purchasing.GetSuppliersAsync(_edit.SupplierId);
+        _locations = await Master.GetLocationsAsync();
+        _scope = await Access.ScopeAsync(CurrentUserId);
+    }
+
+    /// <summary>Main office users choose the office; anyone else pays from their own.</summary>
+    private IEnumerable<Location> DirectLocations() =>
+        _scope is null || _scope.Unlimited ? _locations
+            : _locations.Where(l => l.LocationId == _scope.LocationId || l.LocationId == _edit?.LocationId);
+
+    /// <summary>The voucher's currency: the currency of its budget lines.</summary>
+    private string DirectCurrency() =>
+        _edit!.Lines.Select(l => _options.FirstOrDefault(o => o.SubBudgetLineId == l.SubBudgetLineId)?.Currency).FirstOrDefault(c => c is not null) ?? "";
+
+    /// <summary>Once another line has a budget line, this one is limited to the same currency.</summary>
+    private string DirectCurrencyFor(PvLineEdit line) =>
+        _edit!.Lines.Where(l => l != line).Select(l => _options.FirstOrDefault(o => o.SubBudgetLineId == l.SubBudgetLineId)?.Currency)
+            .FirstOrDefault(c => c is not null) ?? "";
+
+    private void OnDirectLineChanged(PvLineEdit line, int? subBudgetLineId)
+    {
+        line.SubBudgetLineId = subBudgetLineId;
+        line.BudgetLineId = _options.FirstOrDefault(o => o.SubBudgetLineId == subBudgetLineId)?.BudgetLineId;
+    }
+
+    private void AddDirectLine() => _edit!.Lines.Add(new PvLineEdit { LineNumber = _edit.Lines.Count + 1 });
+
+    private void RemoveDirectLine(int index)
+    {
+        _edit!.Lines.RemoveAt(index);
+        if (_edit.Lines.Count == 0) AddDirectLine();
+    }
+
+    /// <summary>Under the payee: the kind of payee on a direct voucher, and the supplier's group.</summary>
+    private static string? PayeeNote(PvDetail d)
+    {
+        var parts = new[]
+        {
+            d.DocKind == PaymentVoucherService.DirectType ? PayeeTypeText(d.PayeeType) : null,
+            d.SupplierGroup is null ? null : $"Group: {d.SupplierGroup}"
+        }.Where(p => p is not null).ToList();
+        return parts.Count == 0 ? null : string.Join(" · ", parts);
+    }
+
+    private static string? PayeeTypeText(string? type) => type switch
+    {
+        PaymentVoucherService.PayeeEmployee => "Employee",
+        PaymentVoucherService.PayeeSupplier => "Supplier",
+        PaymentVoucherService.PayeeOther => "Other payee",
+        _ => null
+    };
+
+    private void FillLine(PvLineEdit l) => l.Amount = Math.Max(0m, l.Payable - l.ClaimedElsewhere);
+
+    private void AddCharge()
+    {
+        var only = _edit!.BudgetChoices.Count == 1 ? _edit.BudgetChoices[0] : null;
+        _edit.Lines.Add(new PvLineEdit { BudgetLineId = only?.BudgetLineId, SubBudgetLineId = only?.SubBudgetLineId });
+    }
+
+    private static int? ChargeKey(PvLineEdit l) => l.SubBudgetLineId ?? -l.BudgetLineId;
+
+    private void OnChargeLineChanged(PvLineEdit line, int? key)
+    {
+        var choice = _edit!.BudgetChoices.FirstOrDefault(b => b.Key == key);
+        line.BudgetLineId = choice?.BudgetLineId;
+        line.SubBudgetLineId = choice?.SubBudgetLineId;
+    }
+
+    private void RemoveLine(int index) => _edit!.Lines.RemoveAt(index);
+
+    private async Task<bool> SaveCoreAsync()
+    {
+        if (_edit is null) return false;
+        var (result, pvId) = await Vouchers.SaveAsync(_edit, Actor);
+        if (!result.Ok) { Snackbar.Add(result.Error!, Severity.Error); return false; }
+        if (Id == 0) Nav.NavigateTo($"/pv/{pvId}", replace: true);
+        else _version++;
+        return true;
+    }
+
+    private async Task SaveAsync()
+    {
+        _busy = true;
+        try
+        {
+            if (!await SaveCoreAsync()) return;
+            Snackbar.Add("Voucher saved.", Severity.Success);
+            if (Id != 0) await OnParametersSetAsync();
+        }
+        finally { _busy = false; }
+    }
+
+    private async Task OpenSubmitAsync()
+    {
+        _busy = true;
+        try
+        {
+            if (!await SaveCoreAsync()) return;
+            await OnParametersSetAsync();
+            _plan = await Workflow.GetSubmitPlanAsync("PV", Id, CurrentUserId);
+            _nextUserId = _plan.Candidates.Count == 1 ? _plan.Candidates[0].UserId : null;
+            _showSubmit = true;
+        }
+        finally { _busy = false; }
+    }
+
+    private async Task SubmitAsync()
+    {
+        _busy = true;
+        try
+        {
+            var result = await Vouchers.SubmitAsync(Id, Actor, _nextUserId);
+            if (!result.Ok) { Snackbar.Add(result.Error!, Severity.Error); return; }
+            Snackbar.Add("Submitted for approval.", Severity.Success);
+            _version++;
+            await OnParametersSetAsync();
+        }
+        finally { _busy = false; }
+    }
+
+    private async Task DeleteAsync()
+    {
+        var result = await Vouchers.DeleteDraftAsync(Id, Actor, Files);
+        if (!result.Ok) { Snackbar.Add(result.Error!, Severity.Error); return; }
+        Snackbar.Add("Draft deleted.", Severity.Success);
+        Nav.NavigateTo("/pv");
+    }
+
+    private async Task CancelVoucherAsync()
+    {
+        _busy = true;
+        try
+        {
+            var result = await Vouchers.CancelAsync(Id, Actor);
+            if (!result.Ok) { Snackbar.Add(result.Error!, Severity.Error); return; }
+            Snackbar.Add("Voucher cancelled.", Severity.Success);
+            _version++;
+            await OnParametersSetAsync();
+        }
+        finally { _busy = false; }
+    }
+
+    private async Task PayAsync()
+    {
+        _busy = true;
+        try
+        {
+            var result = await Vouchers.MarkPaidAsync(Id, _payMethod, _payDate, _payReference, _payBank,
+                                                      _payMethod == CashBoxes.Method ? _payCash : null, Actor);
+            if (!result.Ok) { Snackbar.Add(result.Error!, Severity.Error); return; }
+
+            // the journal entry is prepared at once as a draft; a different person reviews and posts it
+            var (entry, jeId) = await Accounting.CreateDraftForPaymentAsync(Id, CurrentUserId);
+            if (!entry.Ok)
+            {
+                Snackbar.Add("Payment recorded and the budget updated, but the journal entry could not be prepared: " + entry.Error
+                             + " Fix this, then use \"Create journal entry\" on the voucher or on the Paid vouchers page.", Severity.Warning);
+                _version++;
+                await OnParametersSetAsync();
+                return;
+            }
+            Snackbar.Add("Payment recorded. The journal entry draft is ready for posting by a different person.", Severity.Success);
+            if (_detail?.CanOpenJournal == true) { Nav.NavigateTo($"/journal/{jeId}"); return; }
+            // branch staff cannot open journal pages: the voucher shows the entry's number and status
+            _version++;
+            await OnParametersSetAsync();
+        }
+        finally { _busy = false; }
+    }
+
+    private async Task CreateEntryAsync()
+    {
+        _busy = true;
+        try
+        {
+            var (result, jeId) = await Accounting.CreateFromVoucherAsync(Id, CurrentUserId);
+            if (!result.Ok) { Snackbar.Add(result.Error!, Severity.Error); return; }
+            Nav.NavigateTo($"/journal/{jeId}");
+        }
+        finally { _busy = false; }
+    }
+
+    private async Task PrintAsync() => await JS.InvokeVoidAsync("print");
+}

@@ -1,0 +1,695 @@
+/* ============================================================================
+   PM redesign — "quiet workspace"
+   Scope: Monitoring / project-management pages only (class "pm" on MudLayout,
+   set by MainLayout). Load AFTER app.css, erb-theme.css, paper.css, ngoitt.css.
+   No markup or logic changes required. Revert by removing the <link>.
+   ========================================================================== */
+
+/* ---- 1. Tokens ---------------------------------------------------------- */
+/* html:has(.pm) also reaches MudBlazor popovers/dialogs while a PM page is open. */
+html:has(.pm), .pm {
+    --pm-bg: #f5f6f4;
+    --pm-surface: #ffffff;
+    --pm-ink: #232b28;
+    --pm-ink-2: #5c6b66;
+    --pm-ink-3: #93a09b;
+    --pm-line: #e3e7e2;
+    --pm-line-2: #eef1ec;
+    --pm-accent: #0d6e5a;
+    --pm-accent-deep: #0a5748;
+    --pm-accent-soft: #e6f1ed;
+    --pm-ok: #257a52;      --pm-ok-soft: #e6f3ec;
+    --pm-warn: #a3620f;    --pm-warn-soft: #fbf1df;
+    --pm-bad: #b2382d;     --pm-bad-soft: #fbeae7;
+    --pm-info: #2f6690;    --pm-info-soft: #e9f1f7;
+    --pm-hold: #6d4d8c;    --pm-hold-soft: #f1ebf7;
+    --pm-teal: #1f736d;    --pm-teal-soft: #e3f1f0;
+    --pm-olive: #6e681f;   --pm-olive-soft: #f2f0e0;
+    --pm-neutral-soft: #eef1ee;
+    --pm-radius: 12px;
+    --pm-shadow: 0 1px 2px rgba(28, 36, 32, .05);
+    --pm-shadow-pop: -16px 0 40px rgba(28, 36, 32, .12);
+
+    /* MudBlazor palette, only while a PM page is open */
+    --mud-palette-primary: var(--pm-accent);
+    --mud-palette-primary-hover: var(--pm-accent-deep);
+    --mud-palette-primary-darken: var(--pm-accent-deep);
+    --mud-palette-primary-lighten: #3d8f7d;
+    --mud-palette-primary-text: #ffffff;
+    --mud-palette-text-primary: var(--pm-ink);
+    --mud-palette-text-secondary: var(--pm-ink-2);
+    --mud-palette-lines-default: var(--pm-line);
+    --mud-palette-lines-inputs: #cfd6d0;
+    --mud-palette-background: var(--pm-bg);
+    --mud-palette-background-gray: #f1f3f0;
+    --mud-palette-surface: var(--pm-surface);
+    --mud-palette-action-default-hover: rgba(13, 110, 90, .06);
+    --mud-palette-error: var(--pm-bad);
+    --mud-palette-success: var(--pm-ok);
+    --mud-palette-warning: var(--pm-warn);
+    --mud-palette-info: var(--pm-info);
+}
+
+html:has(.pm) .mud-main-content { background: var(--pm-bg); }
+.pm { color: var(--pm-ink); }
+.pm ::selection { background: var(--pm-accent-soft); }
+.pm .muted { color: var(--pm-ink-3); }
+.pm a:focus-visible, .pm button:focus-visible { outline: 2px solid var(--pm-accent); outline-offset: 2px; }
+
+/* ---- 2. Page cards & headings ------------------------------------------- */
+.pm .pg-card {
+    background: var(--pm-surface); border: 1px solid var(--pm-line);
+    border-radius: var(--pm-radius); padding: 20px 22px; margin-bottom: 16px;
+    box-shadow: var(--pm-shadow);
+}
+.pm .pg-card-head { padding-bottom: 12px; margin-bottom: 14px; border-bottom: 1px solid var(--pm-line-2); gap: 8px 16px; }
+.pm .pg-card-head h2 { font-size: 15px; font-weight: 700; color: var(--pm-ink); }
+.pm .pg-card-desc { font-size: 12.5px; color: var(--pm-ink-2); max-width: 860px; }
+.pm .pg-card-actions { gap: 8px; }
+.pm .pg-titlebar { padding: 18px 22px; }
+.pm .pg-titlebar .mud-typography-h5, .pm .pg-titlebar h1 { font-size: 19px; font-weight: 700; letter-spacing: -.01em; }
+.pm .trk-ar { color: var(--pm-ink-3); font-weight: 400; }
+.pm .pg-count { background: var(--pm-neutral-soft); color: var(--pm-ink-2); font-weight: 600; font-size: 11px; line-height: 18px; padding: 0 8px; }
+.pm .pg-count.warn, .pm .pg-count.iss-red { background: var(--pm-bad-soft); color: var(--pm-bad); }
+.pm .pg-quarter { background: var(--pm-surface); border: 1px solid var(--pm-line); border-radius: 999px; padding: 2px 8px; }
+.pm .pg-quarter b { font-size: 13px; font-variant-numeric: tabular-nums; }
+
+/* Pages built from MudPaper instead of pg-card (issues, reports, team, ...) */
+.pm .mud-paper { background: var(--pm-surface); border: 1px solid var(--pm-line); border-radius: var(--pm-radius); box-shadow: var(--pm-shadow); }
+.pm .mud-typography-h5 { letter-spacing: -.01em; }
+
+/* ---- 3. KPI tiles -------------------------------------------------------- */
+.pm .trk-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(215px, 1fr)); gap: 12px; }
+.pm .trk-tile, .pm .pg-card .trk-tile { background: var(--pm-surface); border: 1px solid var(--pm-line); border-radius: 10px; padding: 12px 14px; }
+.pm .trk-tile .cap { font-size: 11.5px; color: var(--pm-ink-2); }
+.pm .trk-tile > .cap:first-child {
+    font-size: 10.5px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase;
+    color: var(--pm-ink-3); margin-bottom: 6px;
+}
+.pm .trk-tile .big { font-size: 19px; font-weight: 700; font-variant-numeric: tabular-nums; letter-spacing: -.01em; }
+.pm .trk-tile .pct { font-size: 11.5px; font-weight: 600; color: var(--pm-ink-2); }
+
+/* ---- 4. One chip system: status, stage, severity, report, flags ---------- */
+.pm .act-st, .pm .trk-st, .pm .iss-sev, .pm .iss-st, .pm .rep-st,
+.pm .act-risk, .pm .trk-flag, .pm .act-iss, .pm .small-chip {
+    display: inline-flex; align-items: center; gap: 5px;
+    padding: 1px 9px; border-radius: 999px; border: 1px solid transparent;
+    font-size: 11px; font-weight: 600; line-height: 18px; white-space: nowrap;
+    background: var(--pm-neutral-soft); color: var(--pm-ink-2);
+    text-decoration: none; vertical-align: middle;
+}
+.pm .act-st::before, .pm .trk-st::before, .pm .iss-sev::before,
+.pm .iss-st::before, .pm .rep-st::before, .pm .act-risk::before, .pm .trk-flag::before {
+    content: ""; width: 5px; height: 5px; border-radius: 50%; background: currentColor; flex: none; opacity: .85;
+}
+.pm .act-st.small, .pm .trk-st.small, .pm .iss-st.small,
+.pm .act-risk.small, .pm .trk-flag.small, .pm .small-chip { font-size: 10.5px; padding: 0 7px; line-height: 16px; }
+
+/* neutral */
+.pm .act-st.notplanned, .pm .trk-st.none, .pm .rep-st.draft,
+.pm .iss-sev.low, .pm .iss-st.waiting { background: var(--pm-neutral-soft); color: #5d6b66; }
+/* info */
+.pm .act-st.notyetstarted, .pm .rep-st.submitted, .pm .trk-st.po,
+.pm .iss-st.open, .pm .iss-st.reopened, .pm .iss-st.accepted, .pm .iss-st.inprogress { background: var(--pm-info-soft); color: var(--pm-info); }
+/* estimate / started */
+.pm .act-st.started, .pm .trk-st.pr { background: #faf3dc; color: #8a6a14; }
+/* done / paid */
+.pm .act-st.ongoing, .pm .rep-st.reviewed, .pm .trk-st.paid, .pm .iss-st.resolved { background: var(--pm-ok-soft); color: var(--pm-ok); }
+.pm .act-st.completed { background: #dcefe3; color: #1d5c3a; }
+/* attention */
+.pm .act-st.delayed, .pm .rep-st.returned, .pm .trk-st.pay,
+.pm .iss-sev.medium, .pm .iss-st.escalated { background: var(--pm-warn-soft); color: var(--pm-warn); }
+/* serious */
+.pm .act-st.delayedstart, .pm .iss-sev.critical { background: var(--pm-bad-soft); color: var(--pm-bad); }
+.pm .iss-sev.high { background: #fdeee4; color: #ad4f16; }
+/* held / tracked-without-budget */
+.pm .act-st.onhold, .pm .trk-st.nobudget { background: var(--pm-hold-soft); color: var(--pm-hold); }
+.pm .act-st.postponed { background: var(--pm-teal-soft); color: var(--pm-teal); }
+.pm .act-st.partiallycompleted { background: var(--pm-olive-soft); color: var(--pm-olive); }
+/* muted */
+.pm .act-st.cancelled, .pm .iss-st.closed, .pm .iss-st.wontfix { background: #eceff0; color: #717c78; }
+.pm .act-st.cancelled { text-decoration: line-through; }
+.pm .trk-st.na { background: transparent; color: var(--pm-ink-3); border: 1px dashed var(--pm-line); }
+.pm .trk-st.na::before { display: none; }
+/* flags */
+.pm .act-risk, .pm .trk-flag { background: var(--pm-bad-soft); color: var(--pm-bad); }
+.pm .act-iss { background: var(--pm-warn-soft); color: var(--pm-warn); }
+.pm .iss-red { color: var(--pm-bad); }
+/* clickable chips (summary filters) */
+.pm .act-st.click, .pm .trk-st.click, .pm .trk-flag.click, .pm .act-risk.click { cursor: pointer; font-family: inherit; }
+.pm .act-st.click:hover, .pm .trk-st.click:hover { border-color: currentColor; }
+
+/* ---- 5. Progress bars: burn, % done, indicators, status share ------------ */
+.pm .trk-burn, .pm .done-bar, .pm .itt-bar { background: #e7ebe6; border-radius: 999px; height: 6px; overflow: hidden; }
+.pm .trk-burn > div, .pm .done-bar > span, .pm .itt-bar > div { display: block; height: 100%; border-radius: 999px; }
+.pm .trk-burn > div.ok { background: var(--pm-ok); }
+.pm .trk-burn > div.high { background: #d99a2b; }
+.pm .trk-burn > div.over { background: var(--pm-bad); }
+.pm .done-bar > .low { background: #8fb3cf; }
+.pm .done-bar > .mid { background: #d9a13b; }
+.pm .done-bar > .full { background: var(--pm-ok); }
+.pm .done-pct { font-size: 11px; font-weight: 700; font-variant-numeric: tabular-nums; color: var(--pm-ink-2); }
+.pm .done-unrev { font-size: 10px; color: var(--pm-warn); background: var(--pm-warn-soft); border-radius: 999px; padding: 0 6px; }
+.pm .itt-bar > .ok { background: var(--pm-ok); }
+.pm .itt-bar > .mid { background: #d9a13b; }
+.pm .itt-bar > .low { background: #c65445; }
+.pm .dash-burn { background: #e7ebe6; border-radius: 999px; height: 8px; position: relative; }
+.pm .dash-burn > div.ok { background: var(--pm-ok); }
+.pm .dash-burn > div.off { background: #d99a2b; }
+.pm .dash-burn > div.over { background: var(--pm-bad); }
+.pm .dash-burn .plan { background: var(--pm-ink); opacity: .5; }
+
+/* status-share bar: segments carry act-st classes — strip the chip look */
+.pm .act-share { height: 6px; border-radius: 999px; background: #e7ebe6; overflow: hidden; }
+.pm .act-share.dash { height: 10px; }
+.pm .act-share > div { height: 100%; border: 0 !important; border-radius: 0 !important; padding: 0 !important; display: block; }
+.pm .act-share > div::before { content: none; display: none; }
+.pm .act-share .notplanned { background: #c3ccc7; }
+.pm .act-share .notyetstarted { background: #7fa8c9; }
+.pm .act-share .started { background: #e3c34d; }
+.pm .act-share .ongoing { background: #4c9a72; }
+.pm .act-share .completed { background: #1d5c3a; }
+.pm .act-share .delayed { background: #d99a2b; }
+.pm .act-share .delayedstart { background: var(--pm-bad); }
+.pm .act-share .onhold { background: var(--pm-hold); }
+.pm .act-share .postponed { background: var(--pm-teal); }
+.pm .act-share .partiallycompleted { background: var(--pm-olive); }
+.pm .act-share .cancelled { background: #9aa4a0; }
+
+/* ---- 6. Tables (sheet) ---------------------------------------------------- */
+.pm .sheet-wrap, .pm .pg-card .sheet-wrap { border: 1px solid var(--pm-line); border-radius: 10px; background: var(--pm-surface); }
+.pm .sheet { font-size: 12.5px; }
+.pm .sheet th, .pm .pg-card .sheet th {
+    background: #fafbf9; color: var(--pm-ink-2);
+    font-size: 10.5px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase;
+    border-right: 0; border-bottom: 1px solid var(--pm-line); padding: 8px 10px;
+}
+.pm .sheet td, .pm .pg-card .sheet td, .pm .sheet td.txt { border-right: 0; border-bottom: 1px solid var(--pm-line-2); padding: 7px 10px; }
+.pm .sheet .gs, .pm .pg-card .sheet .gs { border-inline-start: 1px solid var(--pm-line); }
+.pm .sheet tr:last-child td { border-bottom: 0; }
+.pm .sheet td.num, .pm .sheet th.num { font-variant-numeric: tabular-nums; }
+.pm .sheet tr.click:hover td { background: #f6f8f5; }
+.pm .sheet tfoot td { background: #fafbf9; border-top: 1px solid var(--pm-line); font-weight: 700; }
+
+/* MudTable pages (Project team, Projects) */
+.pm .mud-table-container { border-radius: 10px; }
+.pm .mud-table-head .mud-table-cell {
+    background: #fafbf9; color: var(--pm-ink-2);
+    font-size: 10.5px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase;
+    border-bottom: 1px solid var(--pm-line);
+}
+.pm .mud-table-cell { border-bottom: 1px solid var(--pm-line-2); }
+
+/* ---- 7. Tracker tree ------------------------------------------------------ */
+.pm .sheet.trk td { padding: 6px 8px; }
+.pm .sheet.trk thead tr.grp th {
+    background: var(--pm-surface); color: var(--pm-ink-3);
+    font-size: 10px; letter-spacing: .08em; height: 26px; padding: 3px 8px;
+    border-bottom: 1px solid var(--pm-line-2);
+}
+.pm .sheet.trk thead tr.cols th { top: 26px; }
+.pm .sheet.trk tr.trk-node td { font-weight: 600; color: var(--pm-ink); }
+.pm .sheet.trk tr.trk-node.lvl0 td { background: var(--pm-accent-soft); border-top: 1px solid var(--pm-line); }
+.pm .sheet.trk tr.trk-node.lvl1 td { background: #f2f5f1; }
+.pm .sheet.trk tr.trk-node.lvl2 td { background: #f8faf7; }
+.pm .sheet.trk tr.trk-line td:not(.act-wk) { background: var(--pm-surface); }
+.pm .sheet.trk tr.trk-line:hover td:not(.act-wk) { background: #f7faf6; }
+.pm .trk-toggle { font-weight: 600; }
+.pm .trk-toggle .lvl-name { color: var(--pm-ink-3); font-weight: 700; font-size: 9.5px; letter-spacing: .08em; }
+.pm .trk-toggle .cnt { color: var(--pm-ink-3); font-weight: 500; }
+.pm .act-link { color: var(--pm-accent); font-weight: 600; }
+.pm .act-link.title { color: var(--pm-ink); font-weight: 500; }
+.pm .act-link:hover { color: var(--pm-accent-deep); text-decoration: underline; text-underline-offset: 2px; }
+.pm tr.trk-line.tracked td:first-child { box-shadow: inset 3px 0 0 var(--pm-hold); }
+.pm .sheet.trk tr.act-sel td { box-shadow: inset 0 0 0 9999px rgba(13, 110, 90, .07); }
+.pm .sheet.trk tr.trk-docs td { background: #f4f8f5; }
+.pm .trk-doc-table th { color: var(--pm-ink-3); }
+.pm .trk-tmpl { color: var(--pm-accent); }
+.pm .trk-track.on { background: var(--pm-accent-soft); color: var(--pm-accent-deep); }
+.pm .trk-bulk { border: 1px solid var(--pm-line); border-left: 3px solid var(--pm-accent); border-radius: 10px; box-shadow: var(--pm-shadow); top: 56px; }
+.pm .trk-legend { gap: 8px; }
+
+/* ---- 8. Timeline ---------------------------------------------------------- */
+.pm .sheet.trk th.act-wk-h { font-size: 9.5px; color: var(--pm-ink-2); padding: 3px 2px; }
+.pm .sheet.trk th.act-wk-h.now { background: var(--pm-accent-soft); color: var(--pm-accent-deep); }
+.pm .sheet.trk td.act-wk { border-left: 1px solid var(--pm-line-2); padding: 2px; }
+.pm .sheet.trk td.act-wk.now { box-shadow: inset 2px 0 0 rgba(13, 110, 90, .35), inset -2px 0 0 rgba(13, 110, 90, .35); }
+.pm .sheet.trk td.act-wk.planned { box-shadow: inset 0 0 0 2px #4c9a72; }
+.pm .sheet.trk td.act-wk.planned.now { box-shadow: inset 0 0 0 2px #4c9a72, inset 0 0 0 4px rgba(13, 110, 90, .35); }
+.pm .sheet.trk td.act-wk.doneontime { background: #bfe0cd; }
+.pm .sheet.trk td.act-wk.donelate { background: #f2cf9a; }
+.pm .sheet.trk td.act-wk.missed { background: #efb3ab; }
+.pm .sheet.trk td.act-wk.unplanned { background: repeating-linear-gradient(45deg, #cfe5d6 0 4px, transparent 4px 8px); }
+.pm .sheet.trk td.act-wk.ghost { background: rgba(147, 160, 155, .14); outline: 1px dashed #b9c4bf; outline-offset: -3px; }
+.pm .act-mk { background: rgba(255, 255, 255, .92); border-radius: 3px; color: var(--pm-ink-2); font-weight: 700; }
+.pm .act-mk.paid { color: var(--pm-ok); }
+.pm .act-mk.pr { color: #8a6a14; }
+.pm .act-mk.po, .pm .act-mk.grn { color: var(--pm-info); }
+.pm .act-wk-key.planned { box-shadow: inset 0 0 0 2px #4c9a72; }
+.pm .act-wk-key.doneontime { background: #bfe0cd; color: var(--pm-ink); }
+.pm .act-wk-key.donelate { background: #f2cf9a; color: var(--pm-ink); }
+.pm .act-wk-key.missed { background: #efb3ab; color: var(--pm-ink); }
+.pm .act-wk-key.unplanned { background: repeating-linear-gradient(45deg, #cfe5d6 0 4px, transparent 4px 8px); }
+.pm .act-wk-key.ghost { background: rgba(147, 160, 155, .14); outline: 1px dashed #b9c4bf; }
+
+/* ---- 9. Side panel --------------------------------------------------------- */
+.pm .act-panel { top: 48px; width: min(560px, 100vw); border-left: 1px solid var(--pm-line); box-shadow: var(--pm-shadow-pop); }
+.pm .act-panel-head { background: var(--pm-surface); padding: 16px 18px 12px; border-bottom: 1px solid var(--pm-line-2); }
+.pm .act-panel-kicker { font-size: 11px; color: var(--pm-ink-3); }
+.pm .act-panel-code { background: var(--pm-accent-soft); color: var(--pm-accent-deep); border-radius: 6px; padding: 1px 8px; font-weight: 700; font-size: 11.5px; }
+.pm .act-panel-head .ttl { font-size: 15.5px; font-weight: 700; }
+.pm .act-tab { padding: 14px 18px 28px; font-size: 12.5px; }
+.pm .act-tabstrip { display: flex; flex-wrap: wrap; gap: 2px; border-bottom: 1px solid var(--pm-line); padding: 0 12px; }
+.pm .act-tabbtn { border: 0; background: none; font: inherit; font-size: 12px; font-weight: 600; color: var(--pm-ink-2); padding: 8px 10px; cursor: pointer; border-bottom: 2px solid transparent; margin-bottom: -1px; }
+.pm .act-tabbtn.on { color: var(--pm-accent-deep); border-bottom-color: var(--pm-accent); }
+.pm .act-tabs .mud-tab { text-transform: none; font-weight: 600; font-size: 12px; letter-spacing: 0; }
+.pm .act-box { border: 1px solid var(--pm-line); border-radius: 10px; padding: 10px 12px; background: #fbfcfa; }
+.pm .act-in { border: 1px solid var(--pm-line); border-radius: 7px; padding: 4px 7px; font-size: 12px; background: var(--pm-surface); }
+.pm .act-in:focus { outline: none; border-color: var(--pm-accent); box-shadow: 0 0 0 3px var(--pm-accent-soft); }
+.pm .act-plan th { font-size: 10px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; color: var(--pm-ink-3); }
+.pm .act-plan th, .pm .act-plan td { border-bottom: 1px solid var(--pm-line-2); }
+.pm .act-plan tr.now td { background: var(--pm-accent-soft); }
+.pm .act-note { border-bottom: 1px solid var(--pm-line-2); }
+.pm .act-warn { background: var(--pm-warn-soft); color: var(--pm-warn); border-radius: 10px; padding: 8px 10px; }
+
+/* ---- 10. Issues: board, cards, detail -------------------------------------- */
+.pm .iss-col { background: #f1f4f0; border: 1px solid var(--pm-line-2); border-radius: 12px; padding: 10px; }
+.pm .iss-col-head { font-size: 10.5px; font-weight: 700; letter-spacing: .07em; text-transform: uppercase; color: var(--pm-ink-2); }
+.pm .iss-col-head .cnt { background: var(--pm-surface); border: 1px solid var(--pm-line); color: var(--pm-ink-2); border-radius: 999px; padding: 0 7px; font-size: 10.5px; }
+.pm .iss-card { background: var(--pm-surface); border: 1px solid var(--pm-line); border-left: 3px solid var(--pm-line); border-radius: 10px; box-shadow: var(--pm-shadow); transition: box-shadow .15s ease, transform .15s ease; }
+.pm .iss-card:hover { box-shadow: 0 4px 14px rgba(28, 36, 32, .10); transform: translateY(-1px); }
+.pm .iss-card.low { border-left-color: #a9b6b0; }
+.pm .iss-card.medium { border-left-color: #d9a13b; }
+.pm .iss-card.high { border-left-color: #d0703c; }
+.pm .iss-card.critical { border-left-color: var(--pm-bad); }
+.pm .iss-card.overdue { border-color: #ecc7c1; border-left-color: var(--pm-bad); background: #fffafa; }
+.pm .iss-card .num { color: var(--pm-ink-3); font-weight: 700; font-size: 11px; }
+.pm .iss-card .ttl { font-weight: 600; color: var(--pm-ink); }
+.pm .iss-card .meta { color: var(--pm-ink-2); font-size: 11.5px; }
+.pm .iss-card .late { color: var(--pm-bad); font-weight: 700; }
+.pm .iss-fields th { color: var(--pm-ink-3); font-weight: 600; font-size: 11px; }
+.pm .iss-desc { line-height: 1.55; }
+.pm .vn-btn { border-radius: 8px; }
+.pm .vn-btn.primary { background: var(--pm-accent); border-color: var(--pm-accent); color: #fff; }
+.pm .vn-rate.on { background: var(--pm-accent-soft); color: var(--pm-accent-deep); }
+
+/* ---- 11. Snapshots, main-office requests ----------------------------------- */
+.pm .snap-rate { font-weight: 700; color: var(--pm-accent-deep); }
+.pm .sheet.snap td.act-wk.planned { box-shadow: inset 0 0 0 2px #4c9a72; }
+.pm .sheet.snap td.act-wk.doneontime { background: #bfe0cd; }
+.pm .mor-tabs { border-bottom: 1px solid var(--pm-line); }
+
+/* ---- 12. Indicator tracking (Bootstrap, scoped .ngoitt) --------------------- */
+.pm .ngoitt { font-family: 'Cairo', 'Segoe UI', Tahoma, Arial, sans-serif; color: var(--pm-ink); }
+.pm .ngoitt .card { border: 1px solid var(--pm-line); border-radius: 12px; box-shadow: var(--pm-shadow); }
+.pm .ngoitt .card-header { background: #fafbf9; border-bottom: 1px solid var(--pm-line-2); font-weight: 700; }
+.pm .ngoitt .table { font-size: 12.5px; }
+.pm .ngoitt .table > :not(caption) > * > * { border-bottom-color: var(--pm-line-2); padding: .5rem .65rem; }
+.pm .ngoitt .table-dark { --bs-table-bg: #fafbf9; --bs-table-color: var(--pm-ink-2); --bs-table-border-color: var(--pm-line); }
+.pm .ngoitt .table-dark > thead > tr > th { background: #fafbf9; color: var(--pm-ink-2); border-color: var(--pm-line); }
+.pm .ngoitt .btn { border-radius: 8px; font-weight: 600; }
+.pm .ngoitt .btn-primary {
+    --bs-btn-bg: var(--pm-accent); --bs-btn-border-color: var(--pm-accent);
+    --bs-btn-hover-bg: var(--pm-accent-deep); --bs-btn-hover-border-color: var(--pm-accent-deep);
+    --bs-btn-active-bg: var(--pm-accent-deep);
+    background: var(--pm-accent); border-color: var(--pm-accent);
+}
+.pm .ngoitt .btn-outline-secondary { color: var(--pm-ink-2); border-color: var(--pm-line); }
+.pm .ngoitt .badge.bg-dark { background: var(--pm-neutral-soft) !important; color: var(--pm-ink-2) !important; font-weight: 600; }
+.pm .ngoitt .alert-info { background: var(--pm-info-soft); border-color: transparent; color: var(--pm-info); }
+.pm .ngoitt .alert-warning { background: var(--pm-warn-soft); border-color: transparent; color: var(--pm-warn); }
+.pm .ngoitt .progress { background: #e7ebe6; border-radius: 999px; height: 8px; }
+.pm .ngoitt .progress-bar { background: var(--pm-accent); }
+.pm .ngoitt a, .pm .ngoitt .text-primary { color: var(--pm-accent) !important; }
+
+/* ---- 13. MudBlazor controls inside PM pages --------------------------------- */
+.pm .mud-button-root.mud-button { text-transform: none; letter-spacing: 0; font-weight: 600; border-radius: 8px; }
+.pm .mud-button-outlined { border-color: var(--pm-line); }
+.pm .mud-button-outlined.mud-button-outlined-primary { border-color: rgba(13, 110, 90, .45); }
+.pm .mud-alert { border-radius: 10px; }
+.pm .mud-link { font-weight: 600; }
+.pm .mud-tabs .mud-tab { text-transform: none; letter-spacing: 0; font-weight: 600; }
+.pm .mud-chip { border-radius: 999px; }
+.pm .mud-input-control .mud-input-label { color: var(--pm-ink-2); }
+
+/* ---- 14. Responsive, motion, print ------------------------------------------ */
+@media (max-width: 700px) {
+    .pm .pg-card { padding: 14px; border-radius: 10px; }
+    .pm .trk-tiles { grid-template-columns: 1fr 1fr; gap: 8px; }
+    .pm .act-panel { width: 100vw; }
+}
+@media (max-width: 480px) { .pm .trk-tiles { grid-template-columns: 1fr; } }
+@media (prefers-reduced-motion: reduce) { .pm * { transition: none !important; } }
+@media print {
+    .pm .act-panel { display: none; }
+    .pm .pg-card, .pm .mud-paper { box-shadow: none; border-color: #ccc; }
+}
+/* ============================================================================
+   15. Reports — budget, budget transactions, finance, assets, branch cash,
+       office expenses, stock, journal datasheet, HR reports.
+       Screen joins the quiet workspace; PRINT keeps the classic A4 paper.
+   ========================================================================== */
+
+/* ---- 15a. Data-viz tokens: re-skins every chart, legend and status icon ---- */
+.pm .budget-report {
+    --surface-1: var(--pm-surface);
+    --text-primary: var(--pm-ink);
+    --text-secondary: var(--pm-ink-2);
+    --grid: #e7ebe6;
+    --axis: #c3ccc7;
+    --track: #e7ebe6;
+    --series-1: #14735f; /* spent / first project — teal */
+    --series-2: #b26a00; /* committed / second project — deep amber (white label stays readable) */
+    --series-3: #5b7f9e; /* third project — slate blue */
+    --critical: var(--pm-bad);
+    --warning: #d99a2b;
+}
+
+.pm .br-seg {
+    height: 22px;
+    gap: 2px;
+}
+
+    .pm .br-seg > div {
+        border-radius: 6px;
+        font-size: 11px;
+        font-weight: 600;
+    }
+
+.pm .br-thin {
+    height: 6px;
+}
+
+    .pm .br-thin > div {
+        border-radius: 3px;
+    }
+
+.pm .br-hbars .bar > div {
+    height: 10px;
+    border-radius: 999px;
+}
+
+.pm .br-hbars {
+    font-size: 12px;
+}
+
+.pm .br-swatch {
+    width: 9px;
+    height: 9px;
+    border-radius: 50%;
+}
+
+.pm .br-legend {
+    font-size: 11.5px;
+    gap: 14px;
+}
+
+.pm .br-status {
+    font-size: 11.5px;
+    font-weight: 600;
+}
+
+.pm .br-chart svg text {
+    font-size: 10.5px;
+}
+
+/* ---- 15b. Filter bars and plain report tables ------------------------------ */
+.pm .date-input {
+    padding: 6px 9px;
+    border: 1px solid var(--pm-line);
+    border-radius: 8px;
+    font-size: 12.5px;
+    background: var(--pm-surface);
+}
+
+    .pm .date-input:focus {
+        outline: none;
+        border-color: var(--pm-accent);
+        box-shadow: 0 0 0 3px var(--pm-accent-soft);
+    }
+
+.pm .mud-simple-table th {
+    background: #fafbf9;
+    color: var(--pm-ink-2);
+    font-size: 10.5px;
+    font-weight: 700;
+    letter-spacing: .06em;
+    text-transform: uppercase;
+    border-bottom: 1px solid var(--pm-line);
+    padding: 8px 10px;
+}
+
+.pm .mud-simple-table td {
+    border-bottom: 1px solid var(--pm-line-2);
+    padding: 7px 10px;
+    font-size: 12.5px;
+}
+
+.pm .mud-tabs-toolbar {
+    box-shadow: none !important;
+    border-bottom: 1px solid var(--pm-line);
+}
+
+.pm .mud-tabs .mud-tab {
+    min-height: 40px;
+}
+
+/* ---- 15c. Paper reports ON SCREEN ONLY (print keeps paper.css untouched) --- */
+@media screen {
+    /* the desk disappears; the sheet becomes a fluid quiet card */
+    .pm .paper-desk {
+        background: transparent;
+        padding: 0;
+        margin: 0 0 16px;
+        border-radius: 0;
+    }
+
+    .pm .paper-sheet, .pm .paper-sheet.landscape {
+        width: 100%;
+        max-width: 1440px;
+        min-height: 0;
+        padding: 24px 28px;
+        font-size: 12.5px;
+        border: 1px solid var(--pm-line);
+        border-radius: var(--pm-radius);
+        box-shadow: var(--pm-shadow);
+    }
+    /* paper tokens → quiet workspace (double total rules soften, ink stays classic) */
+    .pm .paper-desk {
+        --paper-ink: var(--pm-ink);
+        --paper-muted: var(--pm-ink-2);
+        --paper-rule: var(--pm-line);
+        --paper-rule-strong: #b9c4bf;
+        --paper-head: #fafbf9;
+        --paper-hair: var(--pm-line-2);
+        --paper-band: #fafbf9;
+        --paper-label: #fafbf9;
+        --paper-accent: var(--pm-accent);
+    }
+    /* letterhead: hairline instead of the double rule */
+    .pm .paper-letterhead {
+        border-bottom: 1px solid var(--pm-line);
+        padding-bottom: 12px;
+        margin-bottom: 18px;
+    }
+
+    .pm .paper-title {
+        font-size: 17px;
+        letter-spacing: -.01em;
+    }
+
+    .pm .paper-org {
+        font-size: 10px;
+    }
+
+    .pm .paper-meta {
+        border-radius: 8px;
+        overflow: hidden;
+    }
+
+    /* inside the sheet, MudPaper loses the card look from section 2 … */
+    .pm .paper-sheet .mud-paper {
+        border: 0;
+        border-radius: 0;
+        box-shadow: none;
+        background: transparent;
+    }
+    /* … except the headline figures, which become KPI tiles */
+    .pm .paper-tiles .mud-paper {
+        border: 1px solid var(--pm-line) !important;
+        border-radius: 10px !important;
+        background: var(--pm-surface) !important;
+        padding: 12px 14px !important;
+    }
+
+        .pm .paper-tiles .mud-paper > .mud-typography-caption:first-child {
+            font-size: 10.5px;
+            font-weight: 700;
+            letter-spacing: .06em;
+            text-transform: uppercase;
+            color: var(--pm-ink-3);
+        }
+
+    .pm .paper-tiles .mud-typography-h5 {
+        font-size: 19px;
+        font-weight: 700;
+        font-variant-numeric: tabular-nums;
+        letter-spacing: -.01em;
+    }
+
+    /* section headings: quiet small-caps labels */
+    .pm .paper-sheet .paper-section-title {
+        font-size: 11.5px;
+        font-weight: 700;
+        letter-spacing: .07em;
+        text-transform: uppercase;
+        color: var(--pm-ink-2);
+        border-bottom: 1px solid var(--pm-line);
+        margin: 22px 0 10px;
+        padding-bottom: 6px;
+    }
+
+    .pm .paper-sheet thead th {
+        letter-spacing: .06em;
+    }
+
+    .pm .paper-sig {
+        border-radius: 8px;
+    }
+
+    .pm .paper-sig-role {
+        color: var(--pm-ink-3);
+    }
+
+    .pm .paper-foot {
+        color: var(--pm-ink-3);
+    }
+
+    /* ---- 15d. Budget transactions: the Excel-style sheet, quiet palette ---- */
+    .pm .xl-wrap {
+        border-color: var(--pm-line);
+        border-radius: 10px;
+    }
+
+    .pm .xl {
+        font-family: inherit;
+        color: var(--pm-ink);
+    }
+
+        .pm .xl th, .pm .xl td {
+            border-right-color: var(--pm-line-2);
+            border-bottom-color: var(--pm-line-2);
+        }
+
+        .pm .xl thead th {
+            background: #fafbf9;
+            color: var(--pm-ink-2);
+        }
+
+        .pm .xl .xl-letters th {
+            background: #f1f3f0;
+            color: var(--pm-ink-3);
+        }
+
+        .pm .xl .xl-names th {
+            border-bottom: 1px solid var(--pm-line);
+        }
+
+        .pm .xl .xl-rn {
+            background: #fafbf9;
+            color: var(--pm-ink-3);
+        }
+
+        .pm .xl thead .xl-rn {
+            background: #f1f3f0;
+        }
+
+        .pm .xl a, .pm .xl-btn {
+            color: var(--pm-accent);
+        }
+
+        .pm .xl .cap, .pm .xl-figs .lbl {
+            color: var(--pm-ink-3);
+        }
+
+        .pm .xl tbody tr.xl-tx:hover td:not(.xl-rn) {
+            background: var(--pm-accent-soft);
+        }
+
+        .pm .xl .xl-cmt td:not(.xl-rn) {
+            color: var(--pm-ink-2);
+        }
+
+        .pm .xl .xl-proj td:not(.xl-rn) {
+            background: var(--pm-accent-deep);
+        }
+
+        .pm .xl .xl-line td:not(.xl-rn) {
+            background: var(--pm-accent-soft);
+        }
+
+        .pm .xl .xl-sub td:not(.xl-rn) {
+            background: #f2f5f1;
+            border-bottom-color: var(--pm-line);
+        }
+
+        .pm .xl .xl-ptot td:not(.xl-rn) {
+            background: #dcebe4;
+            border-top: 1px solid var(--pm-accent-deep);
+            border-bottom: 3px double var(--pm-accent-deep);
+        }
+
+    .pm .xl-grp {
+        border-color: var(--pm-line);
+        border-radius: 4px;
+        color: var(--pm-ink-2);
+    }
+
+    /* ---- 15e. Journal datasheet: cream ledger → quiet sheet (screen only) -- */
+    .pm .erb-paper {
+        background: var(--pm-surface);
+        color: var(--pm-ink);
+        border: 1px solid var(--pm-line);
+        border-radius: var(--pm-radius);
+        box-shadow: var(--pm-shadow);
+        max-width: none;
+        padding: 20px 24px;
+    }
+
+        .pm .erb-paper .erb-paper-title {
+            border-bottom: 1px solid var(--pm-line);
+        }
+
+        .pm .erb-paper .mud-typography-h5, .pm .erb-paper .mud-typography-h6 {
+            color: var(--pm-ink);
+        }
+
+        .pm .erb-paper th, .pm .erb-paper td, .pm .erb-paper .mud-table-cell {
+            border: 0 !important;
+            border-bottom: 1px solid var(--pm-line-2) !important;
+            color: var(--pm-ink);
+        }
+
+        .pm .erb-paper thead th, .pm .erb-paper .mud-table-head .mud-table-cell {
+            background: #fafbf9 !important;
+            color: var(--pm-ink-2);
+            font-size: 10.5px;
+            font-weight: 700;
+            letter-spacing: .06em;
+            text-transform: uppercase;
+            border-bottom: 1px solid var(--pm-line) !important;
+        }
+
+        .pm .erb-paper tbody tr:nth-child(even) td {
+            background: transparent;
+        }
+
+        .pm .erb-paper tfoot td {
+            border-top: 1px solid var(--pm-line) !important;
+            font-weight: 700;
+        }
+
+        .pm .erb-paper tfoot tr:last-child td {
+            border-bottom: 3px double #b9c4bf !important;
+        }
+}

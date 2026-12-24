@@ -1,0 +1,957 @@
+﻿@inherits ErbPageBase
+@inject PurchasingService Purchasing
+@inject UnitService UnitSvc
+@inject DonorService DonorSvc
+@inject AssetService AssetSvc
+@inject WorkflowService Workflow
+@inject MasterDataService Master
+@inject FileStore Files
+@inject NavigationManager Nav
+@inject ISnackbar Snackbar
+@inject IJSRuntime JS
+@inject ILogger<DocumentEditor> Logger
+
+<PageTitle>@Title</PageTitle>
+
+@if (!Embedded)
+{
+    <MudButton Variant="Variant.Text" Href="@ListUrl" StartIcon="@Icons.Material.Filled.ArrowBack" IconColor="Color.Primary" Class="mb-2 no-print">@(Kind == "PR" ? "Purchase requests" : "Purchase orders")</MudButton>
+}
+
+@if (_loading)
+{
+    <MudProgressLinear Indeterminate="true" />
+}
+else if (_loadFailed)
+{
+    <MudAlert Severity="Severity.Error">The document could not be loaded. The details are in the server log.
+        <MudButton OnClick="OnParametersSetAsync" Size="Size.Small" Class="ml-3">Try again</MudButton>
+    </MudAlert>
+}
+else if (Id != 0 && _detail is null)
+{
+    <MudAlert Severity="Severity.Warning">This document does not exist, or you cannot see it.</MudAlert>
+}
+else if (Id == 0 && _edit is null)
+{
+    <MudAlert Severity="Severity.Warning">Only procurement staff can prepare purchase orders.</MudAlert>
+}
+else
+{
+    @if (_detail is not null)
+    {
+        @if (!Embedded && _detail.PendingTaskId is int taskId && _detail.PendingAssigneeId == CurrentUserId)
+        {
+            <MudAlert Severity="Severity.Info" Class="mb-3 no-print">
+                @if (_detail.PendingAssigneeId == _detail.Doc.CreatedById)
+                {
+                    <text>This document was returned to you for changes. Edit it, then submit it again.</text>
+                }
+                else
+                {
+                    <text>This document is waiting for your decision.</text>
+                    <MudButton Href="@($"/inbox/{taskId}")" Size="Size.Small" Variant="Variant.Filled" Color="Color.Primary" Class="ml-3">Open in inbox</MudButton>
+                }
+            </MudAlert>
+        }
+    }
+
+    @if (_edit is not null && _canEdit)
+    {
+        @* ---------------------------------------------------------- editable *@
+        <div class="xdoc">
+        <DocSheetHeader Title="@Title" TitleAr="@TitleAr" Number="@(_detail?.Doc.DocNumber ?? "(new)")" Status="@_detail?.DisplayStatus" DonorId="_edit.DonorId">
+            <Start><DocMeta Label="Date" LabelAr="التاريخ"><InputDate @bind-Value="_edit.DocDate" /></DocMeta></Start>
+            <End><DocMeta Label="Currency" LabelAr="العملة" Value="@(_edit.Currency == "" ? "From budget lines" : _edit.Currency)" /></End>
+        </DocSheetHeader>
+        <PoSection Enabled="@(Kind == "PO")" Number="1" Title="Order details" TitleAr="بيانات أمر الشراء" Tone="blue">
+        <DocFields>
+            <Left>
+                <DocField Label="Location" LabelAr="الموقع" Note="@(FromRequests && RuleOn ? "Taken from the purchase request" : null)">
+                    <InputSelect @bind-Value="_edit.LocationId" disabled="@LocationFixed">
+                        @if (!RuleOn || _edit.LocationId is null) { <option value="">(none)</option> }
+                        @foreach (var l in LocationChoices())
+                        {
+                            <option value="@l.LocationId">@l.LocationName</option>
+                        }
+                    </InputSelect>
+                </DocField>
+                @if (Kind == "PO")
+                {
+                    <DocField Label="Supplier" LabelAr="المورد" Note="Approved suppliers only">
+                        <InputSelect @bind-Value="_edit.SupplierId">
+                            <option value="">(choose)</option>
+                            @foreach (var s in _suppliers)
+                            {
+                                <option value="@s.SupplierId">@s.DisplayName@(s.IsApproved ? "" : " (not approved)")</option>
+                            }
+                        </InputSelect>
+                    </DocField>
+                }
+                <DocField Label="Required by" LabelAr="مطلوب بتاريخ"><InputDate TValue="DateOnly?" @bind-Value="_edit.RequiredByDate" /></DocField>
+                @if (Kind == "PO")
+                {
+                    <DocField Label="Delivery date" LabelAr="تاريخ التسليم"><InputDate TValue="DateOnly?" @bind-Value="_edit.DeliveryDate" /></DocField>
+                }
+                <DocField Label="Priority" LabelAr="الأولوية">
+                    <InputSelect @bind-Value="_edit.Priority">
+                        <option value="Normal">Normal</option>
+                        <option value="Urgent">Urgent</option>
+                    </InputSelect>
+                </DocField>
+                @if (Kind == "PR") { <DocField Label="Prepared by" LabelAr="أعدّه" Value="@(_detail?.CreatedBy ?? "You")" /> }
+            </Left>
+            <Right>
+                <DocField Label="Donor" LabelAr="المانح" Note="@(_edit.DonorId is null ? DonorHint() : null)">
+                    <InputSelect @bind-Value="_edit.DonorId">
+                        <option value="">(from the project of the budget lines)</option>
+                        @foreach (var dn in _donors)
+                        {
+                            <option value="@dn.Id">@dn.Name@(dn.IsActive ? "" : " (inactive)")</option>
+                        }
+                    </InputSelect>
+                </DocField>
+                @if (Kind == "PR")
+                {
+                    <DocField Label="Fulfilment" LabelAr="طريقة التنفيذ">
+                        <InputSelect @bind-Value="_edit.FulfilmentType">
+                            <option value="PO">Through a purchase order</option>
+                            <option value="DirectPurchase">Direct purchase (bought straight away)</option>
+                        </InputSelect>
+                    </DocField>
+                }
+                else
+                {
+                    <DocField Label="Payment terms" LabelAr="شروط الدفع"><InputText @bind-Value="_edit.PaymentTerms" /></DocField>
+                    <DocField Label="Delivery terms" LabelAr="شروط التسليم"><InputText @bind-Value="_edit.DeliveryTerms" /></DocField>
+                    <DocField Label="Tax amount" LabelAr="مبلغ الضريبة"><InputNumber @bind-Value="_edit.TaxAmount" class="num" min="0" step="any" /></DocField>
+                    <DocField Label="Prepared by" LabelAr="أعدّه" Value="@(_detail?.CreatedBy ?? "You")" />
+                }
+                @if (_detail is not null)
+                {
+                    <DocField Label="With" LabelAr="لدى" Value="@_detail.Holder" />
+                    @if (_detail.SourceNumber is not null) { <DocField Label="From" LabelAr="من" Value="@_detail.SourceNumber" /> }
+                }
+            </Right>
+            <Wide>
+                <DocField Label="Justification" LabelAr="المبرر" Required="true"
+                          Note="@(Kind == "PR" ? "Required: why the items are needed and what they are for." : "Required: why this order is placed.")">
+                    <InputTextArea @bind-Value="_edit.Justification" rows="3" maxlength="1000" required />
+                </DocField>
+            </Wide>
+        </DocFields>
+        </PoSection>
+
+        <PoSection Enabled="@(Kind == "PO")" Number="2" Title="Items" TitleAr="البنود" Tone="green">
+        @if (Kind != "PO") { <div class="xdoc-section mb-2">Items<span class="ar">البنود</span></div> }
+
+        @if (Kind == "PO")
+        {
+            var offered = _orderable.Where(x => (_edit.Currency == "" || x.Currency == _edit.Currency) && SameLocation(x)).ToList();
+            <MudPaper Outlined="true" Class="pa-3 mb-3 no-print" Style="border-color:var(--mud-palette-primary);">
+                <MudText Typo="Typo.subtitle1">Start from an approved purchase request</MudText>
+                @if (offered.Count > 0)
+                {
+                    <div class="d-flex align-center" style="gap:12px; flex-wrap:wrap;">
+                        <MudSelect T="int?" @bind-Value="_addFromPr" Label="Choose the purchase request / اختر طلب الشراء" Clearable="true"
+                                   ToStringFunc="OrderableLabel" Style="min-width:320px; max-width:900px; flex:1 1 520px;">
+                            @foreach (var p in offered)
+                            {
+                                <MudSelectItem T="int?" Value="@((int?)p.DocumentId)"><span title="@p.Justification">@OrderableLabel(p.DocumentId)</span></MudSelectItem>
+                            }
+                        </MudSelect>
+                        <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="AddFromPrAsync" Disabled="_addFromPr is null">Add the items not yet ordered</MudButton>
+                    </div>
+                }
+                else if (_orderable.Count == 0)
+                {
+                    <MudText Typo="Typo.body2">No approved request is waiting to be ordered. You can add items in the table below.</MudText>
+                }
+                else
+                {
+                    <MudText Typo="Typo.body2">No waiting request has the same currency@(RuleOn ? " and location" : "") as this order.</MudText>
+                }
+            </MudPaper>
+        }
+
+        @if (!_options.Any(o => o.IsOpen))
+        {
+            <MudAlert Severity="Severity.Info" Dense="true" Class="mb-2">
+                There is no open sub-budget to choose from. <MudLink Href="/sub-budgets">Sub-budgets</MudLink> are prepared and opened by finance.
+            </MudAlert>
+        }
+        <BudgetFilterBar Options="_options" State="_view" Changed="StateHasChanged" />
+        <div class="sheet-wrap">
+            <table class="sheet" style="min-width:1100px;">
+                <thead>
+                    <tr>
+                        <th style="width:36px;">#</th><th style="min-width:260px;">Budget line</th><th style="min-width:220px;">Description</th><th style="width:150px;">Unit</th>
+                        <th class="num" style="width:110px;">Quantity</th><th class="num" style="width:95px;">Frequency</th>
+                        <th class="num" style="width:125px;">@(Kind == "PO" ? "Estimated price" : "Est. unit price")</th>
+                        @if (Kind == "PO") { <th class="num" style="width:125px;">Agreed price</th> }
+                        <th class="num" style="width:130px;">Total</th><th class="no-print" style="width:40px;"></th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @for (var n = 0; n < _edit.Items.Count; n++)
+                    {
+                        var it = _edit.Items[n];
+                        var index = n;
+                        <tr>
+                            <td class="ro" style="text-align:center;">@(n + 1)</td>
+                            <td class="@(it.SourceItemId is not null ? "txt" : null)">
+                                @if (it.SourceItemId is not null)
+                                {
+                                    @it.BudgetLabel
+                                    <span class="cap">from @it.SourceLabel</span>
+                                }
+                                else
+                                {
+                                    <BudgetLinePicker @key="it" Options="_options" State="_view" Currency="@CurrencyFor(it)"
+                                                      Value="it.SubBudgetLineId" ValueChanged="(int? v) => OnBudgetLineChanged(it, v)" />
+                                    @if (it.SubBudgetLineId is null && it.BudgetLineId is not null)
+                                    {
+                                        <span class="cap" style="color:var(--mud-palette-warning); padding:0 6px 4px;">Was @it.BudgetLabel. Choose it from a sub-budget.</span>
+                                    }
+                                }
+                            </td>
+                            <td>
+                                <input @bind="it.Description" aria-label="@($"Description of item {n + 1}")" />
+                                @* fixed asset or not: the preparer decides; a paid voucher then adds one asset per unit to the register *@
+                                <div class="item-asset @(it.AssetCategoryId is null ? "" : "on")">
+                                    <select @bind="it.AssetCategoryId" aria-label="@($"Fixed asset category of item {n + 1}")"
+                                            title="Mark the item as a fixed asset: when it is paid, each unit is added to the asset register">
+                                        <option value="">Not a fixed asset</option>
+                                        @foreach (var c in AssetChoices(it)) { <option value="@c.CategoryId">Fixed asset: @c.CategoryName</option> }
+                                    </select>
+                                    @if (it.AssetCategoryId is not null)
+                                    {
+                                        <select @bind="it.AssetOwnership" aria-label="@($"Owner of asset item {n + 1}")"
+                                                title="Organisation: booked to the asset account. Donor: stays an expense of the budget line, and is only registered.">
+                                            <option value="@VoucherAssets.Organisation">Owned by the organisation</option>
+                                            <option value="@VoucherAssets.Donor">Owned by the donor</option>
+                                        </select>
+                                    }
+                                </div>
+                            </td>
+                            <td class="@(it.UnitFromRequest ? "txt" : null)">
+                                @if (it.UnitFromRequest)
+                                {
+                                    @it.Unit
+                                }
+                                else
+                                {
+                                    <UnitSelect @key="it" Units="_units" Value="it.UnitId" OldText="@it.Unit"
+                                                ValueChanged="(int? v) => OnUnitChanged(it, v)" />
+                                }
+                            </td>
+                            <td>
+                                <input type="number" class="num" min="0" step="any" @bind="it.Quantity" aria-label="@($"Quantity of item {n + 1}")" />
+                                @if (it.SourceItemId is not null)
+                                {
+                                    var left = LeftOnRequest(it);
+                                    <span class="cap" style="padding:0 6px 4px; text-align:right; @(left < 0 ? "color:var(--mud-palette-error);" : "")">@left.ToString("0.###") left on the request</span>
+                                }
+                            </td>
+                            <td>
+                                <input type="number" class="num" min="0" step="any" @bind="it.Frequency" aria-label="@($"Frequency of item {n + 1}")" />
+                                @if (it.Frequency != 1m)
+                                {
+                                    <span class="cap" style="padding:0 6px 4px; text-align:right;">= @ItemUnits.Total(it.Quantity, it.Frequency).ToString("0.###") units</span>
+                                }
+                            </td>
+                            @if (it.SourceItemId is not null)
+                            {
+                                <td class="ro">@it.EstimatedUnitPrice.ToString("N2")</td>
+                            }
+                            else
+                            {
+                                <td><input type="number" class="num" min="0" step="any" @bind="it.EstimatedUnitPrice" aria-label="@($"Estimated price of item {n + 1}")" /></td>
+                            }
+                            @if (Kind == "PO")
+                            {
+                                <td><input type="number" class="num" min="0" step="any" @bind="it.AgreedUnitPrice" aria-label="@($"Agreed price of item {n + 1}")" /></td>
+                            }
+                            <td class="ro" style="color:inherit;">@LineTotal(it).ToString("N2")</td>
+                            <td class="no-print" style="text-align:center;">
+                                <MudIconButton Icon="@Icons.Material.Filled.Delete" Color="Color.Error" Size="Size.Small" OnClick="() => RemoveItem(index)" aria-label="@($"Remove item {n + 1}")" />
+                            </td>
+                        </tr>
+                    }
+                </tbody>
+                <tfoot>
+                    @if (Kind == "PO" && (_edit.TaxAmount ?? 0m) != 0m)
+                    {
+                        <tr>
+                            <td colspan="8" style="text-align:right;">Tax</td>
+                            <td class="num">@((_edit.TaxAmount ?? 0m).ToString("N2"))</td>
+                            <td class="no-print"></td>
+                        </tr>
+                    }
+                    <tr>
+                        <td colspan="@(Kind == "PO" ? 8 : 7)" style="text-align:right;"><b>Total (@(_edit.Currency == "" ? "-" : _edit.Currency))</b></td>
+                        <td class="num"><b>@((_edit.Items.Sum(LineTotal) + (Kind == "PO" ? _edit.TaxAmount ?? 0m : 0m)).ToString("N2"))</b></td>
+                        <td class="no-print"></td>
+                    </tr>
+                </tfoot>
+            </table>
+        </div>
+        <MudButton Size="Size.Small" StartIcon="@Icons.Material.Filled.Add" OnClick="AddItem" Class="mt-2 mr-2 no-print">@(Kind == "PO" ? "Add item without a request" : "Add item")</MudButton>
+
+        @if (Kind == "PO")
+        {
+            <div class="mt-3"><QuantityWarnings Warnings="OrderWarnings()" /></div>
+        }
+
+        @foreach (var warning in BudgetWarnings())
+        {
+            <MudAlert Severity="Severity.Warning" Dense="true" Class="mt-3">@warning</MudAlert>
+        }
+        </PoSection>
+        </div>
+
+        @if (Kind == "PO")
+        {
+            <ProcurementPanel StartNumber="3" Proc="_edit.Proc" Bids="_edit.Bids" Methods="_methods" Suppliers="_allSuppliers" ReadOnly="false"
+                              Total="EditTotal" Currency="@_edit.Currency" RateToBase="EditRateToBase()" BaseCurrency="@_baseCurrency" />
+        }
+
+        <div class="mt-3 no-print">
+            <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="SaveAsync" Disabled="_busy" Class="mr-2">Save</MudButton>
+            @if (_detail is not null && _detail.CanSubmit)
+            {
+                <MudButton Variant="Variant.Filled" Color="Color.Success" OnClick="OpenSubmitAsync" Disabled="_busy" Class="mr-2">Submit for approval</MudButton>
+            }
+            @if (_detail is not null && _detail.CanDelete)
+            {
+                @if (_confirmDelete)
+                {
+                    <MudButton Color="Color.Error" Variant="Variant.Filled" OnClick="DeleteAsync">Confirm delete</MudButton>
+                    <MudButton OnClick="() => _confirmDelete = false">Keep</MudButton>
+                }
+                else
+                {
+                    <MudButton Color="Color.Error" OnClick="() => _confirmDelete = true">Delete draft</MudButton>
+                }
+            }
+        </div>
+    }
+    else if (_detail is not null && _edit is not null)
+    {
+        @* ---------------------------------------------------------- read only *@
+        var d = _detail;
+        <QuantityWarnings Warnings="d.QuantityWarnings" />
+        @if (Kind == "PO" && d.MethodLimitWarning is not null)
+        {
+            <MudAlert Severity="Severity.Warning" Class="mb-3"><b>Procurement method limit.</b> @d.MethodLimitWarning</MudAlert>
+        }
+        @if (d.Doc.OverBudgetNote is not null && d.Doc.Status != "Draft")
+        {
+            <MudAlert Severity="Severity.Warning" Class="mb-3"><b>Over budget.</b> This request was submitted for more than its budget lines have left.
+                @d.Doc.OverBudgetNote.Replace("Over budget. ", "")</MudAlert>
+        }
+        <PaperSheet Kind="@Kind" DocumentId="Id" Version="_version" PreparedBy="@d.CreatedBy" PreparedOn="@d.Doc.DocDate.ToDateTime(TimeOnly.MinValue)"
+                    FooterText="@($"{Title} {d.Doc.DocNumber}")">
+        <DocSheetHeader Title="@Title" TitleAr="@TitleAr" Number="@d.Doc.DocNumber" Status="@d.DisplayStatus" DonorId="d.Doc.DonorId">
+            <Start><DocMeta Label="Date" LabelAr="التاريخ" Value="@d.Doc.DocDate.ToString("yyyy-MM-dd")" /></Start>
+            <End><DocMeta Label="Currency" LabelAr="العملة" Value="@d.Doc.Currency.Trim()" /></End>
+        </DocSheetHeader>
+        <DocFields>
+            <Left>
+                <DocField Label="Location" LabelAr="الموقع" Value="@d.Location" />
+                @if (Kind == "PO")
+                {
+                    <DocField Label="Supplier" LabelAr="المورد" Value="@d.Supplier" Note="@(d.SupplierGroup is null ? null : $"Group: {d.SupplierGroup}")" />
+                }
+                <DocField Label="Required by" LabelAr="مطلوب بتاريخ" Value="@d.Doc.RequiredByDate?.ToString("yyyy-MM-dd")" />
+                @if (Kind == "PO")
+                {
+                    <DocField Label="Delivery date" LabelAr="تاريخ التسليم" Value="@d.Doc.DeliveryDate?.ToString("yyyy-MM-dd")" />
+                }
+                <DocField Label="Priority" LabelAr="الأولوية" Value="@d.Doc.Priority" />
+                @if (Kind == "PO" && d.MethodName is not null) { <DocField Label="Procurement method" LabelAr="طريقة الشراء" Value="@d.MethodName" /> }
+                @if (Kind == "PR") { <DocField Label="Prepared by" LabelAr="أعدّه" Value="@d.CreatedBy" /> }
+            </Left>
+            <Right>
+                <DocField Label="Donor" LabelAr="المانح" Value="@d.DonorName" />
+                @if (Kind == "PR")
+                {
+                    <DocField Label="Fulfilment" LabelAr="طريقة التنفيذ" Value="@(d.Doc.FulfilmentType == "DirectPurchase" ? "Direct purchase" : "Through a purchase order")" />
+                }
+                else
+                {
+                    <DocField Label="Payment terms" LabelAr="شروط الدفع" Value="@d.Doc.PaymentTerms" />
+                    <DocField Label="Delivery terms" LabelAr="شروط التسليم" Value="@d.Doc.DeliveryTerms" />
+                    <DocField Label="Prepared by" LabelAr="أعدّه" Value="@d.CreatedBy" />
+                }
+                @if (d.Holder is not null) { <DocField Label="With" LabelAr="لدى" Value="@d.Holder" /> }
+                @if (d.SourceNumber is not null) { <DocField Label="From" LabelAr="من" Value="@d.SourceNumber" /> }
+            </Right>
+            <Wide>
+                <DocField Label="Justification" LabelAr="المبرر" Value="@d.Doc.Justification" />
+            </Wide>
+        </DocFields>
+
+        <div class="xdoc-section mb-2">Items<span class="ar">البنود</span></div>
+        <div class="sheet-wrap">
+            <table class="sheet" style="min-width:@(ShowActual ? 1250 : 950)px;">
+                <thead>
+                    <tr>
+                        <th style="width:36px;">#</th><th>Budget line</th><th>Description</th>
+                        <th class="num">Quantity</th><th class="num">Frequency</th><th class="num">Total units</th>
+                        <th class="num">Estimated price</th>
+                        @if (Kind == "PO") { <th class="num">Agreed price</th><th class="num">Received (units)</th> }
+                        <th class="num">Total</th>
+                        @if (ShowActual) { <th class="num">Bought</th><th class="num">Actual price</th><th class="num">Actual total</th><th>Supplier</th> }
+                    </tr>
+                </thead>
+                <tbody>
+                    @foreach (var i in d.Items)
+                    {
+                        <tr>
+                            <td class="ro" style="text-align:center;">@i.LineNumber</td>
+                            <td class="txt">@i.BudgetLabel</td>
+                            <td class="txt">@i.Description @if (i.SourceNumber is not null) { <span class="cap">from @i.SourceNumber</span> }
+                                @if (i.AssetLabel is not null) { <span class="cap asset-cap">@i.AssetLabel</span> }</td>
+                            <td class="txt num">@i.Quantity.ToString("0.###") @i.Unit</td>
+                            <td class="txt num">@i.Frequency.ToString("0.##")</td>
+                            <td class="txt num">@ItemUnits.Total(i.Quantity, i.Frequency).ToString("0.###")</td>
+                            <td class="txt num">@i.EstimatedUnitPrice.ToString("N2")</td>
+                            @if (Kind == "PO")
+                            {
+                                <td class="txt num">@((i.AgreedUnitPrice ?? i.EstimatedUnitPrice).ToString("N2"))</td>
+                                <td class="txt num">
+                                    @((i.ReceivedQuantity ?? 0m).ToString("0.###"))
+                                    @if (i.ReceivedQuantity > ItemUnits.Total(i.Quantity, i.Frequency))
+                                    {
+                                        <span class="cap" style="color:var(--mud-palette-error);">
+                                            @((i.ReceivedQuantity.Value - ItemUnits.Total(i.Quantity, i.Frequency)).ToString("0.###")) more than ordered
+                                        </span>
+                                    }
+                                </td>
+                            }
+                            <td class="txt num">@(Money.Line(ItemUnits.Total(i.Quantity, i.Frequency), Kind == "PO" ? i.AgreedUnitPrice ?? i.EstimatedUnitPrice : i.EstimatedUnitPrice).ToString("N2"))</td>
+                            @if (ShowActual)
+                            {
+                                <td class="txt num">@(i.ActualQuantity is decimal bought ? ItemUnits.Describe(bought, i.ActualFrequency ?? 1m, null) : "")</td>
+                                <td class="txt num">@i.ActualUnitPrice?.ToString("N2")</td>
+                                <td class="txt num">@(i.ActualQuantity is decimal q && i.ActualUnitPrice is decimal p ? Money.Line(ItemUnits.Total(q, i.ActualFrequency ?? 1m), p).ToString("N2") : "")</td>
+                                <td class="txt">@i.ActualSupplier</td>
+                            }
+                        </tr>
+                    }
+                </tbody>
+                <tfoot>
+                    @if (Kind == "PO" && d.Doc.TaxAmount is decimal tax && tax != 0m)
+                    {
+                        <tr><td colspan="9" style="text-align:right;">Tax</td><td class="num">@tax.ToString("N2")</td></tr>
+                    }
+                    <tr>
+                        <td colspan="@(Kind == "PO" ? 9 : 7)" style="text-align:right;"><b>Total (@d.Doc.Currency.Trim())</b></td>
+                        <td class="num"><b>@d.Amount.ToString("N2")</b></td>
+                        @if (ShowActual) { <td colspan="2"></td><td class="num"><b>@(d.Doc.TotalActualAmount?.ToString("N2"))</b></td><td></td> }
+                    </tr>
+                </tfoot>
+            </table>
+        </div>
+        @if (Kind == "PO" && _edit.Proc.MethodId is not null)
+        {
+            <ProcurementPanel Proc="_edit.Proc" Bids="_edit.Bids" Methods="_methods" Suppliers="_allSuppliers" ReadOnly="true" BaseCurrency="@_baseCurrency" />
+        }
+        </PaperSheet>
+
+        <div class="no-print mb-3">
+            <MudButton Variant="Variant.Outlined" StartIcon="@Icons.Material.Filled.Print" IconColor="Color.Info" OnClick="PrintAsync" Class="mr-2">Print</MudButton>
+            @if (d.CanCreatePo && !Embedded)
+            {
+                <MudButton Variant="Variant.Filled" Color="Color.Primary" Href="@($"/po/new?from={d.Doc.DocumentId}")" Class="mr-2">Create purchase order</MudButton>
+            }
+            @if (d.CanRecordPurchase && !Embedded)
+            {
+                <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="() => _showPurchase = !_showPurchase" Class="mr-2">Record the purchase</MudButton>
+            }
+            @if (!Embedded && Actor.CanPrepareVoucher && PaymentRules.IsPayable(d.Doc))
+            {
+                <MudButton Variant="Variant.Outlined" Color="Color.Primary" Href="@($"/pv/new?doc={d.Doc.DocumentId}")" Class="mr-2">Prepare payment voucher</MudButton>
+            }
+        </div>
+        @if (_showPurchase && d.CanRecordPurchase)
+        {
+            <DirectPurchasePanel Detail="d" OnDone="OnPurchaseDoneAsync" OnCancel="() => _showPurchase = false" />
+        }
+    }
+
+    @if (_detail is not null)
+    {
+        @if (_showSubmit && _plan is not null)
+        {
+            <MudPaper Class="pa-4 my-4 no-print">
+                <MudText Typo="Typo.h6" Class="mb-2">Submit for approval</MudText>
+                @if (_plan.Error is not null)
+                {
+                    <MudAlert Severity="Severity.Error" Class="mb-3">@_plan.Error</MudAlert>
+                }
+                else
+                {
+                    @if (Kind == "PO" && _detail.MethodLimitWarning is not null)
+                    {
+                        <MudAlert Severity="Severity.Warning" Class="mb-3">
+                            <b>Procurement method limit.</b> @_detail.MethodLimitWarning
+                            <div>You can still submit. The warning is recorded in the approval trail and every approver sees it.</div>
+                        </MudAlert>
+                    }
+                    <MudText Typo="Typo.body2" Class="mb-2">Route: @string.Join(" → ", _plan.StepNames)</MudText>
+                    @if (_plan.SignsNowAs is not null)
+                    {
+                        <MudText Typo="Typo.body2" Class="mb-2">Submitting signs the step "@_plan.SignsNowAs" with your signature.</MudText>
+                        @if (_plan.SignatureMissing)
+                        {
+                            <MudAlert Severity="Severity.Warning" Class="mb-3">You have no signature image. Ask an administrator to add it on the Users page.</MudAlert>
+                        }
+                    }
+                    @if (_plan.NextStepName is not null)
+                    {
+                        <MudSelect T="int?" @bind-Value="_nextUserId" Label="@($"Send to / إرسال إلى ({_plan.NextStepName})")" Style="max-width:420px;" Class="mb-3">
+                            @foreach (var c in _plan.Candidates)
+                            {
+                                <MudSelectItem T="int?" Value="@((int?)c.UserId)">@c.FullName (@c.RoleName)</MudSelectItem>
+                            }
+                        </MudSelect>
+                    }
+                    <MudButton Variant="Variant.Filled" Color="Color.Success" OnClick="SubmitAsync" Disabled="_busy || _plan.SignatureMissing" Class="mr-2">Sign and send</MudButton>
+                }
+                <MudButton OnClick="() => _showSubmit = false">Close</MudButton>
+            </MudPaper>
+        }
+
+        @if (_detail.CanCancel && !Embedded)
+        {
+            <div class="no-print mb-3">
+                @if (_confirmCancel)
+                {
+                    <MudButton Color="Color.Error" Variant="Variant.Filled" OnClick="CancelDocumentAsync" Disabled="_busy">Confirm: cancel this document</MudButton>
+                    <MudButton OnClick="() => _confirmCancel = false">Keep</MudButton>
+                }
+                else
+                {
+                    <MudButton Color="Color.Error" Variant="Variant.Outlined" OnClick="() => _confirmCancel = true">Cancel this document</MudButton>
+                }
+            </div>
+        }
+
+        @if (_detail.Related.Count > 0)
+        {
+            <MudText Typo="Typo.h6" Class="mt-4 mb-2">Related documents</MudText>
+            @foreach (var r in _detail.Related)
+            {
+                <div class="mb-1">
+                    <MudLink Href="@RelatedUrl(r)">@r.Number</MudLink>
+                    <MudText Typo="Typo.caption" Class="mx-1">@r.Relation</MudText>
+                    <StatusChip Status="@r.Status" />
+                </div>
+            }
+        }
+
+        <MudDivider Class="my-4 no-print" />
+        <WorkflowTrail Kind="@Kind" DocumentId="Id" Version="_version" />
+
+        <MudDivider Class="my-4 no-print" />
+        <DocAttachments Owner="Document" OwnerId="Id" CanEdit="_detail.CanAttach" />
+    }
+    else
+    {
+        <MudText Typo="Typo.caption" Class="d-block mt-3">Save the document first; then you can attach files and submit it for approval.</MudText>
+    }
+}
+
+@code {
+    [Parameter] public string Kind { get; set; } = "PR";
+    [Parameter] public int Id { get; set; }
+    [Parameter] public int? FromPr { get; set; }
+    /// <summary>Shown inside the inbox task page: no back link and no document-level actions.</summary>
+    [Parameter] public bool Embedded { get; set; }
+
+    private DocDetail? _detail;
+    private DocEdit? _edit;
+    private List<BudgetLineOption> _options = new();
+    private List<UnitOfMeasure> _units = new();
+    private BudgetViewState _view = new();
+    private (int, int?)? _viewFor;
+    private List<Location> _locations = new();
+    private LocationScope? _scope;
+    private List<Supplier> _suppliers = new();
+    private List<Supplier> _allSuppliers = new();
+    private List<ProcurementMethod> _methods = new();
+    private List<DonorOption> _donors = new();
+
+    /// <summary>The one donor of the budget lines' projects, or null.</summary>
+    private int? LinesDonor()
+    {
+        if (_edit is null) return null;
+        var donors = _edit.Items.Where(i => i.SubBudgetLineId is not null || i.BudgetLineId is not null)
+            .Select(i => _options.FirstOrDefault(o => i.SubBudgetLineId is not null ? o.SubBudgetLineId == i.SubBudgetLineId : o.BudgetLineId == i.BudgetLineId))
+            .Where(o => o is not null).Select(o => o!.DonorId).Distinct().ToList();
+        return donors.Count == 1 ? donors[0] : null;
+    }
+
+    private string DonorHint() => LinesDonor() is int id && _donors.FirstOrDefault(d => d.Id == id) is { } donor
+        ? $"Will be {donor.Name} (the project's donor)."
+        : "Taken from the project of the budget lines when saved, if they all have one donor.";
+    private string _baseCurrency = "";
+    private List<OrderablePr> _orderable = new();
+    private SubmitPlan? _plan;
+    private int? _nextUserId;
+    private int? _addFromPr;
+    private int _version;
+    private bool _loading = true;
+    private bool _loadFailed;
+    private bool _busy;
+    private bool _canEdit;
+    private bool _showSubmit;
+    private bool _showPurchase;
+    private bool _confirmDelete;
+    private bool _confirmCancel;
+
+    private string Title => Kind == "PR" ? "Purchase request" : "Purchase order";
+    private string TitleAr => Kind == "PR" ? "طلب شراء" : "أمر شراء";
+    private string Route => Kind == "PR" ? "pr" : "po";
+    private string ListUrl => "/" + Route;
+
+    // ---------------------------------------------------------------- location (see LocationRules)
+
+    private bool RuleOn => _scope?.RuleOn ?? false;
+
+    private bool FromRequests => Kind == "PO" && (_edit?.Items.Any(i => i.SourceItemId is not null) ?? false);
+
+    /// <summary>With the rule on, only main office users choose, and an order from requests takes their location.</summary>
+    private bool LocationFixed => RuleOn && (_scope?.Unlimited != true || FromRequests);
+
+    private IEnumerable<Location> LocationChoices() =>
+        _scope is null || _scope.Unlimited ? _locations
+            : _locations.Where(l => l.LocationId == _scope.LocationId || l.LocationId == _edit?.LocationId);
+
+    /// <summary>One order serves one location: once it has request items, only requests of the same location are offered.</summary>
+    private bool SameLocation(OrderablePr request) => !RuleOn || !FromRequests || request.LocationId == _edit?.LocationId;
+
+    /// <summary>A purchase request in the list to order from; a long justification is shortened.</summary>
+    private string OrderableLabel(int? id)
+    {
+        if (_orderable.FirstOrDefault(p => p.DocumentId == id) is not { } p) return "";
+        var why = p.Justification?.Trim() ?? "";
+        if (why.Length > 80) why = why[..80].TrimEnd() + "…";
+        var label = $"{p.DocNumber} ({p.Currency} {p.Total:N2}) - {p.Remaining} item(s) not yet ordered";
+        return why == "" ? label : $"{label} - {why}";
+    }
+
+    private bool ShowActual => _detail is not null && Kind == "PR" && _detail.Items.Any(i => i.ActualQuantity is not null);
+
+    protected override async Task OnParametersSetAsync()
+    {
+        _loading = true;
+        _loadFailed = false;
+        try
+        {
+            await LoadDocumentAsync();
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "Loading {Kind} {Id} failed.", Kind, Id);
+            _loadFailed = true;
+        }
+        finally { _loading = false; }
+    }
+
+    private async Task LoadDocumentAsync()
+    {
+        _showSubmit = _showPurchase = _confirmDelete = _confirmCancel = false;
+        _detail = null;
+        _edit = null;
+        _canEdit = false;
+        _addFromPr = null;
+
+        _options = new();
+        _locations = await Master.GetLocationsAsync();
+        _scope = await Access.ScopeAsync(CurrentUserId);
+        _units = await UnitSvc.GetAllAsync();
+
+        if (Id == 0)
+        {
+            if (Kind == "PR" || Actor.CanBuy)
+            {
+                _canEdit = true;
+                _edit = (Kind == "PO" && FromPr is int pr ? await Purchasing.NewPoFromPrAsync(pr, CurrentUserId) : null)
+                        ?? new DocEdit { DocDate = DateOnly.FromDateTime(DateTime.Today), Items = new() { new DocItemEdit() } };
+                _edit.DocType = Kind;
+                // a new document starts with the creator's location, unless it comes from a request
+                if (_edit.Items.All(i => i.SourceItemId is null)) _edit.LocationId ??= _scope.LocationId;
+                if (Kind == "PO" && FromPr is not null && _edit.Items.All(i => i.SourceItemId is null))
+                    Snackbar.Add("That request is not approved, is not for a purchase order, or has nothing left to order.", Severity.Warning);
+            }
+        }
+        else
+        {
+            _detail = await Purchasing.GetDetailAsync(Id, Kind, Actor);
+            if (_detail is not null)
+            {
+                _edit = await Purchasing.GetEditAsync(Id, Kind);
+                _canEdit = _detail.Editable;
+            }
+        }
+
+        if (_edit is not null)
+        {
+            await LoadOptionsAsync();
+            _donors = await DonorSvc.GetOptionsAsync(_edit.DonorId);
+            if (_canEdit && _assetCategories.Count == 0) _assetCategories = await AssetSvc.GetCategoriesAsync();
+            // the filter and the open groups stay while the same document is on the page
+            if (_viewFor != (Id, FromPr))
+            {
+                _view = BudgetViewState.For(_options, _edit.Items.Select(i => i.SubBudgetLineId));
+                _viewFor = (Id, FromPr);
+            }
+        }
+
+        if (Kind == "PO" && _edit is not null)
+        {
+            _methods = await Purchasing.GetMethodsAsync();
+            _baseCurrency = await Purchasing.GetBaseCurrencyAsync();
+            _suppliers = await Purchasing.GetSuppliersAsync(_edit.SupplierId);
+            _allSuppliers = await Purchasing.GetAllSuppliersAsync();
+            _orderable = _canEdit ? await Purchasing.GetOrderablePrsAsync(Id, CurrentUserId) : new();
+        }
+    }
+
+    // ---------------------------------------------------------------- items
+
+    private async Task LoadOptionsAsync() =>
+        _options = await Purchasing.GetBudgetLineOptionsAsync(
+            _edit!.Items.Where(i => i.SubBudgetLineId is not null).Select(i => i.SubBudgetLineId!.Value).ToList(), CurrentUserId, Id);
+
+    /// <summary>
+    /// The currency a row is limited to: the document's, once another row has set it. The only row with a line
+    /// may change to any currency.
+    /// </summary>
+    private string CurrencyFor(DocItemEdit item) =>
+        _edit!.Items.Any(i => i != item && (i.SubBudgetLineId is not null || i.SourceItemId is not null)) ? _edit.Currency : "";
+
+    /// <summary>The order total as it stands in the form (with tax), for the procurement method limit check.</summary>
+    private decimal EditTotal => _edit is null ? 0m : _edit.Items.Sum(LineTotal) + (Kind == "PO" ? _edit.TaxAmount ?? 0m : 0m);
+
+    /// <summary>The rate of the form's lines to the base currency, from their budget lines (see ProcurementLimits).</summary>
+    private decimal? EditRateToBase() => _edit is null ? null : ProcurementLimits.WeightedRate(_edit.Items
+        .Select(i => (LineTotal(i), _options.FirstOrDefault(o => i.SubBudgetLineId is not null
+            ? o.SubBudgetLineId == i.SubBudgetLineId
+            : i.BudgetLineId is not null && o.BudgetLineId == i.BudgetLineId)?.ExchangeRate)));
+
+    private decimal LineTotal(DocItemEdit i) =>
+        Money.Line(ItemUnits.Total(i.Quantity, i.Frequency), Kind == "PO" ? i.AgreedUnitPrice ?? i.EstimatedUnitPrice : i.EstimatedUnitPrice);
+
+    private static void OnUnitChanged(DocItemEdit item, int? unitId)
+    {
+        item.UnitId = unitId;
+        item.Unit = null;   // the server saves the chosen unit's name
+    }
+
+    /// <summary>The units this order takes from one request item (all its rows together).</summary>
+    private decimal ThisOrderUnits(int sourceItemId) =>
+        _edit!.Items.Where(i => i.SourceItemId == sourceItemId).Sum(i => ItemUnits.Total(i.Quantity, i.Frequency));
+
+    /// <summary>What is left of the request item after this and the other orders; negative when more is ordered.</summary>
+    private decimal LeftOnRequest(DocItemEdit item) => item.SourceUnits - item.OtherOrderedUnits - ThisOrderUnits(item.SourceItemId!.Value);
+
+    private IEnumerable<string> OrderWarnings() => _edit!.Items.Where(i => i.SourceItemId is not null)
+        .GroupBy(i => i.SourceItemId!.Value)
+        .Select(g => ItemUnits.OverRequest(g.First().SourceLabel, g.First().Description, g.First().Unit,
+            g.First().SourceUnits, g.First().OtherOrderedUnits, ThisOrderUnits(g.Key)))
+        .OfType<string>();
+
+    private void AddItem() => _edit!.Items.Add(new DocItemEdit());
+
+    /// <summary>Asset categories for the "Fixed asset" choice of each item (alter_25).</summary>
+    private List<AssetCategory> _assetCategories = new();
+
+    /// <summary>The categories to choose from: the active ones, plus the item's own if it was deactivated since.</summary>
+    private IEnumerable<AssetCategory> AssetChoices(DocItemEdit it) =>
+        _assetCategories.Where(c => c.IsActive || c.CategoryId == it.AssetCategoryId);
+
+    private void RemoveItem(int index)
+    {
+        _edit!.Items.RemoveAt(index);
+        if (_edit.Items.Count == 0) _edit.Items.Add(new DocItemEdit());
+        RecalculateCurrency();
+    }
+
+    private void OnBudgetLineChanged(DocItemEdit item, int? subBudgetLineId)
+    {
+        item.SubBudgetLineId = subBudgetLineId;
+        item.BudgetLineId = _options.FirstOrDefault(o => o.SubBudgetLineId == subBudgetLineId)?.BudgetLineId;
+        RecalculateCurrency();
+    }
+
+    /// <summary>The document's currency is the currency of its budget lines.</summary>
+    private void RecalculateCurrency()
+    {
+        // items taken from a request keep the currency the order already has
+        if (_edit!.Items.Any(i => i.SourceItemId is not null)) return;
+        var first = _edit.Items.Select(i => i.SubBudgetLineId).FirstOrDefault(x => x is not null);
+        _edit.Currency = first is int lineId ? _options.FirstOrDefault(o => o.SubBudgetLineId == lineId)?.Currency ?? "" : "";
+    }
+
+    private async Task AddFromPrAsync()
+    {
+        if (_addFromPr is not int prId) return;
+        var items = await Purchasing.GetOrderableItemsAsync(prId, Id, CurrentUserId);
+        var present = _edit!.Items.Where(i => i.SourceItemId is not null).Select(i => i.SourceItemId).ToHashSet();
+        var fresh = items.Where(i => !present.Contains(i.SourceItemId)).ToList();
+        if (fresh.Count == 0) { Snackbar.Add("Nothing more to add from that request.", Severity.Info); return; }
+        // the first request added gives the order its location
+        if (RuleOn && !FromRequests && _orderable.FirstOrDefault(p => p.DocumentId == prId) is { } first)
+            _edit.LocationId = first.LocationId;
+        _edit.Items.RemoveAll(i => i.BudgetLineId is null && string.IsNullOrWhiteSpace(i.Description) && i.SourceItemId is null);
+        _edit.Items.AddRange(fresh);
+        if (_orderable.FirstOrDefault(p => p.DocumentId == prId) is { } request) _edit.Currency = request.Currency;
+        await LoadOptionsAsync();
+        _addFromPr = null;
+    }
+
+    /// <summary>A hint only: what is left on each budget line now. The real check happens when submitting and at final approval.</summary>
+    private IEnumerable<string> BudgetWarnings()
+    {
+        if (_edit is null) yield break;
+        var need = _edit.Items.Where(i => i.SubBudgetLineId is not null)
+            .GroupBy(i => i.SubBudgetLineId!.Value).Select(g => (LineId: g.Key, Amount: g.Sum(LineTotal)));
+        foreach (var n in need)
+        {
+            var option = _options.FirstOrDefault(o => o.SubBudgetLineId == n.LineId);
+            if (option is not null && option.IsOpen && n.Amount > option.Available)
+                yield return $"Over budget: {option.SubBudgetName}: {option.ProjectCode} / {option.BudgetCode}: {n.Amount:N2} {option.Currency} needed, " +
+                             $"{option.Available:N2} available right now.";
+        }
+        // quantities: the units of all rows on the same master budget line, against what is left of its budgeted quantity
+        var units = _edit.Items.Where(i => i.SubBudgetLineId is not null && i.SourceItemId is null)
+            .Select(i => (Item: i, Option: _options.FirstOrDefault(o => o.SubBudgetLineId == i.SubBudgetLineId)))
+            .Where(x => x.Option?.RemainingQty is not null)
+            .GroupBy(x => x.Option!.BudgetLineId);
+        foreach (var g in units)
+        {
+            var option = g.First().Option!;
+            var asked = g.Sum(x => ItemUnits.Total(x.Item.Quantity, x.Item.Frequency));
+            if (asked > option.RemainingQty)
+                yield return $"Over budgeted quantity: {option.ProjectCode} / {option.BudgetCode}: {asked:0.###} {option.Unit} asked, " +
+                             $"{option.RemainingQty:0.###} left of {option.BudgetedQty:0.###}.";
+        }
+        if (Kind == "PR" && HasOverBudget)
+            yield return "You can still save and submit. The request will be marked \"Over budget\" for the approvers.";
+    }
+
+    private bool HasOverBudget => _edit is not null && _edit.Items.Any(i => i.SubBudgetLineId is not null) && BudgetWarningsCore().Any();
+
+    private IEnumerable<string> BudgetWarningsCore()
+    {
+        if (_edit is null) yield break;
+        foreach (var g in _edit.Items.Where(i => i.SubBudgetLineId is not null).GroupBy(i => i.SubBudgetLineId!.Value))
+        {
+            var option = _options.FirstOrDefault(o => o.SubBudgetLineId == g.Key);
+            if (option is not null && option.IsOpen && g.Sum(LineTotal) > option.Available) yield return "amount";
+        }
+        foreach (var g in _edit.Items.Where(i => i.SubBudgetLineId is not null && i.SourceItemId is null)
+                     .Select(i => (Item: i, Option: _options.FirstOrDefault(o => o.SubBudgetLineId == i.SubBudgetLineId)))
+                     .Where(x => x.Option?.RemainingQty is not null).GroupBy(x => x.Option!.BudgetLineId))
+            if (g.Sum(x => ItemUnits.Total(x.Item.Quantity, x.Item.Frequency)) > g.First().Option!.RemainingQty) yield return "quantity";
+    }
+
+    private static string RelatedUrl(RelatedDoc r) => r.Kind switch
+    {
+        "PR" => $"/pr/{r.Id}",
+        "PO" => $"/po/{r.Id}",
+        "GR" => $"/receipts/{r.Id}",
+        "PV" => $"/pv/{r.Id}",
+        _ => "/"
+    };
+
+    // ---------------------------------------------------------------- actions
+
+    /// <summary>Saves. Returns true when the page stays on this document.</summary>
+    private async Task<bool> SaveCoreAsync()
+    {
+        if (_edit is null) return false;
+        _edit.DocType = Kind;
+        var (result, documentId) = await Purchasing.SaveAsync(_edit, Actor);
+        if (!result.Ok) { Snackbar.Add(result.Error!, Severity.Error); return false; }
+        if (Id == 0) { Nav.NavigateTo($"/{Route}/{documentId}"); return false; }
+        return true;
+    }
+
+    private async Task SaveAsync()
+    {
+        _busy = true;
+        try
+        {
+            if (await SaveCoreAsync())
+            {
+                Snackbar.Add("Saved.", Severity.Success);
+                _version++;
+                await OnParametersSetAsync();
+            }
+        }
+        finally { _busy = false; }
+    }
+
+    private async Task OpenSubmitAsync()
+    {
+        _busy = true;
+        try
+        {
+            if (!await SaveCoreAsync()) return;
+            await OnParametersSetAsync();
+            _plan = await Workflow.GetSubmitPlanAsync(Kind, Id, CurrentUserId);
+            _nextUserId = _plan.Candidates.Count == 1 ? _plan.Candidates[0].UserId : null;
+            _showSubmit = true;
+        }
+        finally { _busy = false; }
+    }
+
+    private async Task SubmitAsync()
+    {
+        _busy = true;
+        try
+        {
+            var result = await Purchasing.SubmitAsync(Kind, Id, Actor, _nextUserId);
+            if (!result.Ok) { Snackbar.Add(result.Error!, Severity.Error); return; }
+            Snackbar.Add("Submitted for approval.", Severity.Success);
+            _version++;
+            await OnParametersSetAsync();
+        }
+        finally { _busy = false; }
+    }
+
+    private async Task DeleteAsync()
+    {
+        var result = await Purchasing.DeleteDraftAsync(Id, Actor, Files);
+        if (!result.Ok) { Snackbar.Add(result.Error!, Severity.Error); return; }
+        Snackbar.Add("Draft deleted.", Severity.Success);
+        Nav.NavigateTo(ListUrl);
+    }
+
+    private async Task CancelDocumentAsync()
+    {
+        _busy = true;
+        try
+        {
+            var result = await Purchasing.CancelAsync(Id, Actor);
+            if (!result.Ok) { Snackbar.Add(result.Error!, Severity.Error); return; }
+            Snackbar.Add("Document cancelled and its budget commitment released.", Severity.Success);
+            _version++;
+            await OnParametersSetAsync();
+        }
+        finally { _busy = false; }
+    }
+
+    private async Task OnPurchaseDoneAsync()
+    {
+        _version++;
+        await OnParametersSetAsync();
+    }
+
+    private async Task PrintAsync() => await JS.InvokeVoidAsync("print");
+}

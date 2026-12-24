@@ -1,0 +1,71 @@
+@page "/reports-review"
+@attribute [Authorize(Policy = AppPages.View + AppPages.ReportsReview)]
+@inherits ErbPageBase
+@inject ActivityReportService Reports
+@inject SchemaStatus Schema
+
+<PageTitle>Reports to review</PageTitle>
+
+<PageHeading Icon="PageIcons.ReportsReview" Class="mb-1">Reports to review <span class="trk-ar" lang="ar" dir="rtl">تقارير للمراجعة</span></PageHeading>
+<MudText Typo="Typo.body2" Class="mb-3">
+    The progress reports sent by the people you supervise on a project team (the supervisor is set on the
+    <MudLink Href="/project-team">Project team</MudLink> page). Open one to review it, or to return it with a comment.
+</MudText>
+
+@if (_schemaMissing)
+{
+    <MudAlert Severity="Severity.Error" Class="mb-2">
+        The database needs ngo_procurement_alter_29_activity_plan_status.sql (Database\upgrade_scripts) before this page can open.
+    </MudAlert>
+    return;
+}
+
+@if (_waiting is null || _done is null)
+{
+    <MudProgressLinear Indeterminate="true" />
+}
+else
+{
+    <MudText Typo="Typo.h6" Class="mb-1">Waiting for your review (@_waiting.Count)</MudText>
+    @Table(_waiting, "Nothing is waiting for your review.")
+    <MudText Typo="Typo.h6" Class="mt-4 mb-1">Reviewed or returned by you lately</MudText>
+    @Table(_done, "You have not reviewed a report yet.")
+}
+
+@code {
+    private bool _schemaMissing;
+    private List<ReportRow>? _waiting;
+    private List<ReportRow>? _done;
+
+    protected override async Task OnPageInitializedAsync()
+    {
+        _schemaMissing = Schema.Missing.Any(s => new[] { "alter_28", "alter_29", "alter_35" }.Any(a => s.Contains(a, StringComparison.OrdinalIgnoreCase)));
+        if (_schemaMissing) return;
+        (_waiting, _done) = await Reports.GetReviewQueueAsync(CurrentUserId);
+    }
+
+    private RenderFragment Table(List<ReportRow> rows, string empty) => @<MudPaper Class="sheet-wrap">
+        <table class="sheet">
+            <thead>
+                <tr><th>Period</th><th>Written by</th><th>Project</th><th>Status</th><th class="num">Lines</th><th>Sent</th></tr>
+            </thead>
+            <tbody>
+                @foreach (var r in rows)
+                {
+                    <tr>
+                        <td class="txt nowrap"><MudLink Href="@($"/activity-reports/{r.Report.ReportId}")">@MyReports.Period(r.Report)</MudLink></td>
+                        <td class="txt">@r.WriterName</td>
+                        <td class="txt">@r.ProjectName</td>
+                        <td class="txt"><span class="@MyReports.StatusCss(r.Report.Status)">@MyReports.StatusText(r.Report.Status)</span></td>
+                        <td class="num">@r.Lines</td>
+                        <td class="txt nowrap">@r.Report.SubmittedAt?.ToString("dd MMM yyyy HH:mm")</td>
+                    </tr>
+                }
+                @if (rows.Count == 0)
+                {
+                    <tr><td class="txt" colspan="6">@empty</td></tr>
+                }
+            </tbody>
+        </table>
+    </MudPaper>;
+}
