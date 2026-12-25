@@ -68,13 +68,6 @@ public static class AppPages
     public const string HrProjectCosts = "hr-project-costs";
     public const string HrSettings = "hr-settings";
 
-    // Payroll (alter_41). All of it needs "See salaries" too, except the own pay slips.
-    public const string HrPayroll = "hr-payroll";
-    /// <summary>Not a page: the role may approve and reopen a payroll month.</summary>
-    public const string HrPayrollApprove = "hr-payroll-approve";
-    public const string HrPayslips = "hr-payslips";
-    public const string HrPayrollSettings = "hr-payroll-settings";
-
     public const string AdminRole = "Administrator";
 
     // Built-in role names, for the default ticks below.
@@ -158,11 +151,6 @@ public static class AppPages
         new(HrProjectCosts, "Human resources", "Project salary costs (Edit: charge the budget)", "تكاليف الرواتب على المشاريع", true, null, [FO], [AM]),
         new(HrReports,      "Human resources", "HR reports",            "تقارير الموارد البشرية", false, null, [], [AM, FO]),
         new(HrSettings,     "Human resources", "HR settings",           "إعدادات الموارد البشرية", true, null, [AM], []),
-        // Payroll (alter_41). The person who approves a month is never the one who calculated it.
-        new(HrPayroll,         "Human resources", "Payroll (also needs See salaries)", "الرواتب", true, null, [FO], [AM]),
-        new(HrPayrollApprove,  "Human resources", "Payroll: approve and reopen a month", "اعتماد الرواتب", false, null, [], [AM]),
-        new(HrPayslips,        "Human resources", "Pay slips (their own)", "قسائم الراتب",           false, null, [], AllRoles),
-        new(HrPayrollSettings, "Human resources", "Payroll settings",      "إعدادات الرواتب",        true, null, [FO], [AM]),
     ];
 
     public static readonly IReadOnlyDictionary<string, PageInfo> ByKey = All.ToDictionary(p => p.Key, StringComparer.OrdinalIgnoreCase);

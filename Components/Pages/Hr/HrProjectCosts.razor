@@ -12,7 +12,7 @@
 
 <PageHeading Icon="PageIcons.HrProjectCosts" Class="mb-1">Project salary costs <span class="trk-ar" lang="ar" dir="rtl">تكاليف الرواتب على المشاريع</span></PageHeading>
 <MudText Typo="Typo.body2" Class="mb-3">
-    The salaries of the approved timesheets by project and budget line. When the month has a payroll, the full cost is shown: salary, allowances and employer insurance. Charging adds it to Spent on the budget line. A charge above what is left on the line is refused.
+    The salaries of the approved timesheets by project and budget line. Charging adds them to Spent on the budget line. A charge above what is left on the line is refused.
 </MudText>
 
 @if (!_ready)
@@ -88,7 +88,7 @@
                             <td class="txt">@r.Employee</td>
                             <td class="txt">@r.ProjectCode</td>
                             <td class="ro">@r.Percentage.ToString("0.##")%</td>
-                            <td class="ro">@r.Amount.ToString("N2") @r.Currency@(r.Currency == _baseCurrency ? "" : $" = {r.AmountBase:N2} {_baseCurrency}")@if (r.FromPayroll) { <span class="cap">full cost from the payroll</span> }</td>
+                            <td class="ro">@r.Amount.ToString("N2") @r.Currency@(r.Currency == _baseCurrency ? "" : $" = {r.AmountBase:N2} {_baseCurrency}")</td>
                             <td>
                                 @if (_canEdit && r.Charge is null)
                                 {
@@ -109,7 +109,6 @@
                                     <StatusChip Status="Charged" />
                                     <span class="cap">@c.LineAmount.ToString("N2") @c.LineCurrency.Trim(), paid @c.PaymentDate.ToString("yyyy-MM-dd")</span>
                                 }
-                                else if (r.WaitsForPayroll) { <text>Payroll not approved yet</text> }
                                 else { <text>Not charged</text> }
                             </td>
                             <td class="txt">
@@ -227,7 +226,7 @@ else if (!_seesSalaries)
     }
 
     private static string KeyOf(SalaryCostRow r) => r.BudgetLineId is null ? "" : $"{r.BudgetLineId}:{r.SubBudgetLineId}";
-    private static bool MayPick(SalaryCostRow r) => r.Charge is not null || (r.BudgetLineId is not null && !r.WaitsForPayroll);
+    private static bool MayPick(SalaryCostRow r) => r.Charge is not null || r.BudgetLineId is not null;
 
     private void Pick(SalaryCostRow r, bool on) { if (on) _picked.Add(r.AllocationId); else _picked.Remove(r.AllocationId); }
 

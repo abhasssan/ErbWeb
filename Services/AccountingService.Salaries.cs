@@ -11,7 +11,6 @@ public sealed partial class AccountingService
     ///   Dr the expense account of each budget line, in the line's currency at the rate copied when charged. One line per budget line and
     ///      office, without names, so the journal does not show what one person earns.
     ///   Cr the cash or bank account of the payment method, in the salary currency.
-    ///   Cr the account of the Payroll settings for what a payroll held back (tax, zakat, insurance, other deductions): it is paid later.
     /// The type is Manual: the database only knows vouchers and settlements as sources. Its amounts cannot be edited (see SaveDraftAsync).
     /// </summary>
     public async Task<(Result Result, int JEId)> CreateFromSalariesAsync(IReadOnlyCollection<int> chargeIds, string method, int? cashOfficeId, int userId)
@@ -47,14 +46,6 @@ public sealed partial class AccountingService
             if (cashError is not null) return Fail(cashError);
             var cash = (await CashBoxes.AccountAsync(db, method, currency, cashLocationId))!;
             var mainIds = await Offices.MainIdsAsync(db);
-            var heldBack = 0m;
-            int? payable = null;
-            if (await PayrollLinks.ReadyAsync(db))
-            {
-                heldBack = await db.PayrollCharges.Where(p => ids.Contains(p.ChargeId)).SumAsync(p => p.HeldBack);
-                payable = await db.PayrollSettings.Select(s => s.PayableAccountId).FirstOrDefaultAsync();
-                if (heldBack > 0 && payable is null) return Fail("Choose the account for tax and insurance to pay on the Payroll settings page first.");
-            }
             date = charges[0].c.PaymentDate;
             var months = string.Join(", ", charges.Select(x => new DateOnly(x.Year, x.Month, 1)).Distinct().Order()
                 .Select(m => m.ToString("MMMM yyyy", System.Globalization.CultureInfo.InvariantCulture)));
@@ -73,21 +64,11 @@ public sealed partial class AccountingService
             }
             var paid = charges.Sum(x => x.c.Amount);
             var paidBase = prepared.Sum(l => l.DebitBase);
-            var rate = Math.Round(paidBase / paid, 6);
-            var net = paid - heldBack;
-            var netBase = heldBack == 0 ? paidBase : Round2(paidBase * net / paid);
-            if (net > 0)
-                prepared.Add(new JournalEntryLine
-                {
-                    AccountId = cash.AccountId, LocationId = cashLocationId, Description = Trim500($"Salaries {months} paid by {method}"),
-                    Currency = currency, ExchangeRate = rate, CreditAmount = net, CreditBase = netBase
-                });
-            if (heldBack > 0)
-                prepared.Add(new JournalEntryLine
-                {
-                    AccountId = payable!.Value, Description = Trim500($"Tax, zakat, insurance and other deductions {months}, to be paid"),
-                    Currency = currency, ExchangeRate = rate, CreditAmount = heldBack, CreditBase = paidBase - netBase
-                });
+            prepared.Add(new JournalEntryLine
+            {
+                AccountId = cash.AccountId, LocationId = cashLocationId, Description = Trim500($"Salaries {months} paid by {method}"),
+                Currency = currency, ExchangeRate = Math.Round(paidBase / paid, 6), CreditAmount = paid, CreditBase = paidBase
+            });
             if (prepared.Any(l => l.DebitBase + l.CreditBase <= 0 || l.ExchangeRate <= 0)) return Fail("An amount in the base currency rounds to zero. Check the exchange rates.");
             for (var i = 0; i < prepared.Count; i++) prepared[i].LineNumber = i + 1;
         }

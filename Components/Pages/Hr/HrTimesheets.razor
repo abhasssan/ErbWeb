@@ -14,7 +14,7 @@
 
 @if (!_ready)
 {
-    <MudAlert Severity="Severity.Error">@HrSchema.TimesheetMessage</MudAlert>
+    <MudAlert Severity="Severity.Error">@HrSchema.Message</MudAlert>
     return;
 }
 
@@ -27,6 +27,11 @@
 else
 {
     <MudAlert Severity="Severity.Info" Class="mb-3">Your role can only view timesheets. To fill one, ask an administrator for Edit on Timesheets on the Roles page.</MudAlert>
+}
+
+@if (MayEdit(AppPages.HrEmployees) && Rights.CanView(AppPages.HrSalaries))
+{
+    <MudButton Variant="Variant.Outlined" Href="/hr/salary-defaults" StartIcon="@Icons.Material.Filled.Tune" Class="mb-3 ml-2">Payroll defaults</MudButton>
 }
 
 @if (_waiting.Count > 0)
@@ -45,8 +50,6 @@ else
     <div style="width:180px;"><InputDate Type="InputDateType.Month" @bind-Value="_month" @bind-Value:after="LoadAsync" class="date-input" /></div>
     <MudIconButton Icon="@Icons.Material.Filled.ChevronRight" Size="Size.Small" OnClick="() => MoveAsync(1)" title="Next month" />
     <MudTextField @bind-Value="_search" Placeholder="Search by name" Immediate="true" Class="mt-0" Style="max-width:220px;" />
-    <MudSpacer />
-    <MudButton Variant="Variant.Outlined" StartIcon="@Icons.Material.Filled.Print" Href="@($"/hr/timesheets/files?month={_month:yyyy-MM}")">Print signed files</MudButton>
 </MudPaper>
 
 <MudTable Items="_rows.Where(r => string.IsNullOrWhiteSpace(_search) || r.Name.Contains(_search.Trim(), StringComparison.OrdinalIgnoreCase))" T="TimesheetRow"
@@ -57,8 +60,7 @@ else
         <MudTh>Office</MudTh>
         <MudTh Style="text-align:right;">Hours</MudTh>
         <MudTh>Status</MudTh>
-        <MudTh Style="text-align:right;">Signed files</MudTh>
-        <MudTh Style="text-align:right;">Other files</MudTh>
+        <MudTh>Signed copy</MudTh>
         <MudTh></MudTh>
     </HeaderContent>
     <RowTemplate Context="r">
@@ -67,8 +69,7 @@ else
         <MudTd>@r.Office</MudTd>
         <MudTd Style="text-align:right;">@(r.TimesheetId is null ? "" : r.Hours.ToString("0.##"))</MudTd>
         <MudTd><StatusChip Status="@r.Status" /></MudTd>
-        <MudTd Style="text-align:right;">@(r.SignedFiles == 0 ? "" : r.SignedFiles)</MudTd>
-        <MudTd Style="text-align:right;">@(r.OtherFiles == 0 ? "" : r.OtherFiles)</MudTd>
+        <MudTd>@(r.HasSigned ? "Yes" : "")</MudTd>
         <MudTd Style="text-align:right;">
             @if (r.TimesheetId is not null || (r.MayEdit && _canEdit))
             {
@@ -97,7 +98,7 @@ else
 
     protected override async Task OnPageInitializedAsync()
     {
-        _ready = Schema.TimesheetsReady();
+        _ready = Schema.HrReady();
         if (!_ready) return;
         _canEdit = MayEdit(AppPages.HrTimesheets);
         if (DateOnly.TryParseExact(MonthFromQuery ?? "", "yyyy-MM", out var m)) _month = m;

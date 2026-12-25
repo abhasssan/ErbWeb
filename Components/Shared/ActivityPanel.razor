@@ -83,8 +83,6 @@
     [Parameter] public int Quarter { get; set; }
     [Parameter] public EventCallback OnChanged { get; set; }
     [Parameter] public EventCallback OnClose { get; set; }
-    /// <summary>The tab to open on (Workplan, monitoring redesign: "Plan" after a click on a week cell); null = the first.</summary>
-    [Parameter] public string? StartTab { get; set; }
 
     private static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
 
@@ -164,7 +162,7 @@
         if (changed)
         {
             _key = key;
-            _tab = StartTab == "Plan" && Line is not null ? 1 : 0;   // Status, Plan, ... (LineTabs)
+            _tab = 0;
             _pYear = Year;
             _pQuarter = Quarter;
             _newNote = "";

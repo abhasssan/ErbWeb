@@ -1,56 +1,18 @@
-@page "/monitoring/issues"
 @page "/issues"
-@* Signed-in users: the team issues need the Issues tick (checked below); the requests tab opens for everyone, as /main-office-requests
-   always did, and MainOfficeRequests shows each user only the requests they may see. *@
-@attribute [Authorize]
+@attribute [Authorize(Policy = AppPages.View + AppPages.Issues)]
 @inherits ErbPageBase
 @inject IssueService IssueSvc
 @inject SchemaStatus Schema
 @inject ProjectScope Scope
 
-<PageTitle>Issues and requests</PageTitle>
+<PageTitle>Issues</PageTitle>
 
-@* Monitoring redesign (2026-12-23): one page with two tabs, the team issues (the board or a list) and the requests to main office
-   (MainOfficeRequests, with its own rules of who sees a request). The project comes from the Monitoring bar. *@
-<section class="pg-card pg-titlebar">
-    <div class="pg-card-head">
-        <div class="pg-card-title">
-            <PageHeading Icon="PageIcons.Issues" Class="mb-0">Issues and requests <span class="trk-ar" lang="ar" dir="rtl">المشكلات والطلبات</span></PageHeading>
-            <div class="pg-card-desc">
-                Problems raised on the activities of the projects you work on. A new issue goes to the supervisor of the person who raised it
-                (set on the <MudLink Href="/project-team">Project team</MudLink> page), who accepts it and names its owner and due date.
-                @(_escalationOn ? "Past its due date an open issue goes one level up the project team." : "Past its due date an open issue stays with the person who holds it, who gets a daily reminder.")
-                For reporting only: nothing here changes the accounts or a document.
-            </div>
-        </div>
-        <div class="pg-card-actions">
-            @if (_mayIssues)
-            {
-            <span class="mon-chip @(_escalationOn ? "on" : "")" title="Set by the administrator in Activity reporting settings">Auto-escalate: @(_escalationOn ? "on" : "off") <span class="trk-ar" lang="ar" dir="rtl">@(_escalationOn ? "التصعيد مفعّل" : "التصعيد غير مفعّل")</span></span>
-            }
-        </div>
-    </div>
-    @if (_board is not null)
-    {
-        <MonitoringBar Page="issues" Projects="_board.Projects" ProjectId="_project" ProjectIdChanged="p => _project = p" FromAddress="@(ProjectFromQuery is not null)" AllowAll="true" />
-    }
-    <div class="mon-subtabs" role="tablist">
-        @if (_mayIssues)
-        {
-        <button type="button" role="tab" class="@(_pageTab != "requests" ? "on" : "")" aria-selected="@(_pageTab != "requests" ? "true" : "false")" @onclick="@(() => _pageTab = "issues")">Team issues <span class="trk-ar" lang="ar" dir="rtl">مشكلات الفريق</span>@(_board is null ? "" : $" ({IssueService.Count(_board.Cards.Where(Matches)).Open})")</button>
-        }
-        @if (_mayRequests)
-        {
-        <button type="button" role="tab" class="@(_pageTab == "requests" ? "on" : "")" aria-selected="@(_pageTab == "requests" ? "true" : "false")" @onclick="@(() => _pageTab = "requests")">Main office requests <span class="trk-ar" lang="ar" dir="rtl">طلبات المكتب الرئيسي</span>@(_requests > 0 ? $" ({_requests})" : "")</button>
-        }
-    </div>
-</section>
-
-@if (_pageTab == "requests")
-{
-    <MainOfficeRequests Embedded="true" ProjectId="_project" />
-    return;
-}
+<PageHeading Icon="PageIcons.Issues" Class="mb-1">Issues, risks and action points <span class="trk-ar" lang="ar" dir="rtl">المشكلات والمخاطر</span></PageHeading>
+<MudText Typo="Typo.body2" Class="mb-3">
+    Problems raised on the activities of the projects you work on. A new issue goes to the supervisor of the person who raised it
+    (set on the <MudLink Href="/project-team">Project team</MudLink> page), who accepts it and names its owner and due date.
+    Past its due date an open issue goes one level up the project team. For reporting only: nothing here changes the accounts or a document.
+</MudText>
 
 @if (_schemaMissing)
 {
@@ -74,6 +36,17 @@
 
 <MudPaper Class="pa-3 mb-2 iss-desk-only">
     <div class="d-flex align-center flex-wrap" style="gap:12px;">
+        @* only the projects the user may see (ProjectScope, alter_34); hidden when there is just one *@
+        @if (_board.Projects.Count > 1)
+        {
+            <MudSelect T="int" @bind-Value="_project" Label="Project" Style="min-width:220px; max-width:360px;">
+                <MudSelectItem T="int" Value="0">All projects</MudSelectItem>
+                @foreach (var p in _board.Projects)
+                {
+                    <MudSelectItem T="int" Value="@p.ProjectId">@p.ProjectCode - @p.ProjectName</MudSelectItem>
+                }
+            </MudSelect>
+        }
         <MudSelect T="int" @bind-Value="_owner" Label="Owner" Style="min-width:160px; max-width:240px;">
             <MudSelectItem T="int" Value="0">Anyone</MudSelectItem>
             <MudSelectItem T="int" Value="-1">No owner yet</MudSelectItem>
@@ -98,29 +71,12 @@
         </MudSelect>
         <MudTextField @bind-Value="_search" Placeholder="Search number or title" Immediate="true" Style="max-width:220px;"
                       Adornment="Adornment.Start" AdornmentIcon="@Icons.Material.Filled.Search" AdornmentColor="Color.Primary" />
+        <MudCheckBox T="bool" @bind-Value="_overdue" Label="Overdue" Color="Color.Primary" />
+        <MudCheckBox T="bool" @bind-Value="_mine" Label="Mine" Color="Color.Primary" title="Raised by me, owned by me or waiting for me" />
+        <MudCheckBox T="bool" @bind-Value="_myTeam" Label="My team" Color="Color.Primary" title="Raised or owned by the people I supervise" />
+        <MudCheckBox T="bool" @bind-Value="_showClosed" Label="Show closed" Color="Color.Primary" />
         <MudSpacer />
-        <MudButton Href="@NewHref" Variant="Variant.Filled" Color="Color.Primary" StartIcon="@Icons.Material.Filled.ReportProblem">+ Raise issue</MudButton>
-    </div>
-    <div class="d-flex align-center flex-wrap mt-2" style="gap:10px;">
-        <div class="iss-chips" role="group" aria-label="Filters">
-            <button type="button" class="iss-chip @(!_showClosed ? "on" : "")" aria-pressed="@(!_showClosed ? "true" : "false")" @onclick="() => _showClosed = false">Open</button>
-            <button type="button" class="iss-chip @(_mine ? "on" : "")" aria-pressed="@(_mine ? "true" : "false")" title="Raised by me, owned by me or waiting for me" @onclick="() => _mine = !_mine">Mine</button>
-            <button type="button" class="iss-chip @(_myTeam ? "on" : "")" aria-pressed="@(_myTeam ? "true" : "false")" title="Raised or owned by the people I supervise" @onclick="() => _myTeam = !_myTeam">My team</button>
-            <button type="button" class="iss-chip @(_overdue ? "on" : "")" aria-pressed="@(_overdue ? "true" : "false")" @onclick="() => _overdue = !_overdue">Overdue</button>
-            <button type="button" class="iss-chip @(_showClosed ? "on" : "")" aria-pressed="@(_showClosed ? "true" : "false")" @onclick="() => _showClosed = !_showClosed">Closed</button>
-        </div>
-        <select class="act-in" aria-label="Sort" @onchange="e => _sort = e.Value?.ToString() ?? SortUrgent">
-            <option value="@SortUrgent" selected="@(_sort == SortUrgent)">Most urgent first</option>
-            <option value="@SortDue" selected="@(_sort == SortDue)">Due date</option>
-            <option value="@SortSeverity" selected="@(_sort == SortSeverity)">Severity</option>
-            <option value="@SortStatus" selected="@(_sort == SortStatus)">Status</option>
-            <option value="@SortNew" selected="@(_sort == SortNew)">Newest</option>
-        </select>
-        <MudSpacer />
-        <div class="mon-lens small" role="group" aria-label="Layout">
-            <button type="button" class="@(_layout == "list" ? "on" : "")" @onclick="@(() => _layout = "list")">List</button>
-            <button type="button" class="@(_layout == "board" ? "on" : "")" @onclick="@(() => _layout = "board")">Board</button>
-        </div>
+        <MudButton Href="@NewHref" Variant="Variant.Filled" Color="Color.Primary" StartIcon="@Icons.Material.Filled.ReportProblem">Raise an issue</MudButton>
     </div>
 </MudPaper>
 
@@ -179,29 +135,6 @@
     <div class="trk-tile"><div class="cap">Overdue</div><div class="big @(counts.Overdue > 0 ? "iss-red" : "")">@counts.Overdue</div></div>
 </div>
 
-@if (_layout == "list")
-{
-    <div class="iss-list iss-desk-only mon-iss-list">
-        @foreach (var c in PhoneList(shown))
-        {
-            <a class="iss-item @IssueTexts.SeverityCss(c.Issue.Severity) @(c.Overdue ? "overdue" : "")" href="/issues/@c.Issue.IssueId">
-                <div class="ttl"><b>@c.Issue.IssueNumber</b> @c.Issue.Title</div>
-                <div class="meta">
-                    <span class="sev">@c.Issue.Severity</span>
-                    <span class="@IssueTexts.StatusCss(c.Issue.Status) small">@IssueTexts.StatusLabel(c.Issue.Status)</span>
-                    @if (c.Overdue) { <span class="late">Overdue</span> }
-                    <span> · @c.ProjectCode · @c.Target</span>
-                    <span> · @(c.OwnerName is null ? "With " + c.HolderName : "Owner " + c.OwnerName)</span>
-                    @if (c.Issue.DueDate is DateOnly d && c.IsOpen) { <span> · due @d.ToString("dd MMM yyyy")</span> }
-                    @if (c.Comments > 1) { <span> · @(c.Comments - 1) comment@(c.Comments == 2 ? "" : "s")</span> }
-                </div>
-            </a>
-        }
-        @if (!PhoneList(shown).Any()) { <div class="cap pa-3">No issue matches these filters.</div> }
-    </div>
-}
-else
-{
 <div class="iss-board iss-desk-only">
     @foreach (var (title, statuses) in Columns)
     {
@@ -235,7 +168,6 @@ else
         </div>
     }
 </div>
-}
 
 @code {
     private static readonly (string Title, string[] Statuses)[] Columns =
@@ -254,18 +186,7 @@ else
     private int _project, _owner;
     private string _category = "", _severity = "", _search = "";
     private bool _overdue, _mine, _myTeam, _showClosed, _highUp;
-    private const string SortUrgent = "urgent", SortDue = "due", SortNew = "new", SortSeverity = "severity", SortStatus = "status";
-    private string _pageTab = "issues";
-    private string _layout = "list";
-    private bool _escalationOn;
-    private int _requests;
-    /// <summary>The Issues tick (Roles page): the Team issues tab. Without it the page shows the requests only.</summary>
-    private bool _mayIssues;
-    /// <summary>The requests tab: the Main office requests tick, a request waiting for the user, or no Issues tick (the menu sent them here for a request).</summary>
-    private bool _mayRequests;
-    [Inject] private MainOfficeRequestService RequestSvc { get; set; } = null!;
-    /// <summary>?tab=requests opens the Main office requests tab (old /main-office-requests links come here).</summary>
-    [SupplyParameterFromQuery(Name = "tab")] public string? TabFromQuery { get; set; }
+    private const string SortUrgent = "urgent", SortDue = "due", SortNew = "new";
     private string _sort = SortUrgent;
 
     /// <summary>The phone list: open issues (and closed ones when asked), High and Critical only when the chip is on.</summary>
@@ -277,8 +198,6 @@ else
         {
             SortDue => list.OrderBy(c => c.Issue.DueDate ?? DateOnly.MaxValue).ThenByDescending(c => c.Issue.IssueId),
             SortNew => list.OrderByDescending(c => c.Issue.RaisedAt).ThenByDescending(c => c.Issue.IssueId),
-            SortSeverity => list.OrderByDescending(c => Array.IndexOf(IssueTexts.Severities, c.Issue.Severity)).ThenByDescending(c => c.Overdue).ThenByDescending(c => c.Issue.IssueId),
-            SortStatus => list.OrderBy(c => c.Issue.Status).ThenByDescending(c => c.Overdue).ThenByDescending(c => c.Issue.IssueId),
             _ => list.OrderByDescending(c => c.Overdue).ThenByDescending(c => Array.IndexOf(IssueTexts.Severities, c.Issue.Severity))
                      .ThenBy(c => c.Issue.DueDate ?? DateOnly.MaxValue).ThenByDescending(c => c.Issue.IssueId)
         };
@@ -295,17 +214,6 @@ else
 
     protected override async Task OnPageInitializedAsync()
     {
-        _mayIssues = Rights.CanView(AppPages.Issues);
-        try { _requests = await RequestSvc.WaitingCountAsync(CurrentUserId); } catch (Exception) { _requests = 0; }
-        _mayRequests = Rights.CanView(AppPages.MainOfficeRequests) || _requests > 0 || !_mayIssues;
-        if (!_mayIssues || (_mayRequests && string.Equals(TabFromQuery, "requests", StringComparison.OrdinalIgnoreCase))) _pageTab = "requests";
-        if (!_mayIssues)
-        {
-            // no Issues tick: only the project filter of the requests is used (each request still checks who may see it)
-            _scope = await Scope.ForUserAsync(CurrentUserId);
-            if (ProjectFromQuery is int rp && _scope.Can(rp)) _project = rp;
-            return;
-        }
         _schemaMissing = Schema.Missing.Any(s => s.Contains("alter_30", StringComparison.OrdinalIgnoreCase) || s.Contains("alter_35", StringComparison.OrdinalIgnoreCase));
         if (_schemaMissing) return;
         await IssueSvc.EscalateOverdueAsync();
@@ -314,7 +222,6 @@ else
         _noAccess = ProjectFromQuery is int asked && asked > 0 && !_scope.Can(asked);
         if (ProjectFromQuery is int p && !_noAccess) _project = p;
         _mine = MineFromQuery == true;
-        _escalationOn = await IssueSvc.EscalationOnAsync();
     }
 
     private IEnumerable<(int Id, string Name)> Owners() =>

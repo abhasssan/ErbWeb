@@ -26,7 +26,7 @@
 @if (_projects.Count == 0)
 {
     <MudAlert Severity="Severity.Warning">Only a project manager of a project (or the administrator) can send a request to main office.</MudAlert>
-    <MudLink Href="/monitoring/issues?tab=requests">Back to the requests</MudLink>
+    <MudLink Href="/main-office-requests">Back to the requests</MudLink>
     return;
 }
 
@@ -89,7 +89,7 @@
     <VoiceRecorder @ref="_voice" IssueId="0" OnIssue="true" PostUrl="/main-office-requests/{id}/voice" Placeholder="Text with the voice note (optional)" />
     <div class="mt-3 d-flex" style="gap:8px;">
         <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="_busy" OnClick="SendAsync">Send the request</MudButton>
-        <MudButton Variant="Variant.Text" Href="@(_issueId is int iid ? $"/issues/{iid}" : "/monitoring/issues?tab=requests")">Cancel</MudButton>
+        <MudButton Variant="Variant.Text" Href="@(_issueId is int iid ? $"/issues/{iid}" : "/main-office-requests")">Cancel</MudButton>
     </div>
 </MudPaper>
 

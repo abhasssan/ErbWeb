@@ -25,8 +25,8 @@
             <MudItem xs="12" sm="4"><MudNumericField T="decimal" @bind-Value="_s.AnnualLeaveDays" Label="Annual leave days per year" Min="0m" Max="366m" HideSpinButtons="true" Disabled="!_canEdit" /></MudItem>
             <MudItem xs="12" sm="4"><MudNumericField T="decimal" @bind-Value="_s.StandardMonthlyHours" Label="Working hours in a month" Min="1m" Max="744m" HideSpinButtons="true" Disabled="!_canEdit" /></MudItem>
             <MudItem xs="12" sm="4">
-                <MudNumericField T="decimal" @bind-Value="_s.WeeklyTolerancePercent" Label="Allowed difference (%)" Min="0m" Max="100m" HideSpinButtons="true" Disabled="!_canEdit"
-                                 HelperText="How far a project's hours may be from its percent. More in a week gives a warning; more in the month and the timesheet cannot be submitted" />
+                <MudNumericField T="decimal" @bind-Value="_s.WeeklyTolerancePercent" Label="Weekly tolerance (%)" Min="0m" Max="100m" HideSpinButtons="true" Disabled="!_canEdit"
+                                 HelperText="How far a project's hours in a week may be from its share of the salary" />
             </MudItem>
             <MudItem xs="12">
                 <MudText Typo="Typo.caption">Weekend days</MudText>

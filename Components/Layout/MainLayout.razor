@@ -6,7 +6,6 @@
 @inject WorkQueueService Queue
 @inject IssueService IssueSvc
 @inject MainOfficeRequestService RequestSvc
-@inject ActivityReportService ReportSvc
 @inject ActivityReminderService Reminders
 @inject NavigationManager Nav
 @inject SchemaStatus Schema
@@ -19,7 +18,7 @@
 <MudDialogProvider />
 <MudSnackbarProvider />
 
-<MudLayout Class="@($"compact {PmScope}")">
+<MudLayout Class="compact">
     <MudAppBar Elevation="1" Dense="true">
         <MudIconButton Icon="@Icons.Material.Filled.Menu" Color="Color.Inherit" Edge="Edge.Start" OnClick="ToggleDrawer" />
         <MudText Typo="Typo.h6" Class="ml-2">NGO ERP</MudText>
@@ -100,44 +99,32 @@
                 @if (See(AppPages.StockReport)) { <MudNavLink Href="/reports/stock" Icon="@PageIcons.StockReport.Icon" Class="nav-ico" Style="@PageIcons.StockReport.NavStyle">Stock report<span class="nav-ar" lang="ar" dir="rtl">تقرير المخزون</span></MudNavLink> }
             </MudNavGroup>
             }
-            @* Monitoring (redesign 2026-12-23): five pages and the team. Each new page uses the page keys of the pages it replaces (Roles page):
-               Hub = Activity dashboard, Workplan = Activity tracker, Issues & requests = Issues / Main office requests, Reports = My progress
-               reports / Reports to review, Archive = Monthly snapshots. *@
             @if (See(AppPages.IndicatorTracking) || See(AppPages.MyReports) || See(AppPages.ReportsReview) || See(AppPages.Issues) || See(AppPages.MainOfficeRequests) || _requests > 0
                  || See(AppPages.ActivityDashboard) || See(AppPages.ActivitySnapshots) || See(AppPages.ActivityTracker) || See(AppPages.ProjectTeam))
             {
             <MudNavGroup Title="Monitoring · المتابعة" Expanded="@(_open == "monitoring")" ExpandedChanged="@(v => OnGroup("monitoring", v))" Class="@Group("monitoring")" Icon="@Icons.Material.Filled.QueryStats" Style="--ico:#0277BD">
-                @if (See(AppPages.ActivityDashboard)) { <MudNavLink Href="/monitoring" Match="NavLinkMatch.All" Icon="@PageIcons.ActivityDashboard.Icon" Class="nav-ico" Style="@PageIcons.ActivityDashboard.NavStyle">Hub<span class="nav-ar" lang="ar" dir="rtl">لوحة المتابعة</span></MudNavLink> }
-                @if (See(AppPages.ActivityTracker)) { <MudNavLink Href="/monitoring/workplan" Icon="@PageIcons.ActivityTracker.Icon" Class="nav-ico" Style="@PageIcons.ActivityTracker.NavStyle">Workplan<span class="nav-ar" lang="ar" dir="rtl">خطة العمل</span></MudNavLink> }
-                @* issues, and requests to main office (alter_40): also shown to whoever has received a request; the badge = waiting for me *@
-                @if (See(AppPages.Issues) || See(AppPages.MainOfficeRequests) || _requests > 0) { <MudNavLink Href="/monitoring/issues" Icon="@PageIcons.Issues.Icon" Class="nav-ico" Style="@PageIcons.Issues.NavStyle">Issues &amp; requests@(_issues + _requests > 0 ? $" ({_issues + _requests})" : "")<span class="nav-ar" lang="ar" dir="rtl">المشكلات والطلبات</span></MudNavLink> }
-                @if (See(AppPages.MyReports) || See(AppPages.ReportsReview)) { <MudNavLink Href="/monitoring/reports" Icon="@PageIcons.MyReports.Icon" Class="nav-ico" Style="@PageIcons.MyReports.NavStyle">Reports@(_toReview > 0 ? $" ({_toReview})" : "")<span class="nav-ar" lang="ar" dir="rtl">التقارير</span></MudNavLink> }
-                @if (See(AppPages.ActivitySnapshots)) { <MudNavLink Href="/monitoring/archive" Icon="@PageIcons.ActivitySnapshots.Icon" Class="nav-ico" Style="@PageIcons.ActivitySnapshots.NavStyle">Archive<span class="nav-ar" lang="ar" dir="rtl">الأرشيف</span></MudNavLink> }
-                @if (See(AppPages.ProjectTeam))
-                {
-                    <MudDivider Class="my-1" /><div class="nav-sub">Setup · الإعداد</div>
-                    <MudNavLink Href="/project-team" Icon="@PageIcons.ProjectTeam.Icon" Class="nav-ico" Style="@PageIcons.ProjectTeam.NavStyle">Team<span class="nav-ar" lang="ar" dir="rtl">فريق المشروع</span></MudNavLink>
-                }
+                @if (See(AppPages.ActivityDashboard)) { <MudNavLink Href="/activity-dashboard" Icon="@PageIcons.ActivityDashboard.Icon" Class="nav-ico" Style="@PageIcons.ActivityDashboard.NavStyle">Activity dashboard<span class="nav-ar" lang="ar" dir="rtl">لوحة متابعة الأنشطة</span></MudNavLink> }
+                @if (See(AppPages.ActivityTracker)) { <MudNavLink Href="/activity-tracker" Icon="@PageIcons.ActivityTracker.Icon" Class="nav-ico" Style="@PageIcons.ActivityTracker.NavStyle">Activity tracker<span class="nav-ar" lang="ar" dir="rtl">متابعة الأنشطة</span></MudNavLink> }
+                @if (See(AppPages.ProjectTeam)) { <MudNavLink Href="/project-team" Icon="@PageIcons.ProjectTeam.Icon" Class="nav-ico" Style="@PageIcons.ProjectTeam.NavStyle">Project team<span class="nav-ar" lang="ar" dir="rtl">فريق المشروع</span></MudNavLink> }
+                @if (See(AppPages.IndicatorTracking)) { <MudNavLink Href="/itt" Icon="@PageIcons.IndicatorTracking.Icon" Class="nav-ico" Style="@PageIcons.IndicatorTracking.NavStyle">Indicator tracking<span class="nav-ar" lang="ar" dir="rtl">متابعة المؤشرات</span></MudNavLink> }
+                @if (See(AppPages.Issues)) { <MudNavLink Href="/issues" Icon="@PageIcons.Issues.Icon" Class="nav-ico" Style="@PageIcons.Issues.NavStyle">Issues@(_issues > 0 ? $" ({_issues})" : "")<span class="nav-ar" lang="ar" dir="rtl">المشكلات والمخاطر</span></MudNavLink> }
+                @* requests to main office (alter_40): also shown to whoever has received one *@
+                @if (See(AppPages.MainOfficeRequests) || _requests > 0) { <MudNavLink Href="/main-office-requests" Icon="@PageIcons.MainOfficeRequests.Icon" Class="nav-ico" Style="@PageIcons.MainOfficeRequests.NavStyle">Main office requests@(_requests > 0 ? $" ({_requests})" : "")<span class="nav-ar" lang="ar" dir="rtl">طلبات إلى المكتب الرئيسي</span></MudNavLink> }
+                @* tracking: the project tools first, then the reporting (alter_34) *@
+                @if (See(AppPages.MyReports) || See(AppPages.ReportsReview) || See(AppPages.ActivitySnapshots) || _isAdmin) { <MudDivider Class="my-1" /><div class="nav-sub">Reporting · التقارير</div> }
+                @if (See(AppPages.MyReports)) { <MudNavLink Href="/my-reports" Icon="@PageIcons.MyReports.Icon" Class="nav-ico" Style="@PageIcons.MyReports.NavStyle">My progress reports<span class="nav-ar" lang="ar" dir="rtl">تقارير الإنجاز الخاصة بي</span></MudNavLink> }
+                @if (See(AppPages.ReportsReview)) { <MudNavLink Href="/reports-review" Icon="@PageIcons.ReportsReview.Icon" Class="nav-ico" Style="@PageIcons.ReportsReview.NavStyle">Reports to review<span class="nav-ar" lang="ar" dir="rtl">تقارير للمراجعة</span></MudNavLink> }
+                @if (See(AppPages.ActivitySnapshots)) { <MudNavLink Href="/activity-snapshots" Icon="@PageIcons.ActivitySnapshots.Icon" Class="nav-ico" Style="@PageIcons.ActivitySnapshots.NavStyle">Monthly snapshots<span class="nav-ar" lang="ar" dir="rtl">اللقطات الشهرية</span></MudNavLink> }
+                @if (_isAdmin) { <MudNavLink Href="/admin/activity-reporting" Icon="@PageIcons.ActivitySettings.Icon" Class="nav-ico" Style="@PageIcons.ActivitySettings.NavStyle">Activity reporting settings<span class="nav-ar" lang="ar" dir="rtl">إعدادات تقارير الأنشطة</span></MudNavLink> }
             </MudNavGroup>
             }
-            @if (Schema.HrReady() && Any(AppPages.HrEmployees, AppPages.HrLeave, AppPages.HrPromotions, AppPages.HrTimesheets, AppPages.HrProjectCosts, AppPages.HrReports, AppPages.HrSettings, AppPages.HrPayroll, AppPages.HrPayslips, AppPages.HrPayrollSettings))
+            @if (Schema.HrReady() && Any(AppPages.HrEmployees, AppPages.HrLeave, AppPages.HrPromotions, AppPages.HrTimesheets, AppPages.HrProjectCosts, AppPages.HrReports, AppPages.HrSettings))
             {
             <MudNavGroup Title="Human resources · الموارد البشرية" Expanded="@(_open == "hr")" ExpandedChanged="@(v => OnGroup("hr", v))" Class="@Group("hr")" Icon="@Icons.Material.Filled.PeopleAlt" Style="--ico:#1565C0">
                 @if (See(AppPages.HrEmployees)) { <MudNavLink Href="/hr/employees" Icon="@PageIcons.HrEmployees.Icon" Class="nav-ico" Style="@PageIcons.HrEmployees.NavStyle">Employees<span class="nav-ar" lang="ar" dir="rtl">الموظفون</span></MudNavLink> }
                 @if (See(AppPages.HrLeave)) { <MudNavLink Href="/hr/leave" Icon="@PageIcons.HrLeave.Icon" Class="nav-ico" Style="@PageIcons.HrLeave.NavStyle">Leave@(_leave > 0 ? $" ({_leave})" : "")<span class="nav-ar" lang="ar" dir="rtl">الإجازات</span></MudNavLink> }
                 @if (See(AppPages.HrPromotions)) { <MudNavLink Href="/hr/promotions" Icon="@PageIcons.HrPromotions.Icon" Class="nav-ico" Style="@PageIcons.HrPromotions.NavStyle">Promotions<span class="nav-ar" lang="ar" dir="rtl">الترقيات</span></MudNavLink> }
                 @if (See(AppPages.HrTimesheets)) { <MudNavLink Href="/hr/timesheets" Icon="@PageIcons.HrTimesheets.Icon" Class="nav-ico" Style="@PageIcons.HrTimesheets.NavStyle">Timesheets@(_timesheets > 0 ? $" ({_timesheets})" : "")<span class="nav-ar" lang="ar" dir="rtl">كشوف ساعات العمل</span></MudNavLink> }
-                @if (Schema.PayrollReady())
-                {
-                    @if (See(AppPages.HrPayroll) && See(AppPages.HrSalaries) && _mainOffice)
-                    {
-                        <MudNavLink Href="/hr/payroll" Match="NavLinkMatch.All" Icon="@PageIcons.HrPayroll.Icon" Class="nav-ico" Style="@PageIcons.HrPayroll.NavStyle">Payroll<span class="nav-ar" lang="ar" dir="rtl">الرواتب</span></MudNavLink>
-                        <MudNavLink Href="/hr/payroll/amounts" Icon="@PageIcons.HrPayAmounts.Icon" Class="nav-ico" Style="@PageIcons.HrPayAmounts.NavStyle">Allowances and deductions<span class="nav-ar" lang="ar" dir="rtl">البدلات والاستقطاعات</span></MudNavLink>
-                        <MudNavLink Href="/hr/payroll/reports" Icon="@PageIcons.HrPayrollReports.Icon" Class="nav-ico" Style="@PageIcons.HrPayrollReports.NavStyle">Payroll reports<span class="nav-ar" lang="ar" dir="rtl">تقارير الرواتب</span></MudNavLink>
-                    }
-                    @if (See(AppPages.HrPayslips)) { <MudNavLink Href="/hr/payslips" Icon="@PageIcons.HrPayslips.Icon" Class="nav-ico" Style="@PageIcons.HrPayslips.NavStyle">Pay slips<span class="nav-ar" lang="ar" dir="rtl">قسائم الراتب</span></MudNavLink> }
-                    @if (See(AppPages.HrPayrollSettings)) { <MudNavLink Href="/hr/payroll/settings" Icon="@PageIcons.HrPayrollSettings.Icon" Class="nav-ico" Style="@PageIcons.HrPayrollSettings.NavStyle">Payroll settings<span class="nav-ar" lang="ar" dir="rtl">إعدادات الرواتب</span></MudNavLink> }
-                }
                 @if (See(AppPages.HrProjectCosts)) { <MudNavLink Href="/hr/project-costs" Icon="@PageIcons.HrProjectCosts.Icon" Class="nav-ico" Style="@PageIcons.HrProjectCosts.NavStyle">Project salary costs<span class="nav-ar" lang="ar" dir="rtl">تكاليف الرواتب على المشاريع</span></MudNavLink> }
                 @if (See(AppPages.HrReports)) { <MudNavLink Href="/hr/reports" Icon="@PageIcons.HrReports.Icon" Class="nav-ico" Style="@PageIcons.HrReports.NavStyle">HR reports<span class="nav-ar" lang="ar" dir="rtl">تقارير الموارد البشرية</span></MudNavLink> }
                 @if (See(AppPages.HrSettings)) { <MudNavLink Href="/hr/settings" Icon="@PageIcons.HrSettings.Icon" Class="nav-ico" Style="@PageIcons.HrSettings.NavStyle">HR settings<span class="nav-ar" lang="ar" dir="rtl">إعدادات الموارد البشرية</span></MudNavLink> }
@@ -151,7 +138,6 @@
                     <MudNavLink Href="/admin/location-access" Icon="@PageIcons.LocationAccess.Icon" Class="nav-ico" Style="@PageIcons.LocationAccess.NavStyle">Location access<span class="nav-ar" lang="ar" dir="rtl">صلاحيات المواقع</span></MudNavLink>
                     <MudNavLink Href="/admin/units" Icon="@PageIcons.Units.Icon" Class="nav-ico" Style="@PageIcons.Units.NavStyle">Units<span class="nav-ar" lang="ar" dir="rtl">الوحدات</span></MudNavLink>
                     <MudNavLink Href="/admin/procurement-methods" Icon="@PageIcons.ProcurementMethods.Icon" Class="nav-ico" Style="@PageIcons.ProcurementMethods.NavStyle">Procurement methods<span class="nav-ar" lang="ar" dir="rtl">طرق الشراء</span></MudNavLink>
-                    <MudNavLink Href="/admin/activity-reporting" Icon="@PageIcons.ActivitySettings.Icon" Class="nav-ico" Style="@PageIcons.ActivitySettings.NavStyle">Activity reporting settings<span class="nav-ar" lang="ar" dir="rtl">إعدادات تقارير الأنشطة</span></MudNavLink>
                 </MudNavGroup>
             </AuthorizeView>
         </MudNavMenu>
@@ -219,8 +205,6 @@
     private int _issues;
     /// <summary>Requests to main office waiting for the user's answer (alter_40).</summary>
     private int _requests;
-    /// <summary>Progress reports waiting for the user's review (the Reports badge, monitoring redesign).</summary>
-    private int _toReview;
     /// <summary>Leave requests and timesheets waiting for the user's decision (alter_37).</summary>
     private int _leave;
     private int _timesheets;
@@ -249,7 +233,7 @@
         ["stock"] = "stores", ["reports/stock"] = "stores",
         ["itt"] = "monitoring", ["my-reports"] = "monitoring", ["reports-review"] = "monitoring", ["activity-reports"] = "monitoring", ["issues"] = "monitoring", ["main-office-requests"] = "monitoring",
         ["activity-dashboard"] = "monitoring", ["activity-snapshots"] = "monitoring", ["activity-tracker"] = "monitoring", ["project-team"] = "monitoring",
-        ["monitoring"] = "monitoring",
+        ["admin/activity-reporting"] = "monitoring",
         ["hr"] = "hr",
         ["users"] = "admin", ["roles"] = "admin", ["admin"] = "admin"
     };
@@ -344,7 +328,6 @@
                 _inbox += await Queue.GetUnreadCountAsync(userId);
                 _issues = await IssueSvc.GetWaitingCountAsync(userId);
             _requests = await RequestSvc.WaitingCountAsync(userId);
-                try { _toReview = (await ReportSvc.GetReviewQueueAsync(userId)).Waiting.Count; } catch (Exception) { _toReview = 0; }
                 if (Schema.HrReady()) (_leave, _timesheets) = await Hr.GetWaitingCountsAsync(userId);
             }
             else
@@ -352,33 +335,9 @@
         }
         catch (Exception)
         {
-            _inbox = _overdue = _issues = _requests = _toReview = 0;   // the menu must never stop the page from showing
+            _inbox = _overdue = _issues = _requests = 0;   // the menu must never stop the page from showing
         }
     }
- 
-    // PM redesign scope (wwwroot/css/pm.css): Monitoring tools + all reports.
-    private static readonly string[] PmPrefixes =
-    {
-    "/activity-", "/my-reports", "/reports-review", "/project-team",
-    "/itt", "/issues", "/main-office-requests", "/monitoring",
-    "/reports/",          // budget, budget-transactions, finance, assets, branch-cash, office-expenses, stock
-    "/journalsheet",      // journal datasheet
-    "/hr/reports", "/hr/project-costs"
-};
-    private static readonly string[] MonPrefixes =
-    {
-        "/monitoring", "/activity-", "/my-reports", "/reports-review", "/project-team", "/itt", "/issues", "/main-office-requests"
-    };
-    private string PmScope
-    {
-        get
-        {
-            var path = new Uri(Nav.Uri).AbsolutePath;
-            var pm = PmPrefixes.Any(p => path.StartsWith(p, StringComparison.OrdinalIgnoreCase)) ? "pm" : "";
-            // the Monitoring green theme (wwwroot/css/erb-theme.css, section "Monitoring"): the Monitoring pages only
-            return MonPrefixes.Any(p => path.StartsWith(p, StringComparison.OrdinalIgnoreCase)) ? pm + " mon" : pm;
-        }
-    }
-    public void Dispose() => Nav.LocationChanged -= OnLocationChanged;
 
+    public void Dispose() => Nav.LocationChanged -= OnLocationChanged;
 }

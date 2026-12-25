@@ -31,10 +31,6 @@ public sealed class SalaryCostRow
     public HrSalaryCharge? Charge { get; init; }
     public string? JENumber { get; init; }
     public string? JEStatus { get; init; }
-    /// <summary>The amount is the full cost from the payroll of the month (alter_41), not the salary alone.</summary>
-    public bool FromPayroll { get; init; }
-    /// <summary>The payroll of the month is not approved yet, so it cannot be charged.</summary>
-    public bool WaitsForPayroll { get; init; }
 }
 
 /// <summary>A line of the summary: a project and budget line in the month (base currency).</summary>
@@ -73,14 +69,13 @@ public sealed class SalaryChargeService(IDbContextFactory<ErbDbContext> factory,
                           join p in db.Projects.AsNoTracking() on a.ProjectId equals p.ProjectId
                           where t.Year == year && t.Month == month && (t.Status == "Approved" || t.Status == "Locked") && a.Amount > 0
                                 && (projectId == null || a.ProjectId == projectId)
-                          select new { a, t, t.UserId, p.ProjectCode, p.ProjectName }).ToListAsync();
-        var parts = await PayrollLinks.PartsAsync(db, rows.Select(r => r.t).ToList());
+                          select new { a, t.UserId, t.SalaryExchangeRate, p.ProjectCode, p.ProjectName }).ToListAsync();
         var sheets = rows.Select(r => r.a.TimesheetId).Distinct().ToList();
         var charges = await db.HrSalaryCharges.AsNoTracking().Where(c => sheets.Contains(c.TimesheetId) && c.ReversedAt == null).ToListAsync();
         var labels = await LineLabelsAsync(db, rows.Select(r => (r.a.BudgetLineId, r.a.SubBudgetLineId)));
         return rows.GroupBy(r => (r.ProjectCode, r.ProjectName, r.a.BudgetLineId, r.a.SubBudgetLineId))
             .Select(g => new ProjectCostRow(g.Key.ProjectCode, g.Key.ProjectName, LabelOf(labels, g.Key.BudgetLineId, g.Key.SubBudgetLineId) ?? "(not chosen)",
-                g.Select(r => r.UserId).Distinct().Count(), g.Sum(r => Money.Line(parts[r.a.AllocationId].Amount, parts[r.a.AllocationId].Rate)),
+                g.Select(r => r.UserId).Distinct().Count(), g.Sum(r => Money.Line(r.a.Amount, r.SalaryExchangeRate)),
                 g.Sum(r => charges.FirstOrDefault(c => c.TimesheetId == r.a.TimesheetId && c.ProjectId == r.a.ProjectId)?.AmountBase ?? 0m)))
             .OrderBy(r => r.ProjectCode).ThenBy(r => r.BudgetLine).ToList();
     }
@@ -118,18 +113,15 @@ public sealed class SalaryChargeService(IDbContextFactory<ErbDbContext> factory,
         var jeIds = charges.Where(c => c.JEId != null).Select(c => c.JEId!.Value).Distinct().ToList();
         var entries = await db.JournalEntries.AsNoTracking().Where(j => jeIds.Contains(j.JEId)).Select(j => new { j.JEId, j.JENumber, j.Status }).ToDictionaryAsync(j => j.JEId);
         var labels = await LineLabelsAsync(db, rows.Select(r => (r.a.BudgetLineId, r.a.SubBudgetLineId)));
-        var parts = await PayrollLinks.PartsAsync(db, rows.Select(r => r.t).ToList());
         return (rows.Select(r =>
         {
-            var part = parts[r.a.AllocationId];
             var charge = charges.FirstOrDefault(c => c.TimesheetId == r.t.TimesheetId && c.ProjectId == r.a.ProjectId);
             var entry = charge?.JEId is int j ? entries.GetValueOrDefault(j) : null;
             return new SalaryCostRow
             {
                 AllocationId = r.a.AllocationId, TimesheetId = r.t.TimesheetId, EmployeeId = r.t.UserId, Employee = r.FullName, ProjectId = r.a.ProjectId,
-                ProjectCode = r.ProjectCode, IsCompany = r.a.ProjectId == company?.ProjectId, Percentage = r.a.Percentage, Amount = part.Amount,
-                Currency = part.Currency, AmountBase = Money.Line(part.Amount, part.Rate), SalaryRate = part.Rate, BudgetLineId = r.a.BudgetLineId,
-                FromPayroll = part.MonthId is not null, WaitsForPayroll = part.MonthId is not null && !part.PayrollApproved,
+                ProjectCode = r.ProjectCode, IsCompany = r.a.ProjectId == company?.ProjectId, Percentage = r.a.Percentage, Amount = r.a.Amount,
+                Currency = r.t.SalaryCurrency.Trim(), AmountBase = Money.Line(r.a.Amount, r.t.SalaryExchangeRate), SalaryRate = r.t.SalaryExchangeRate, BudgetLineId = r.a.BudgetLineId,
                 SubBudgetLineId = r.a.SubBudgetLineId, LineLabel = LabelOf(labels, r.a.BudgetLineId, r.a.SubBudgetLineId), Charge = charge,
                 JENumber = entry?.JENumber, JEStatus = entry?.Status
             };
@@ -224,35 +216,22 @@ public sealed class SalaryChargeService(IDbContextFactory<ErbDbContext> factory,
         var subIds = rows.Where(r => r.a.SubBudgetLineId != null).Select(r => r.a.SubBudgetLineId!.Value).Distinct().ToList();
         var subs = await db.SubBudgetLines.Where(s => subIds.Contains(s.SubBudgetLineId)).ToDictionaryAsync(s => s.SubBudgetLineId);
 
-        // with a payroll for the month the full cost is charged; the payroll must be approved, and saving it moves its row version,
-        // so it cannot be reopened at the same moment
-        var parts = await PayrollLinks.PartsAsync(db, rows.Select(r => r.t).ToList());
-        var payrollIds = parts.Where(p => ids.Contains(p.Key) && p.Value.MonthId is not null).Select(p => p.Value.MonthId!.Value).Distinct().ToList();
-        if (rows.FirstOrDefault(r => parts[r.a.AllocationId] is { MonthId: not null, PayrollApproved: false }) is { } waits)
-            return Result.Fail($"The payroll of the month is not approved yet, so the cost of {waits.FullName} cannot be charged.");
-        foreach (var id in payrollIds)
-            if (await db.PayrollMonths.Where(m => m.MonthId == id && m.Status == PayrollMonth.Approved).ExecuteUpdateAsync(s => s.SetProperty(m => m.Status, PayrollMonth.Approved)) != 1)
-                return Result.Fail("The payroll of the month was reopened in the meantime. Reload the page.");
-
         var add = new Dictionary<BudgetKey, decimal>();
         foreach (var r in rows)
         {
             var line = lines[r.a.BudgetLineId!.Value];
-            var part = parts[r.a.AllocationId];
-            var amount = ToLine(part.Amount, part.Currency, part.Rate, line.Currency, line.ExchangeRate);
-            if (r.t.SalarySnapshot == 0 && part.MonthId is null)
+            var amount = ToLine(r.a.Amount, r.t.SalaryCurrency, r.t.SalaryExchangeRate, line.Currency, line.ExchangeRate);
+            if (r.t.SalarySnapshot == 0)
                 return Result.Fail($"The timesheet of {r.FullName} was approved without a salary. Enter the salary on the Employees page, reopen the timesheet, and submit and approve it again.");
             if (amount <= 0) return Result.Fail($"The salary of {r.FullName} rounds to zero in {line.Currency.Trim()}. Check the exchange rates.");
             var key = new BudgetKey(line.BudgetLineId, r.a.SubBudgetLineId);
             add[key] = add.GetValueOrDefault(key) + amount;
-            var charge = new HrSalaryCharge
+            db.HrSalaryCharges.Add(new HrSalaryCharge
             {
-                TimesheetId = r.t.TimesheetId, ProjectId = r.a.ProjectId, BudgetLineId = line.BudgetLineId, SubBudgetLineId = r.a.SubBudgetLineId, Amount = part.Amount,
-                SalaryCurrency = part.Currency, SalaryExchangeRate = part.Rate, LineCurrency = line.Currency, LineExchangeRate = line.ExchangeRate,
+                TimesheetId = r.t.TimesheetId, ProjectId = r.a.ProjectId, BudgetLineId = line.BudgetLineId, SubBudgetLineId = r.a.SubBudgetLineId, Amount = r.a.Amount,
+                SalaryCurrency = r.t.SalaryCurrency, SalaryExchangeRate = r.t.SalaryExchangeRate, LineCurrency = line.Currency, LineExchangeRate = line.ExchangeRate,
                 LineAmount = amount, PaymentDate = paymentDate, ChargedById = userId, ChargedAt = DateTime.Now
-            };
-            db.HrSalaryCharges.Add(charge);
-            if (part.MonthId is int payroll) db.PayrollCharges.Add(new PayrollCharge { Charge = charge, MonthId = payroll, HeldBack = part.HeldBack });
+            });
             r.t.UpdatedAt = DateTime.Now;   // moves the timesheet's RowVersion, so it cannot be reopened at the same moment
         }
         if (await BudgetCommitments.ApplyAsync(db, add, new(), check: true, apply: false) is { } refused)

@@ -8,10 +8,7 @@
 @inject NavigationManager Nav
 @inject ISnackbar Snackbar
 
-@if (!OnDone.HasDelegate)
-{
-    <PageTitle>Progress report</PageTitle>
-}
+<PageTitle>Progress report</PageTitle>
 
 <PageHeading Icon="PageIcons.MyReports" Class="mb-1">Progress report <span class="trk-ar" lang="ar" dir="rtl">تقرير الإنجاز</span></PageHeading>
 
@@ -159,16 +156,11 @@ else
             <div class="cap mt-1">Reviewing adds the achieved quantities to the activities on the tracker.</div>
         </MudPaper>
     }
-    @if (!OnDone.HasDelegate)
-    {
-        <MudLink Href="@(_d.Report.WrittenById == CurrentUserId ? "/monitoring/reports" : "/monitoring/reports?tab=review")">Back to the list</MudLink>
-    }
+    <MudLink Href="@(_d.Report.WrittenById == CurrentUserId ? "/my-reports" : "/reports-review")">Back to the list</MudLink>
 }
 
 @code {
     [Parameter] public int ReportId { get; set; }
-    /// <summary>Shown in the drawer of the Reports page (monitoring redesign): called after a submit or a review instead of leaving the page.</summary>
-    [Parameter] public EventCallback OnDone { get; set; }
 
     private bool _schemaMissing;
     private bool _loading = true;
@@ -216,7 +208,7 @@ else
                 else Snackbar.Add($"{c.Issue.IssueNumber}: {added.Error}", Severity.Warning);
             }
             Snackbar.Add(submit ? $"The report was sent to {_d.SupervisorName ?? "your supervisor"}." : "Draft saved.", Severity.Success);
-            if (submit) { if (OnDone.HasDelegate) await OnDone.InvokeAsync(); else Nav.NavigateTo("/monitoring/reports"); return; }
+            if (submit) { Nav.NavigateTo("/my-reports"); return; }
             await LoadAsync();
         }
         finally { _busy = false; }
@@ -231,7 +223,7 @@ else
             var result = await Reports.ReviewAsync(_d.Report.ReportId, approve, _comment, _d.Report.RowVersion, CurrentUserId);
             if (!result.Ok) { Snackbar.Add(result.Error!, Severity.Error); return; }
             Snackbar.Add(approve ? "Report reviewed: the achieved quantities are on the tracker." : "Report returned to the writer.", Severity.Success);
-            if (OnDone.HasDelegate) await OnDone.InvokeAsync(); else Nav.NavigateTo("/monitoring/reports?tab=review");
+            Nav.NavigateTo("/reports-review");
         }
         finally { _busy = false; }
     }

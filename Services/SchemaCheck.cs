@@ -32,18 +32,6 @@ public static class HrSchema
     /// <summary>alter_36 and alter_37 were run: the company budget and the HR tables are there.</summary>
     public static bool HrReady(this SchemaStatus schema) =>
         !schema.Missing.Any(s => s.Contains("alter_36", StringComparison.OrdinalIgnoreCase) || s.Contains("alter_37", StringComparison.OrdinalIgnoreCase));
-
-    public const string PayrollMessage = "The database needs the script alter_41 (Database\\upgrade_scripts) before the payroll pages can open.";
-
-    /// <summary>alter_41 was run too: the payroll tables are there.</summary>
-    public static bool PayrollReady(this SchemaStatus schema) =>
-        schema.HrReady() && !schema.Missing.Any(s => s.Contains("alter_41", StringComparison.OrdinalIgnoreCase));
-
-    public const string TimesheetMessage = "The database needs the scripts alter_36, alter_37, alter_38 and alter_42 (Database\\upgrade_scripts) before the timesheet pages can open.";
-
-    /// <summary>alter_42 was run too: the files and the leave of the timesheets.</summary>
-    public static bool TimesheetsReady(this SchemaStatus schema) =>
-        schema.HrReady() && !schema.Missing.Any(s => s.Contains("alter_42", StringComparison.OrdinalIgnoreCase));
 }
 
 /// <summary>Finds the upgrade scripts (Database\upgrade_scripts) that have not been run on the database. It only reads.</summary>
@@ -103,11 +91,7 @@ public static class SchemaCheck
                  CASE WHEN OBJECT_ID(N'dbo.ActivityIssueSettings', N'U') IS NULL THEN 1 ELSE 0 END),
             (N'ngo_procurement_alter_40_main_office_requests.sql',
                  CASE WHEN OBJECT_ID(N'dbo.MainOfficeRequestFiles', N'U') IS NULL
-                        OR NOT EXISTS (SELECT 1 FROM sys.check_constraints WHERE name = N'CK_ActivityIssues_Status' AND definition LIKE N'%WithPM%') THEN 1 ELSE 0 END),
-            (N'ngo_procurement_alter_41_payroll.sql',
-                 CASE WHEN OBJECT_ID(N'dbo.PayrollSheets', N'U') IS NULL OR OBJECT_ID(N'dbo.PayrollCharges', N'U') IS NULL THEN 1 ELSE 0 END),
-            (N'ngo_procurement_alter_42_timesheet_files.sql',
-                 CASE WHEN OBJECT_ID(N'dbo.TsTimesheetFiles', N'U') IS NULL OR OBJECT_ID(N'dbo.TsLeaveEntries', N'U') IS NULL THEN 1 ELSE 0 END)
+                        OR NOT EXISTS (SELECT 1 FROM sys.check_constraints WHERE name = N'CK_ActivityIssues_Status' AND definition LIKE N'%WithPM%') THEN 1 ELSE 0 END)
         ) AS s (Script, IsMissing)
         WHERE s.IsMissing = 1
         """;

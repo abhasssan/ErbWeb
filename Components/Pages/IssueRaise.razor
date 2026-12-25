@@ -100,7 +100,7 @@
         <MudText Typo="Typo.caption">Due by default in @IssueTexts.DefaultDays(_severity) days (@_severity); the supervisor may change it.</MudText>
         <div class="d-flex" style="gap:8px;">
             <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="SaveAsync" Disabled="@(_busy || _projectId == 0)">Raise the issue</MudButton>
-            <MudButton Variant="Variant.Text" Href="/monitoring/issues">Cancel</MudButton>
+            <MudButton Variant="Variant.Text" Href="/issues">Cancel</MudButton>
         </div>
     </div>
 </MudPaper>

@@ -657,7 +657,6 @@ tr.trk-line.tracked td:first-child { box-shadow: inset 3px 0 0 #ce93d8; }
 .ts-grid td:first-child, .ts-grid th:first-child { position: sticky; left: 0; z-index: 2; background: var(--mud-palette-surface); white-space: nowrap; }
 .ts-grid td.ts-off, .ts-grid th.ts-off { background: var(--mud-palette-background-gray); }
 .ts-grid td.ts-leave, .ts-grid th.ts-leave { background: color-mix(in srgb, var(--mud-palette-info) 16%, transparent); }
-.ts-grid tr.ts-leave-row td.txt .cap { font-size: .68rem; }
 .ts-grid .ts-ro { display: block; text-align: center; padding: 3px 1px; }
 .ts-grid td.ts-sum { text-align: center; padding: 3px 1px; font-weight: 600; }
 .ts-sign { display: none; }
@@ -668,9 +667,3 @@ tr.trk-line.tracked td:first-child { box-shadow: inset 3px 0 0 #ce93d8; }
     .ts-sign { display: flex; gap: 60px; margin-top: 40px; }
     .ts-sign > div { flex: 1; border-top: 1px solid #000; padding-top: 4px; }
 }
-
-/* Pay slips (Components/Pages/Hr/PayslipTable.razor) */
-.payslip { border-top: 1px solid var(--mud-palette-lines-default); border-left: 1px solid var(--mud-palette-lines-default); }
-.payslip th { position: static; }
-.slip-ar { float: right; margin-inline: 12px 0; color: var(--mud-palette-text-secondary); }
-@media print { .payslip-page { break-inside: avoid; break-after: page; box-shadow: none !important; } .payslip-page:last-child { break-after: auto; } }

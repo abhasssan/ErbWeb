@@ -1,4 +1,3 @@
-@page "/monitoring/workplan"
 @page "/activity-tracker"
 @attribute [Authorize(Policy = AppPages.View + AppPages.ActivityTracker)]
 @inherits ErbPageBase
@@ -9,16 +8,14 @@
 @inject IssueService Issues
 @inject IndicatorLinkService IndicatorLinks
 @inject ProjectScope Scope
-@inject IJSRuntime JS
 
-<PageTitle>Workplan</PageTitle>
+<PageTitle>Activity tracker</PageTitle>
 
-@* Monitoring redesign (2026-12-23): the Workplan = the tracker, the dashboard money and the indicators in one page with three lenses
-   (Timeline, Money, Indicators). The project and quarter come from the Monitoring bar. Layout: one card per area, see "page cards" in app.css. *@
+@* Layout: one card per area (title bar, summary, filters, the table, legend), see "page cards" in app.css. *@
 <section class="pg-card pg-titlebar">
     <div class="pg-card-head">
         <div class="pg-card-title">
-            <PageHeading Icon="PageIcons.ActivityTracker" Class="mb-0">Workplan <span class="trk-ar" lang="ar" dir="rtl">خطة العمل ومتابعة الأنشطة</span></PageHeading>
+            <PageHeading Icon="PageIcons.ActivityTracker" Class="mb-0">Activity tracker <span class="trk-ar" lang="ar" dir="rtl">متابعة الأنشطة</span></PageHeading>
             <div class="pg-card-desc">
                 Each project's budget lines as a tree of outputs, activities and sub-activities, with the money used and how far the requests,
                 orders, receipts and payments on each line got. The stage is read from the documents; this page is for reporting only and never
@@ -28,8 +25,34 @@
     </div>
     @if (!_schemaMissing)
     {
-        <MonitoringBar Page="workplan" Projects="_projects" ProjectId="_projectId" ProjectIdChanged="OnProjectChanged" FromAddress="@(ProjectFromQuery is not null)"
-                       ShowQuarter="true" Year="_year" Quarter="_quarter" QuarterChanged="OnQuarterChanged" />
+        <div class="d-flex align-center flex-wrap" style="gap:12px;">
+            @* the projects the user may see (ProjectScope, alter_34); with only one, it opens and the picker is hidden *@
+            @if (_projects.Count > 1)
+            {
+                <MudSelect T="int" Value="_projectId" ValueChanged="OnProjectChanged" Label="Project" Style="min-width:260px; max-width:420px;" Disabled="_busy">
+                    <MudSelectItem T="int" Value="0">Choose a project</MudSelectItem>
+                    @foreach (var p in _projects.Where(p => _showEnded || !ActivityTrackingService.HasEnded(p) || p.ProjectId == _projectId))
+                    {
+                        <MudSelectItem T="int" Value="@p.ProjectId">@p.ProjectCode - @p.ProjectName@(ActivityTrackingService.HasEnded(p) ? " (ended)" : "")</MudSelectItem>
+                    }
+                </MudSelect>
+                <MudCheckBox T="bool" @bind-Value="_showEnded" Label="Show ended projects" Color="Color.Primary" />
+            }
+            else if (_projects.Count == 1)
+            {
+                <b>@_projects[0].ProjectCode - @_projects[0].ProjectName@(ActivityTrackingService.HasEnded(_projects[0]) ? " (ended)" : "")</b>
+            }
+            @if (_data is not null && _view == TimelineView)
+            {
+                <MudSpacer />
+                <div class="pg-quarter">
+                    <MudIconButton Icon="@Icons.Material.Filled.ChevronLeft" Size="Size.Small" OnClick="() => MoveQuarter(-1)" aria-label="Previous quarter" />
+                    <b>Q@_quarter @_year</b>
+                    <MudIconButton Icon="@Icons.Material.Filled.ChevronRight" Size="Size.Small" OnClick="() => MoveQuarter(1)" aria-label="Next quarter" />
+                    <MudButton Size="Size.Small" Variant="Variant.Text" OnClick="ThisQuarter">This quarter</MudButton>
+                </div>
+            }
+        </div>
         @if (_data is not null && ActivityTrackingService.HasEnded(_data.Project))
         {
             <MudAlert Severity="Severity.Warning" Class="mt-3" Dense="true">
@@ -141,7 +164,7 @@ else
         </div>
         <div class="trk-tile">
             <div class="cap">Open issues</div>
-            <div class="big"><a class="act-link" href="/monitoring/issues?project=@_data.Project.ProjectId">@_data.Issues.Count</a></div>
+            <div class="big"><a class="act-link" href="/issues?project=@_data.Project.ProjectId">@_data.Issues.Count</a></div>
             <div class="trk-stage-list">
                 @if (_data.Issues.Count(i => IssueTexts.IsSerious(i.Severity)) is var serious and > 0) { <span class="iss-sev high">@serious high or critical</span> }
                 @if (_data.Issues.Count(i => i.Overdue) is var late and > 0) { <span class="iss-sev critical">@late overdue</span> }
@@ -156,32 +179,6 @@ else
             }
         </div>
     </div>
-    </section>
-
-    <section class="pg-card mon-toolbar">
-        <div class="mon-toolbar-row">
-            <div class="mon-lens" role="group" aria-label="Lens">
-                <button type="button" class="@(_view == TimelineView ? "on" : "")" @onclick="() => _view = TimelineView">Timeline <span class="trk-ar" lang="ar" dir="rtl">الجدول الزمني</span></button>
-                <button type="button" class="@(_view == MoneyView ? "on" : "")" @onclick="() => _view = MoneyView">Money <span class="trk-ar" lang="ar" dir="rtl">المال والمستندات</span></button>
-                <button type="button" class="@(_view == IndicatorsView ? "on" : "")" @onclick="() => _view = IndicatorsView">Indicators <span class="trk-ar" lang="ar" dir="rtl">المؤشرات</span></button>
-            </div>
-            <MudTextField @bind-Value="_search" Placeholder="Search code or description" Immediate="true" Style="max-width:240px;" Margin="Margin.Dense"
-                          Adornment="Adornment.Start" AdornmentIcon="@Icons.Material.Filled.Search" AdornmentColor="Color.Primary" />
-            <div class="mon-chips" role="group" aria-label="Quick filters">
-                @foreach (var (key, label, ar) in Chips)
-                {
-                    <button type="button" class="mon-chip @(_chip == key ? "on" : "")" aria-pressed="@(_chip == key ? "true" : "false")" @onclick="() => _chip = key">@label <span class="trk-ar" lang="ar" dir="rtl">@ar</span></button>
-                }
-            </div>
-            <MudSpacer />
-            @if (_view == TimelineView && _data.Lines.Any(l => MayPlanLine(l)))
-            {
-                <label class="mon-switch" title="On: a click on a week cell plans or unplans that week. Off: a click opens the Plan tab of the line.">
-                    <input type="checkbox" checked="@_planMode" @onchange="e => _planMode = e.Value is true" /> Plan mode <span class="trk-ar" lang="ar" dir="rtl">وضع التخطيط</span>
-                </label>
-            }
-            <MudButton Size="Size.Small" Variant="Variant.Text" StartIcon="@Icons.Material.Filled.BookmarkBorder" OnClick="SaveViewAsync" title="Remember this lens and quick filter in this browser">Save view</MudButton>
-        </div>
     </section>
 
     <section class="pg-card">
@@ -224,6 +221,8 @@ else
                 }
                 <MudSelectItem T="string" Value="@AtRiskFilter">At risk</MudSelectItem>
             </MudSelect>
+            <MudTextField @bind-Value="_search" Placeholder="Search code or description" Immediate="true" Style="max-width:240px;"
+                          Adornment="Adornment.Start" AdornmentIcon="@Icons.Material.Filled.Search" AdornmentColor="Color.Primary" />
             <MudCheckBox T="bool" @bind-Value="_mine" Label="Only activities I follow" Color="Color.Primary" />
             <MudCheckBox T="bool" @bind-Value="_showInd" Label="Show indicators" Color="Color.Primary" />
         </div>
@@ -251,14 +250,10 @@ else
                         <MudSelectItem T="int" Value="@m.UserId">@m.Name@(m.TeamRole is { Length: > 0 } r ? $" ({r})" : "")</MudSelectItem>
                     }
                 </MudSelect>
-                @if (_data.Team.Any(m => m.UserId == CurrentUserId))
-                {
-                    <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="FollowMeAsync" Disabled="_busy">Follow for me</MudButton>
-                }
                 <MudButton Variant="Variant.Outlined" Color="Color.Primary" OnClick="() => FollowAsync(true)" Disabled="@(_busy || _bulkFollower == 0)">Follow</MudButton>
                 <MudButton Variant="Variant.Outlined" OnClick="() => FollowAsync(false)" Disabled="@(_busy || _bulkFollower == 0)">Unfollow</MudButton>
                 <MudSpacer />
-                <MudButton Variant="Variant.Text" OnClick="ClearSelection">Clear</MudButton>
+                <MudButton Variant="Variant.Text" OnClick="ClearSelection">Clear selection</MudButton>
             </div>
             @if (_data.Team.Count == 0)
             {
@@ -267,12 +262,6 @@ else
         </MudPaper>
     }
 
-    @if (_view == IndicatorsView)
-    {
-        @IndicatorsLens()
-    }
-    else
-    {
     var weeks = ActivityStatuses.QuarterWeeks(_year, _quarter);
     var thisWeek = ActivityStatuses.WeekOf(Today);
     var cols = ColumnCount(weeks.Count);
@@ -293,6 +282,10 @@ else
                 }
                 <MudButton Size="Size.Small" Variant="Variant.Text" StartIcon="@Icons.Material.Filled.UnfoldMore" OnClick="() => ExpandAll(tree)">Expand all</MudButton>
                 <MudButton Size="Size.Small" Variant="Variant.Text" StartIcon="@Icons.Material.Filled.UnfoldLess" OnClick="() => _expanded.Clear()">Collapse all</MudButton>
+                <MudButtonGroup Size="Size.Small" Variant="Variant.Outlined">
+                    <MudButton Color="@(_view == TimelineView ? Color.Primary : Color.Default)" OnClick="() => _view = TimelineView">Timeline</MudButton>
+                    <MudButton Color="@(_view == MoneyView ? Color.Primary : Color.Default)" OnClick="() => _view = MoneyView">Money and documents</MudButton>
+                </MudButtonGroup>
             </div>
         </div>
     @if (_adding)
@@ -479,8 +472,7 @@ else
                                 {
                                     var cell = ActivityStatuses.Cell(l, w, Today);
                                     var marks = Markers(l, w);
-                                    <td class="act-wk click @cell.ToString().ToLowerInvariant() @(w == weeks[0] ? "gs" : "") @(w == thisWeek ? "now" : "") @(_planMode && MayPlanLine(l) ? "plan-mode" : "")" title="@CellTitle(l, w, cell, marks)"
-                                        @onclick="() => WeekClickAsync(l, w)">
+                                    <td class="act-wk @cell.ToString().ToLowerInvariant() @(w == weeks[0] ? "gs" : "") @(w == thisWeek ? "now" : "")" title="@CellTitle(l, w, cell, marks)">
                                         @foreach (var m in marks)
                                         {
                                             <span class="act-mk @m.ToLowerInvariant()">@m</span>
@@ -675,7 +667,6 @@ else
         Markers show the documents you may open, in the week of their date.
     </MudText>
     </section>
-    }
 
     var panelLine = _panelLine is int pl ? _data.Lines.FirstOrDefault(x => x.LineKey == pl) : null;
     var fullTree = _panelNode is not null && panelLine is null ? ActivityTrackingService.BuildTree(_data.Lines) : null;
@@ -683,7 +674,7 @@ else
     var panelNode = _panelNode is { } pk && fullTree is not null ? FindNode(fullTree, pk) : null;
     if (panelLine is not null || panelNode is not null)
     {
-        <ActivityPanel Data="_data" Line="panelLine" Node="panelNode" CanEdit="_canEdit" CanNote="_canNote" UserId="CurrentUserId" StartTab="@_panelTab"
+        <ActivityPanel Data="_data" Line="panelLine" Node="panelNode" CanEdit="_canEdit" CanNote="_canNote" UserId="CurrentUserId"
                        Year="_year" Quarter="_quarter" OnChanged="() => LoadAsync()" OnClose="ClosePanel" />
     }
 }
@@ -695,7 +686,7 @@ else
     private const string NoTemplateFilter = "no-template";
     private const string NoBudgetFilter = "no-budget";
     private const string AtRiskFilter = "at-risk";
-    private const string TimelineView = "timeline", MoneyView = "money", IndicatorsView = "indicators";
+    private const string TimelineView = "timeline", MoneyView = "money";
     /// <summary>The group filter value for lines without a budget group ("" means all groups).</summary>
     private const string NoGroupFilter = "\u0001none";
 
@@ -716,6 +707,7 @@ else
     private List<string> _schemaScripts = new();
     private bool _mayEditPage;
     private bool _mainOffice;
+    private bool _showEnded;
     /// <summary>Bulk actions: Edit on the page, and the project has not ended.</summary>
     private bool _canEdit => _mayEditPage && _data is not null && !ActivityTrackingService.HasEnded(_data.Project);
     /// <summary>Templates are shared setup, like the budget: also the main office.</summary>
@@ -729,8 +721,6 @@ else
     private int _quarter = (DateTime.Today.Month - 1) / 3 + 1;
     private int? _panelLine;
     private string? _panelNode;
-    /// <summary>The tab the side panel opens on ("Plan" after a click on a week cell).</summary>
-    private string? _panelTab;
     private static DateOnly Today => DateOnly.FromDateTime(DateTime.Today);
 
     // filters
@@ -764,9 +754,6 @@ else
 
     /// <summary>A link such as /activity-tracker?project=3 opens that project straight away.</summary>
     [SupplyParameterFromQuery(Name = "project")] public int? ProjectFromQuery { get; set; }
-    /// <summary>/monitoring/workplan?line=K opens that line (the Hub links); ?lens=money or indicators opens that lens.</summary>
-    [SupplyParameterFromQuery(Name = "line")] public int? LineFromQuery { get; set; }
-    [SupplyParameterFromQuery(Name = "lens")] public string? LensFromQuery { get; set; }
 
     protected override async Task OnPageInitializedAsync()
     {
@@ -783,18 +770,13 @@ else
         _projects = _scope.Filter(all);
         _noAccess = ProjectFromQuery is int asked && all.Any(p => p.ProjectId == asked) && !_scope.Can(asked);
         if (_noAccess) return;
-        if (LensFromQuery is TimelineView or MoneyView or IndicatorsView) { _view = LensFromQuery; _lensFromAddress = true; }
         if (_projects.Any(p => p.ProjectId == ProjectFromQuery)) await OnProjectChanged(ProjectFromQuery!.Value);
         else if (_projects.Count == 1) await OnProjectChanged(_projects[0].ProjectId);
-        if (_data is not null && LineFromQuery is int line && _data.Lines.Any(l => l.LineKey == line)) { _panelLine = line; _expanded.Clear(); }
     }
 
     private async Task OnProjectChanged(int projectId)
     {
-        if (projectId != 0 && _projects.All(p => p.ProjectId != projectId)) return;   // only the projects of ProjectScope
         _projectId = projectId;
-        _chip = "";
-        _planMode = false;
         _group = _stage = _search = _statusFilter = "";
         _panelLine = null;
         _panelNode = null;
@@ -825,172 +807,12 @@ else
         finally { _loading = false; }
     }
 
-    // ------------------------------------------------------------ Workplan (monitoring redesign 2026-12-23)
-
-    private static readonly (string Key, string Label, string Ar)[] Chips =
-        [("", "All", "الكل"), ("mine", "Mine", "خاصتي"), ("delayed", "Delayed", "متأخرة"), ("risk", "At risk", "معرّضة للخطر")];
-    private string _chip = "";
-    private bool _planMode;
-    private bool _lensFromAddress;
-    private bool _viewRestored;
-
-    private bool ChipMatches(TrackerLine l) => _chip switch
-    {
-        "mine" => l.Followers.Any(f => f.UserId == CurrentUserId),
-        "delayed" => l.Status is ActivityStatus.Delayed or ActivityStatus.DelayedStart,
-        "risk" => l.AtRisk,   // an open High or Critical issue on the line, or flagged by a user
-        _ => true
-    };
-
-    private Task OnQuarterChanged((int Year, int Quarter) q)
-    {
-        _year = q.Year;
-        _quarter = q.Quarter;
-        return Task.CompletedTask;
-    }
-
-    /// <summary>The user may change the plan of the line (the same rule as the Plan tab: Edit, a follower or their supervisor).</summary>
-    private bool MayPlanLine(TrackerLine l) => _data is not null && !ActivityTrackingService.HasEnded(_data.Project) && _data.RightOn(l.LineKey) != LineRight.None;
-
-    private async Task WeekClickAsync(TrackerLine l, DateOnly week)
-    {
-        if (!_planMode || !MayPlanLine(l))
-        {
-            _panelLine = l.LineKey;
-            _panelNode = null;
-            _panelTab = "Plan";
-            return;
-        }
-        if (_busy) return;
-        _busy = true;
-        try
-        {
-            var on = !l.Plan.ContainsKey(week);
-            var weeks = on ? new List<PlanWeekInput> { new(week, null, null, null) } : new List<PlanWeekInput>();
-            var r = await Tracking.SavePlanAsync(_projectId, l.LineKey, week, week, weeks, CurrentUserId);   // the service checks the right again
-            if (!r.Ok) { Snackbar.Add(r.Error!, Severity.Error); return; }
-            Snackbar.Add(on ? $"{l.Code}: week of {week:dd MMM} planned." : $"{l.Code}: week of {week:dd MMM} taken out of the plan.", Severity.Success);
-            await LoadAsync();
-        }
-        finally { _busy = false; }
-    }
-
-    private async Task FollowMeAsync()
-    {
-        _bulkFollower = CurrentUserId;
-        await FollowAsync(true);
-    }
-
-    private async Task SaveViewAsync()
-    {
-        try
-        {
-            await JS.InvokeVoidAsync("erbMon.set", CurrentUserId, "workplan-view", $"{_view}|{_chip}");
-            Snackbar.Add("View saved: this lens and filter open next time.", Severity.Success);
-        }
-        catch (JSException) { Snackbar.Add("This browser keeps no saved views.", Severity.Warning); }
-    }
-
-    protected override async Task OnAfterRenderAsync(bool firstRender)
-    {
-        if (_viewRestored || CurrentUserId == 0) return;
-        _viewRestored = true;
-        try
-        {
-            await JS.InvokeAsync<IJSObjectReference>("import", "./js/monitoring.js");
-            var saved = await JS.InvokeAsync<string>("erbMon.get", CurrentUserId, "workplan-view");
-            if (saved.Split('|') is [var lens, var chip])
-            {
-                if (!_lensFromAddress && lens is TimelineView or MoneyView or IndicatorsView) _view = lens;
-                if (Chips.Any(c => c.Key == chip)) _chip = chip;
-                StateHasChanged();
-            }
-        }
-        catch (JSException) { }
-        catch (InvalidOperationException) { }
-    }
-
-    /// <summary>The Indicators lens: every indicator of the project (lines, groups and the whole project) with "+ Update".</summary>
-    private RenderFragment IndicatorsLens() => __builder =>
-    {
-        var list = _data!.Indicators.Where(i => string.IsNullOrWhiteSpace(_search) || i.Name.Contains(_search.Trim(), StringComparison.OrdinalIgnoreCase)
-                                                || i.PlaceCode.Contains(_search.Trim(), StringComparison.OrdinalIgnoreCase)).ToList();
-        <section class="pg-card pg-card-table">
-            <div class="pg-card-head">
-                <div class="pg-card-title">
-                    <h2>Indicators <span class="trk-ar" lang="ar" dir="rtl" style="font-size:.78em; margin-inline-start:.35em;">المؤشرات</span> <span class="pg-count">@list.Count</span></h2>
-                    <div class="pg-card-desc">The indicators of this project's lines (budget and tracked), groups and the whole project: actual (the sum of the entries) against target. Add one in the Indicators tab of a line or group.</div>
-                </div>
-            </div>
-            <div class="sheet-wrap">
-                <table class="sheet">
-                    <thead>
-                        <tr><th>Indicator <span class="trk-ar" lang="ar" dir="rtl">المؤشر</span></th><th>Line or group <span class="trk-ar" lang="ar" dir="rtl">البند أو المجموعة</span></th><th>Frequency <span class="trk-ar" lang="ar" dir="rtl">التكرار</span></th>
-                            <th class="num">Baseline</th><th class="num">Target <span class="trk-ar" lang="ar" dir="rtl">المستهدف</span></th><th class="num">Actual <span class="trk-ar" lang="ar" dir="rtl">الفعلي</span></th>
-                            <th style="min-width:180px;">Progress <span class="trk-ar" lang="ar" dir="rtl">التقدم</span></th><th>Latest</th><th></th></tr>
-                    </thead>
-                    <tbody>
-                        @foreach (var ind in list)
-                        {
-                            var formKey = $"lens-{ind.IndicatorId}";
-                            var mayUpdate = _indRights.May(ind.IndicatorId) && !ActivityTrackingService.HasEnded(_data.Project);
-                            <tr @key="formKey">
-                                <td class="txt"><b>@ind.Name</b> <span class="cap">(@ind.Unit)</span></td>
-                                <td class="txt">@(ind.Place.IsProject ? "Whole project" : ind.PlaceCode + (ind.PlaceTitle.Length > 0 ? ": " + ind.PlaceTitle : ""))</td>
-                                <td class="txt">@(ind.Frequency ?? "")</td>
-                                <td class="num">@ind.Baseline.ToString("#,##0.##")</td>
-                                <td class="num">@ind.Target.ToString("#,##0.##")</td>
-                                <td class="num"><b>@ind.Actual.ToString("#,##0.##")</b></td>
-                                <td class="txt">
-                                    <div class="d-flex align-center" style="gap:8px;">
-                                        <div class="itt-bar" role="progressbar" aria-valuenow="@ind.Percent.ToString(System.Globalization.CultureInfo.InvariantCulture)" aria-valuemin="0" aria-valuemax="100" aria-label="@ind.Name">
-                                            <div class="@(ind.Percent >= 80 ? "ok" : ind.Percent >= 40 ? "mid" : "low")" style="width:@(Math.Clamp(ind.Percent, 0m, 100m).ToString(System.Globalization.CultureInfo.InvariantCulture))%"></div>
-                                        </div>
-                                        <span class="small">@ind.Percent.ToString("0.#")%</span>
-                                    </div>
-                                </td>
-                                <td class="txt">@(ind.LatestPeriod ?? "none")</td>
-                                <td class="txt">
-                                    @if (mayUpdate && _indOpen != formKey)
-                                    {
-                                        <MudButton Size="Size.Small" Variant="Variant.Outlined" OnClick="() => OpenIndicator(formKey, ind)">+ Update</MudButton>
-                                    }
-                                </td>
-                            </tr>
-                            @if (_indOpen == formKey)
-                            {
-                                <tr @key="@($"{formKey}-form")" class="trk-ind-form">
-                                    <td class="txt" colspan="9">
-                                        <div class="d-flex align-center flex-wrap" style="gap:8px;">
-                                            <label class="cap">Period <input class="act-in" maxlength="8" value="@_indPeriod" placeholder="@IndicatorLinkService.PeriodHint(ind.Frequency)" title="@IndicatorLinkService.PeriodHint(ind.Frequency)" @onchange="ev => _indPeriod = ev.Value?.ToString() ?? string.Empty" /></label>
-                                            <label class="cap">Achieved in the period (@ind.Unit) <input type="number" min="0" step="0.01" class="act-in num" value="@(_indValue?.ToString(System.Globalization.CultureInfo.InvariantCulture))"
-                                                                                                          @onchange="ev => _indValue = decimal.TryParse(ev.Value?.ToString(), System.Globalization.NumberStyles.Number, System.Globalization.CultureInfo.InvariantCulture, out var v) ? v : null" /></label>
-                                            <input type="text" class="act-in" style="min-width:220px;" maxlength="@IndicatorLinkService.MaxNotesLength" placeholder="Notes / evidence (optional)" value="@_indNotes"
-                                                   @onchange="ev => _indNotes = ev.Value?.ToString() ?? string.Empty" aria-label="Notes" />
-                                            <MudButton Size="Size.Small" Variant="Variant.Filled" Color="Color.Primary" Disabled="_busy" OnClick="() => SaveIndicatorAsync(ind)">Save</MudButton>
-                                            <MudButton Size="Size.Small" Variant="Variant.Text" OnClick="() => _indOpen = null">Cancel</MudButton>
-                                        </div>
-                                        <div class="cap">Enter only what was achieved in this period: the entries are added together.</div>
-                                    </td>
-                                </tr>
-                            }
-                        }
-                        @if (list.Count == 0)
-                        {
-                            <tr><td class="txt" colspan="9">No indicator yet. Open a line or a group and use Add indicator in its Indicators tab.</td></tr>
-                        }
-                    </tbody>
-                </table>
-            </div>
-        </section>
-    };
     // ------------------------------------------------------------ filters
 
-    private bool Filtering => _chip.Length > 0 || _group.Length > 0 || _followedBy != 0 || _stage.Length > 0 || _statusFilter.Length > 0 || !string.IsNullOrWhiteSpace(_search) || _mine;
+    private bool Filtering => _group.Length > 0 || _followedBy != 0 || _stage.Length > 0 || _statusFilter.Length > 0 || !string.IsNullOrWhiteSpace(_search) || _mine;
 
     private bool Matches(TrackerLine l)
     {
-        if (!ChipMatches(l)) return false;
         if (_group == NoGroupFilter && l.G1.Length > 0) return false;
         if (_group.Length > 0 && _group != NoGroupFilter && !string.Equals(l.G1, _group, StringComparison.OrdinalIgnoreCase)) return false;
         if (_followedBy == -1 && l.Followers.Count > 0) return false;
@@ -1197,14 +1019,12 @@ else
 
     private void OpenLine(TrackerLine l)
     {
-        _panelTab = null;
         _panelLine = l.LineKey;
         _panelNode = null;
     }
 
     private void OpenGroup(TrackerNode n)
     {
-        _panelTab = null;
         _panelNode = n.Key;
         _panelLine = null;
     }
@@ -1223,7 +1043,7 @@ else
         return null;
     }
 
-    private int ColumnCount(int weeks) => (_canEdit ? 1 : 0) + 4 + (_view == TimelineView ? weeks : 7);   // the Indicators lens has its own table
+    private int ColumnCount(int weeks) => (_canEdit ? 1 : 0) + 4 + (_view == TimelineView ? weeks : 7);
 
     /// <summary>The markers of a week: the documents the user may open, dated in it.</summary>
     private static List<string> Markers(TrackerLine l, DateOnly week) =>

@@ -73,11 +73,6 @@ public static class PageIcons
     public static readonly PageIcon HrProjectCosts = new(Icons.Material.Filled.PriceCheck, "#2E7D32");
     public static readonly PageIcon HrReports = new(Icons.Material.Filled.Assessment, "#6A1B9A");
     public static readonly PageIcon HrSettings = new(Icons.Material.Filled.Tune, "#546E7A");
-    public static readonly PageIcon HrPayroll = new(Icons.Material.Filled.Payments, "#2E7D32");
-    public static readonly PageIcon HrPayAmounts = new(Icons.Material.Filled.PlaylistAdd, "#00838F");
-    public static readonly PageIcon HrPayrollReports = new(Icons.Material.Filled.TableChart, "#6A1B9A");
-    public static readonly PageIcon HrPayslips = new(Icons.Material.Filled.ReceiptLong, "#EF6C00");
-    public static readonly PageIcon HrPayrollSettings = new(Icons.Material.Filled.Percent, "#546E7A");
 
     // Administration
     public static readonly PageIcon Users = new(Icons.Material.Filled.People, "#1565C0");

@@ -6,11 +6,9 @@
 @inject MainOfficeRequestService Requests
 @inject SchemaStatus Schema
 
-@if (!Embedded)
-{
-    <PageTitle>Main office requests</PageTitle>
-    <PageHeading Icon="PageIcons.MainOfficeRequests" Class="mb-1">Main office requests <span class="trk-ar" lang="ar" dir="rtl">طلبات إلى المكتب الرئيسي</span></PageHeading>
-}
+<PageTitle>Main office requests</PageTitle>
+
+<PageHeading Icon="PageIcons.MainOfficeRequests" Class="mb-1">Main office requests <span class="trk-ar" lang="ar" dir="rtl">طلبات إلى المكتب الرئيسي</span></PageHeading>
 
 @if (_schemaMissing)
 {
@@ -28,7 +26,7 @@
     <MudSpacer />
     @if (_maySend)
     {
-        <MudButton Variant="Variant.Filled" Color="Color.Primary" Size="Size.Small" Href="@(ProjectId > 0 ? $"/main-office-requests/new?project={ProjectId}" : "/main-office-requests/new")">+ New request <span class="trk-ar" lang="ar" dir="rtl">طلب جديد</span></MudButton>
+        <MudButton Variant="Variant.Filled" Color="Color.Primary" Size="Size.Small" Href="/main-office-requests/new">New request</MudButton>
     }
 </div>
 
@@ -106,10 +104,6 @@ else
     private string _search = "", _status = "", _priority = "";
 
     [SupplyParameterFromQuery(Name = "tab")] public string? TabFromQuery { get; set; }
-    /// <summary>Shown as the Requests tab of Issues and requests (monitoring redesign): no page heading.</summary>
-    [Parameter] public bool Embedded { get; set; }
-    /// <summary>The project of the Monitoring bar (0 = every project); the service still decides which requests the user may see.</summary>
-    [Parameter] public int ProjectId { get; set; }
 
     protected override async Task OnPageInitializedAsync()
     {
@@ -133,7 +127,7 @@ else
         _loading = false;
     }
 
-    private IEnumerable<RequestRow> Shown() => _rows.Where(r => (ProjectId == 0 || r.Request.ProjectId == ProjectId) &&
+    private IEnumerable<RequestRow> Shown() => _rows.Where(r =>
         (_status == "*" || (_status == "" ? r.Request.Status != "Closed" : _status == "Open" ? RequestTexts.IsOpen(r.Request.Status) : r.Request.Status == _status))
         && (_priority == "" || r.Request.Priority == _priority)
         && (!_late || r.Overdue)

@@ -25,13 +25,13 @@
 @if (_d is null && _noAccess)
 {
     <ProjectAccessNote NoAccess="true" />
-    <MudLink Href="/monitoring/issues">Back to the issues</MudLink>
+    <MudLink Href="/issues">Back to the issues</MudLink>
     return;
 }
 @if (_d is null)
 {
     <MudAlert Severity="Severity.Warning">This issue does not exist, or it is not one you may open.</MudAlert>
-    <MudLink Href="/monitoring/issues">Back to the issues</MudLink>
+    <MudLink Href="/issues">Back to the issues</MudLink>
     return;
 }
 
@@ -43,7 +43,7 @@
     @if (_d.Overdue) { <span class="iss-sev critical">Overdue</span> }
     @if (i.EscalationLevel > 0) { <span class="iss-st escalated">Escalation level @i.EscalationLevel</span> }
     <MudSpacer />
-    <MudLink Href="/monitoring/issues">All issues</MudLink>
+    <MudLink Href="/issues">All issues</MudLink>
 </div>
 
 @if (_d.Ended)
@@ -61,7 +61,7 @@
         <table class="iss-fields">
             <tr><th>Type</th><td>@IssueTexts.TypeLabel(i.IssueType) <span class="cap" lang="ar" dir="rtl">@IssueTexts.TypeLabelAr(i.IssueType)</span>@(i.Likelihood is { } lk ? $" · likelihood {lk}" : "")</td></tr>
             <tr><th>Category</th><td>@IssueTexts.CategoryLabel(i.Category) <span class="cap" lang="ar" dir="rtl">@IssueTexts.CategoryLabelAr(i.Category)</span></td></tr>
-            <tr><th>Project</th><td><MudLink Href="@($"/monitoring/workplan?project={i.ProjectId}")">@_d.Project.ProjectCode - @_d.Project.ProjectName</MudLink></td></tr>
+            <tr><th>Project</th><td><MudLink Href="@($"/activity-tracker?project={i.ProjectId}")">@_d.Project.ProjectCode - @_d.Project.ProjectName</MudLink></td></tr>
             <tr><th>About</th><td>@_d.Target</td></tr>
             <tr><th>Raised</th><td>@_d.RaisedByName, @i.RaisedAt.ToString("dd MMM yyyy HH:mm")</td></tr>
             <tr><th>With</th><td>@(_d.HolderName ?? "—") <span class="cap">(accepts and assigns@(_d.EscalationOn ? ", may escalate" : ""))</span></td></tr>

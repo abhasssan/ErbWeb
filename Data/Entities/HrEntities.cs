@@ -113,40 +113,12 @@ public class TsTimesheet
     public int? DecidedById { get; set; }
     public DateTime? DecidedAt { get; set; }
     public string? RejectionComment { get; set; }
-    /// <summary>Not used since alter_42: the signed copies are in TsTimesheetFiles.</summary>
     public string? SignedFilePath { get; set; }
     public DateTime CreatedAt { get; set; }
     public DateTime? UpdatedAt { get; set; }
     public byte[] RowVersion { get; set; } = null!;
     public List<TsAllocation> Allocations { get; set; } = [];
     public List<TsDailyEntry> DailyEntries { get; set; } = [];
-}
-
-/// <summary>A paper attached to a timesheet by the supervisor (alter_42). A deleted one keeps its row.</summary>
-public class TsTimesheetFile
-{
-    public int FileId { get; set; }
-    public int TimesheetId { get; set; }
-    /// <summary>SignedTimesheet, LeaveRequest, SickLeave or Other.</summary>
-    public string FileType { get; set; } = "";
-    public string FileName { get; set; } = "";
-    public string FilePath { get; set; } = "";
-    public long SizeBytes { get; set; }
-    /// <summary>Null only for signed copies added before alter_42.</summary>
-    public int? UploadedById { get; set; }
-    public DateTime UploadedAt { get; set; }
-    public int? DeletedById { get; set; }
-    public DateTime? DeletedAt { get; set; }
-}
-
-/// <summary>A day of leave as it was when the timesheet was submitted (alter_42).</summary>
-public class TsLeaveEntry
-{
-    public int LeaveEntryId { get; set; }
-    public int TimesheetId { get; set; }
-    public string LeaveType { get; set; } = "";
-    public DateOnly EntryDate { get; set; }
-    public decimal Hours { get; set; }
 }
 
 /// <summary>A part of the month's salary, in the timesheet's salary currency.</summary>

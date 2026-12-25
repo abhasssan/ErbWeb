@@ -1,5 +1,6 @@
 using ErbWeb.Data;
 using ErbWeb.Data.Entities;
+using Microsoft.AspNetCore.Components.Forms;
 using Microsoft.EntityFrameworkCore;
 
 namespace ErbWeb.Services;
@@ -7,8 +8,7 @@ namespace ErbWeb.Services;
 // Monthly timesheets (alter_37). One per employee and month: the split of the month's salary between projects, and the hours of each day.
 //   - What no project pays goes to the company budget, so the split always adds up to the salary.
 //   - Draft and Rejected can be edited. Submitted waits for the HR supervisor. Approved can be charged to the budgets (SalaryChargeService).
-//   - The signed sheet, added by the supervisor, locks it (TimesheetService.Files.cs).
-//   - Approved leave is shown next to the projects. It counts in the day and the month, not in the percentages.
+//   - The scan of the signed sheet locks it.
 // Nothing here changes a budget.
 
 /// <summary>A project's part of the month as edited: a percent of the salary.</summary>
@@ -18,15 +18,15 @@ public sealed class SplitEdit
     public decimal Percentage { get; set; }
     /// <summary>The exact amount when it was typed as an amount; otherwise it is worked out from the percent.</summary>
     public decimal? Amount { get; set; }
+    public int? BudgetLineId { get; set; }
+    public int? SubBudgetLineId { get; set; }
 }
 
 public sealed record TimesheetRow(int UserId, string Code, string Name, string Office, int? TimesheetId, string Status, decimal Hours, bool MayDecide, bool MayEdit,
-                                  int SignedFiles, int OtherFiles);
+                                  bool HasSigned);
 
-/// <summary>A working day of approved leave with its hours.</summary>
-public sealed record LeaveDay(string Type, decimal Hours);
-
-public sealed record SplitView(int ProjectId, string Code, string Name, bool IsCompany, decimal Percentage, decimal? Amount);
+public sealed record SplitView(int ProjectId, string Code, string Name, bool IsCompany, decimal Percentage, decimal? Amount,
+                               int? BudgetLineId, int? SubBudgetLineId, string? LineLabel);
 
 public sealed class TimesheetDetail
 {
@@ -38,12 +38,9 @@ public sealed class TimesheetDetail
     public string? SupervisorName { get; init; }
     public string? DecidedBy { get; init; }
     public List<SplitView> Split { get; init; } = new();
+    public List<SalaryLineOption> LineOptions { get; init; } = new();
     public Dictionary<(int ProjectId, DateOnly Day), decimal> Hours { get; init; } = new();
-    /// <summary>The approved leave: of now while the sheet is open, and as it was submitted afterwards.</summary>
-    public Dictionary<DateOnly, LeaveDay> Leave { get; init; } = new();
-    /// <summary>Leave approved or cancelled after the sheet was submitted.</summary>
-    public List<string> LeaveChanges { get; init; } = new();
-    public List<TimesheetFileView> Files { get; init; } = new();
+    public HashSet<DateOnly> LeaveDays { get; init; } = new();
     public HashSet<DayOfWeek> Weekend { get; init; } = new();
     public HrSetting Settings { get; init; } = null!;
     public int CompanyProjectId { get; init; }
@@ -51,15 +48,15 @@ public sealed class TimesheetDetail
     public bool MayEdit { get; init; }
     public bool MayDecide { get; init; }
     public bool MayReopen { get; init; }
-    public bool MayUpload { get; init; }
-    public bool MayDeleteFiles { get; init; }
+    public bool MayUploadSigned { get; init; }
     public bool HasCharges { get; init; }
+    public List<string> Warnings { get; init; } = new();
 
     public DateOnly First => new(Sheet.Year, Sheet.Month, 1);
     public int Days => DateTime.DaysInMonth(Sheet.Year, Sheet.Month);
 }
 
-public sealed partial class TimesheetService(IDbContextFactory<ErbDbContext> factory, PageAccess pages, FileStore files)
+public sealed class TimesheetService(IDbContextFactory<ErbDbContext> factory, PageAccess pages, FileStore files, SalaryChargeService salaries)
 {
     private const string Gone = "This timesheet no longer exists.";
     private static string? Clean(string? value) => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
@@ -97,9 +94,7 @@ public sealed partial class TimesheetService(IDbContextFactory<ErbDbContext> fac
                             orderby u.FullName
                             select new { p, u }).ToListAsync();
         var sheets = await db.TsTimesheets.AsNoTracking().Where(t => t.Year == year && t.Month == month)
-            .Select(t => new { t.TimesheetId, t.UserId, t.Status, Hours = t.DailyEntries.Sum(d => (decimal?)d.Hours) ?? 0m,
-                               Signed = db.TsTimesheetFiles.Count(f => f.TimesheetId == t.TimesheetId && f.DeletedAt == null && f.FileType == Signed),
-                               Other = db.TsTimesheetFiles.Count(f => f.TimesheetId == t.TimesheetId && f.DeletedAt == null && f.FileType != Signed) }).ToDictionaryAsync(t => t.UserId);
+            .Select(t => new { t.TimesheetId, t.UserId, t.Status, t.SignedFilePath, Hours = t.DailyEntries.Sum(d => (decimal?)d.Hours) ?? 0m }).ToDictionaryAsync(t => t.UserId);
         var offices = await Offices.NamesAsync(db);
         var rows = new List<TimesheetRow>();
         foreach (var x in people.Where(x => scope.MaySee(x.p, x.u.LocationId)))
@@ -109,7 +104,7 @@ public sealed partial class TimesheetService(IDbContextFactory<ErbDbContext> fac
             rows.Add(new TimesheetRow(x.u.UserId, x.p.EmployeeCode, x.u.FullName, x.u.LocationId is int l ? offices.GetValueOrDefault(l, "") : "",
                 sheet?.TimesheetId, sheet?.Status ?? "NotStarted", sheet?.Hours ?? 0m,
                 sheet?.Status == "Submitted" && await HrRules.DecideBlockedAsync(db, scope, x.p, x.u.LocationId) is null,
-                (sheet is null || Open(sheet.Status)) && MayFill(scope, new Person(x.p, x.u)), sheet?.Signed ?? 0, sheet?.Other ?? 0));
+                (sheet is null || Open(sheet.Status)) && MayFill(scope, new Person(x.p, x.u)), sheet?.SignedFilePath is not null));
         }
         return rows;
     }
@@ -168,27 +163,40 @@ public sealed partial class TimesheetService(IDbContextFactory<ErbDbContext> fac
             var salary = await SalaryAsync(db, x.Profile, year, month);
             sheet = new TsTimesheet { UserId = employeeId, Year = year, Month = month, Status = "Draft", SalarySnapshot = salary, SalaryCurrency = x.Profile.SalaryCurrency.Trim(),
                                       SalaryExchangeRate = x.Profile.SalaryExchangeRate };
-            var previous = await db.TsTimesheets.AsNoTracking().Include(t => t.Allocations)
-                .Where(t => t.UserId == employeeId && (t.Year < year || (t.Year == year && t.Month < month))).OrderByDescending(t => t.Year).ThenByDescending(t => t.Month).FirstOrDefaultAsync();
             var running = (await GetProjectsAsync(year, month)).Select(p => p.ProjectId).ToHashSet();
-            var start = previous?.Allocations.Where(a => running.Contains(a.ProjectId)).Select(a => new SplitEdit { ProjectId = a.ProjectId, Percentage = a.Percentage }).ToList() ?? new();
+            var defaults = await DefaultRowsAsync(db, employeeId);
+            List<SplitEdit> start;
+            if (defaults.Count > 0)
+            {
+                start = defaults.Where(d => running.Contains(d.ProjectId)).ToList();
+            }
+            else
+            {
+                var previous = await db.TsTimesheets.AsNoTracking().Include(t => t.Allocations)
+                    .Where(t => t.UserId == employeeId && (t.Year < year || (t.Year == year && t.Month < month))).OrderByDescending(t => t.Year).ThenByDescending(t => t.Month).FirstOrDefaultAsync();
+                start = previous?.Allocations.Where(a => running.Contains(a.ProjectId)).Select(a => new SplitEdit { ProjectId = a.ProjectId, Percentage = a.Percentage }).ToList() ?? new();
+            }
             sheet.Allocations = Build(start, salary, company.ProjectId).Rows!;
         }
 
         var projectIds = sheet.Allocations.Select(a => a.ProjectId).Concat(sheet.DailyEntries.Select(d => d.ProjectId)).Distinct().ToList();
         var projects = await db.Projects.AsNoTracking().Where(p => projectIds.Contains(p.ProjectId)).ToDictionaryAsync(p => p.ProjectId);
         var office = x.User.LocationId;
+        var first = new DateOnly(year, month, 1);
+        var last = first.AddMonths(1).AddDays(-1);
+        var leave = await db.HrVacations.AsNoTracking().Where(v => v.UserId == employeeId && v.Status == "Approved" && v.StartDate <= last && v.EndDate >= first).ToListAsync();
         var weekend = HrRules.Weekend(settings);
-        var approvedLeave = await ApprovedLeaveAsync(db, employeeId, year, month, settings);
-        var leave = Open(sheet.Status) ? approvedLeave
-            : (await db.TsLeaveEntries.AsNoTracking().Where(l => l.TimesheetId == sheet.TimesheetId).ToListAsync()).ToDictionary(l => l.EntryDate, l => new LeaveDay(l.LeaveType, l.Hours));
+        var leaveDays = leave.SelectMany(v => Enumerable.Range(0, v.EndDate.DayNumber - v.StartDate.DayNumber + 1).Select(i => v.StartDate.AddDays(i)))
+            .Where(d => d >= first && d <= last && !weekend.Contains(d.DayOfWeek)).ToHashSet();
         var people = await db.Users.AsNoTracking().Where(u => u.UserId == x.Profile.SupervisorUserId || u.UserId == sheet.DecidedById).ToDictionaryAsync(u => u.UserId, u => u.FullName);
         var seesSalary = scope.MaySeeSalary(employeeId, office);
+        var optionProjectIds = (await GetProjectsAsync(year, month)).Select(p => p.ProjectId)
+            .Concat(sheet.Allocations.Select(a => a.ProjectId)).Where(id => id != company.ProjectId).Distinct().ToList();
+        var lineOptions = await salaries.GetLinesAsync(optionProjectIds);
+        var lineLabels = lineOptions.ToDictionary(o => (o.BudgetLineId, o.SubBudgetLineId), o => o.Label);
         var charged = sheet.TimesheetId != 0 && await db.HrSalaryCharges.AnyAsync(c => c.TimesheetId == sheet.TimesheetId && c.ReversedAt == null);
         var mayDecide = await HrRules.DecideBlockedAsync(db, scope, x.Profile, office) is null;
         var edits = scope.Rights.CanEdit(AppPages.HrTimesheets);
-        var mayDelete = edits && await DeleteBlockedAsync(db, scope, x) is null;
-        var papers = sheet.TimesheetId == 0 ? new() : (await FileViewsAsync(db, [sheet.TimesheetId], mayDelete)).Select(f => f.File).Where(f => MaySeeFile(scope, x.Profile, office, f.Type)).ToList();
 
         var detail = new TimesheetDetail
         {
@@ -198,15 +206,17 @@ public sealed partial class TimesheetService(IDbContextFactory<ErbDbContext> fac
             DecidedBy = sheet.DecidedById is int d ? people.GetValueOrDefault(d) : null,
             Split = sheet.Allocations.OrderBy(a => a.ProjectId == company.ProjectId).ThenBy(a => projects[a.ProjectId].ProjectCode)
                 .Select(a => new SplitView(a.ProjectId, projects[a.ProjectId].ProjectCode, projects[a.ProjectId].ProjectName, a.ProjectId == company.ProjectId, a.Percentage,
-                                           seesSalary ? a.Amount : null)).ToList(),
+                                           seesSalary ? a.Amount : null, a.BudgetLineId, a.SubBudgetLineId,
+                                           a.BudgetLineId is int bl ? lineLabels.GetValueOrDefault((bl, a.SubBudgetLineId)) : null)).ToList(),
+            LineOptions = lineOptions,
             Hours = sheet.DailyEntries.ToDictionary(e => (e.ProjectId, e.EntryDate), e => e.Hours),
-            Leave = leave, LeaveChanges = Open(sheet.Status) ? new() : LeaveChanges(leave, approvedLeave), Files = papers, Weekend = weekend, Settings = settings, CompanyProjectId = company.ProjectId, MaySeeSalary = seesSalary,
+            LeaveDays = leaveDays, Weekend = weekend, Settings = settings, CompanyProjectId = company.ProjectId, MaySeeSalary = seesSalary,
             MayEdit = edits && blocked is null && Open(sheet.Status) && MayFill(scope, x),
             MayDecide = edits && sheet.Status == "Submitted" && mayDecide,
-            MayReopen = edits && sheet.Status == "Approved" && mayDecide && !charged,
-            MayUpload = edits && sheet.TimesheetId != 0 && mayDecide,
-            MayDeleteFiles = mayDelete,
-            HasCharges = charged
+            MayReopen = edits && sheet.Status is "Approved" or "Locked" && edits && mayDecide && !charged,
+            MayUploadSigned = edits && sheet.Status == "Approved" && MayFill(scope, x),
+            HasCharges = charged,
+            Warnings = WeeklyProblems(sheet, settings, projects.ToDictionary(p => p.Key, p => p.Value.ProjectCode))
         };
         if (!seesSalary) sheet.SalarySnapshot = 0;
         return (detail, blocked);
@@ -248,7 +258,8 @@ public sealed partial class TimesheetService(IDbContextFactory<ErbDbContext> fac
             }
             if (percent is < 0 or > 100) return (null, "Each percent must be between 0 and 100.");
             if (percent == 0 && amount == 0) return (null, "Enter a percent for each project, or remove the project.");
-            rows.Add(new TsAllocation { ProjectId = s.ProjectId, Percentage = percent, Amount = amount });
+            rows.Add(new TsAllocation { ProjectId = s.ProjectId, Percentage = percent, Amount = amount,
+                                        BudgetLineId = s.BudgetLineId, SubBudgetLineId = s.SubBudgetLineId });
         }
         var total = rows.Sum(r => r.Percentage);
         var typedAmounts = split.Any(s => s.Amount is not null) && salary > 0;
@@ -265,46 +276,22 @@ public sealed partial class TimesheetService(IDbContextFactory<ErbDbContext> fac
         return (rows, null);
     }
 
-    /// <summary>
-    /// For each week, the hours of each project against its percent. The page warns with it while the hours are typed. It is only a
-    /// warning: what counts for submitting is the month (MonthProblems).
-    /// </summary>
-    public static List<string> WeeklyProblems(IReadOnlyDictionary<(int ProjectId, DateOnly Day), decimal> hours, IReadOnlyDictionary<int, decimal> percents,
-                                              decimal tolerancePercent, Func<int, string> code)
+    /// <summary>For each week, the hours of each project against its share of the salary. Outside the tolerance the sheet cannot be submitted.</summary>
+    private static List<string> WeeklyProblems(TsTimesheet sheet, HrSetting settings, Dictionary<int, string> codes)
     {
         var problems = new List<string>();
-        foreach (var week in hours.Where(h => h.Value != 0).GroupBy(h => ActivityStatuses.WeekOf(h.Key.Day)).OrderBy(g => g.Key))
+        foreach (var week in sheet.DailyEntries.GroupBy(e => ActivityStatuses.WeekOf(e.EntryDate)).OrderBy(g => g.Key))
         {
-            // a week that starts or ends in another month counts only its days in this one
-            var month = week.First().Key.Day;
-            var from = week.Key.Month == month.Month ? week.Key.Day : 1;
-            var to = week.Key.AddDays(6) is var end && end.Month == month.Month ? end.Day : DateTime.DaysInMonth(month.Year, month.Month);
-            foreach (var (projectId, percent, actual, expected) in Differences(week, percents, tolerancePercent))
-                problems.Add($"Week {(from == to ? $"{from}" : $"{from} to {to}")} {month.ToString("MMMM", System.Globalization.CultureInfo.InvariantCulture)}: {code(projectId)} has {actual:0.##} h, but {percent:0.##}% of the week is {expected:0.##} h.");
+            var total = week.Sum(e => e.Hours);
+            foreach (var part in sheet.Allocations)
+            {
+                var expected = total * part.Percentage / 100m;
+                var actual = week.Where(e => e.ProjectId == part.ProjectId).Sum(e => e.Hours);
+                if (Math.Abs(actual - expected) > total * settings.WeeklyTolerancePercent / 100m)
+                    problems.Add($"Week of {week.Key:yyyy-MM-dd}: {codes.GetValueOrDefault(part.ProjectId)} has {actual:0.##} h, about {expected:0.##} h expected from the split.");
+            }
         }
         return problems;
-    }
-
-    /// <summary>
-    /// The hours of the whole month of each project against its percent. Outside the tolerance the sheet cannot be submitted. Only the hours
-    /// that were entered count, so leave and holidays make the total smaller but never a difference.
-    /// </summary>
-    public static List<string> MonthProblems(IReadOnlyDictionary<(int ProjectId, DateOnly Day), decimal> hours, IReadOnlyDictionary<int, decimal> percents,
-                                             decimal tolerancePercent, Func<int, string> code) =>
-        Differences(hours, percents, tolerancePercent)
-            .Select(d => $"{code(d.ProjectId)} has {d.Actual:0.##} h this month, but {d.Percent:0.##}% of the hours is {d.Expected:0.##} h.").ToList();
-
-    private static IEnumerable<(int ProjectId, decimal Percent, decimal Actual, decimal Expected)> Differences(
-        IEnumerable<KeyValuePair<(int ProjectId, DateOnly Day), decimal>> hours, IReadOnlyDictionary<int, decimal> percents, decimal tolerancePercent)
-    {
-        var sums = hours.GroupBy(h => h.Key.ProjectId).ToDictionary(g => g.Key, g => g.Sum(h => h.Value));
-        var total = sums.Values.Sum();
-        var allowed = Math.Max(0.01m, total * tolerancePercent / 100m);   // hours have two decimals
-        foreach (var (projectId, percent) in percents)
-        {
-            var (actual, expected) = (sums.GetValueOrDefault(projectId), total * percent / 100m);
-            if (Math.Abs(actual - expected) > allowed) yield return (projectId, percent, actual, expected);
-        }
     }
 
     // ============================================================ Saving and submitting
@@ -321,6 +308,7 @@ public sealed partial class TimesheetService(IDbContextFactory<ErbDbContext> fac
         await HrRules.ApplyDuePromotionsAsync(db);
         if (await PersonAsync(db, scope, employeeId) is not { } x || !MayFill(scope, x)) return Result.Fail(HrRules.Refused);
         if (await CompanyBudgets.GetAsync(db) is not { } company) return Result.Fail("Run ngo_procurement_alter_36_company_budget.sql on the database first.");
+        var settings = await HrRules.SettingsAsync(db);
 
         var sheet = await db.TsTimesheets.Include(t => t.Allocations).Include(t => t.DailyEntries)
             .FirstOrDefaultAsync(t => t.UserId == employeeId && t.Year == year && t.Month == month);
@@ -348,6 +336,13 @@ public sealed partial class TimesheetService(IDbContextFactory<ErbDbContext> fac
         var had = sheet.Allocations.Select(a => a.ProjectId).ToHashSet();
         if (parts!.Any(p => p.ProjectId != company.ProjectId && !running.Contains(p.ProjectId) && !had.Contains(p.ProjectId)))
             return Result.Fail("A project of the split is not running in this month.");
+        foreach (var p in parts!.Where(p => p.ProjectId != company.ProjectId && p.BudgetLineId is not null))
+        {
+            if (!await db.BudgetLines.AnyAsync(b => b.BudgetLineId == p.BudgetLineId && b.ProjectId == p.ProjectId))
+                return Result.Fail("A budget line of the split belongs to another project.");
+            if (p.SubBudgetLineId is int sub && !await db.SubBudgetLines.AnyAsync(s => s.SubBudgetLineId == sub && s.BudgetLineId == p.BudgetLineId))
+                return Result.Fail("A sub-budget line of the split does not match its budget line.");
+        }
 
         // ---- the hours
         var allowed = parts!.Select(p => p.ProjectId).ToHashSet();
@@ -367,15 +362,14 @@ public sealed partial class TimesheetService(IDbContextFactory<ErbDbContext> fac
         var chosen = sheet.Allocations.Where(a => a.BudgetLineId != null).GroupBy(a => a.ProjectId).ToDictionary(g => g.Key, g => (g.First().BudgetLineId, g.First().SubBudgetLineId));
         db.TsAllocations.RemoveRange(sheet.Allocations.ToList());
         db.TsDailyEntries.RemoveRange(sheet.DailyEntries.ToList());
-        if (sheet.TimesheetId != 0) await db.TsLeaveEntries.Where(l => l.TimesheetId == sheet.TimesheetId).ExecuteDeleteAsync();   // of an earlier submission
         sheet.UpdatedAt = DateTime.Now;
         var saved = await db.TrySaveAsync();
         if (!saved.Ok) return saved;
         if (chosen.Count == 0) chosen = await LastLinesAsync(db, employeeId, sheet.TimesheetId);
         foreach (var part in parts!)
         {
-            if (part.ProjectId == company.ProjectId) part.BudgetLineId = company.SalaryBudgetLineId;
-            else if (chosen.TryGetValue(part.ProjectId, out var line)) (part.BudgetLineId, part.SubBudgetLineId) = line;
+            if (part.ProjectId == company.ProjectId) { part.BudgetLineId = company.SalaryBudgetLineId; part.SubBudgetLineId = null; }
+            else if (part.BudgetLineId is null && chosen.TryGetValue(part.ProjectId, out var line)) (part.BudgetLineId, part.SubBudgetLineId) = line;
             part.TimesheetId = sheet.TimesheetId;
         }
         foreach (var e in entries) e.TimesheetId = sheet.TimesheetId;
@@ -384,15 +378,10 @@ public sealed partial class TimesheetService(IDbContextFactory<ErbDbContext> fac
 
         if (submit)
         {
-            var settings = await HrRules.SettingsAsync(db);
-            var leave = await ApprovedLeaveAsync(db, employeeId, year, month, settings);
-            if (entries.Count == 0 && leave.Count == 0) return Result.Fail("Enter the hours before you submit.");   // a whole month of leave has no project hours
-            db.TsLeaveEntries.AddRange(leave.Select(l => new TsLeaveEntry { TimesheetId = sheet.TimesheetId, LeaveType = l.Value.Type, EntryDate = l.Key, Hours = l.Value.Hours }));
+            if (entries.Count == 0) return Result.Fail("Enter the hours before you submit.");
             var codes = await db.Projects.AsNoTracking().Where(p => allowed.Contains(p.ProjectId)).ToDictionaryAsync(p => p.ProjectId, p => p.ProjectCode);
-            var problems = MonthProblems(entries.ToDictionary(e => (e.ProjectId, e.EntryDate), e => e.Hours), parts.ToDictionary(p => p.ProjectId, p => p.Percentage),
-                                         settings.WeeklyTolerancePercent, id => codes.GetValueOrDefault(id, ""));
-            if (problems.Count > 0)
-                return Result.Fail($"Not submitted: the hours of the month differ from the project percentages by more than {settings.WeeklyTolerancePercent:0.##}%. {string.Join(" ", problems.Take(2))}{(problems.Count > 2 ? $" There are {problems.Count - 2} more differences." : "")}");
+            var problems = WeeklyProblems(new TsTimesheet { Allocations = parts, DailyEntries = entries }, settings, codes);
+            if (problems.Count > 0) return Result.Fail($"{problems[0]} Adjust the hours or the split before submitting{(problems.Count > 1 ? $" ({problems.Count} such differences)" : "")}.");
             (sheet.Status, sheet.SubmittedAt, sheet.DecidedById, sheet.DecidedAt, sheet.RejectionComment) = ("Submitted", DateTime.Now, null, null, null);
         }
         saved = await db.TrySaveAsync();
@@ -461,22 +450,170 @@ public sealed partial class TimesheetService(IDbContextFactory<ErbDbContext> fac
         return null;
     }
 
-    /// <summary>Gives an approved timesheet back for correction. Not while its salary is charged to a budget. A locked one is unlocked first, by deleting its signed timesheets.</summary>
+    /// <summary>Gives an approved or locked timesheet back for correction. Not while its salary is charged to a budget.</summary>
     public async Task<Result> ReopenAsync(int timesheetId, string? reason, int userId)
     {
         if (await pages.EditBlockedAsync(userId, AppPages.HrTimesheets) is { } denied) return denied;
         if (string.IsNullOrWhiteSpace(reason)) return Result.Fail("Write why the timesheet is reopened.");
         if (reason.Trim().Length > 480) return Result.Fail("The reason is too long.");
         await using var db = await factory.CreateDbContextAsync();
+        await using var tx = await db.Database.BeginTransactionAsync();
         var (sheet, x, scope) = await OpenAsync(db, timesheetId, userId);
         if (sheet is null || x is null) return Result.Fail(Gone);
         if (await HrRules.DecideBlockedAsync(db, scope, x.Profile, x.User.LocationId) is { } blocked) return Result.Fail(blocked);
-        if (sheet.Status == "Locked") return Result.Fail("This timesheet is locked. Delete its signed timesheets first.");
-        if (sheet.Status != "Approved") return Result.Fail("Only an approved timesheet can be reopened.");
+        if (sheet.Status is not ("Approved" or "Locked")) return Result.Fail("Only an approved timesheet can be reopened.");
         if (await db.HrSalaryCharges.AnyAsync(c => c.TimesheetId == timesheetId && c.ReversedAt == null))
             return Result.Fail("This salary is charged to a budget. Reverse the charge first (Project salary costs).");
-        (sheet.Status, sheet.DecidedById, sheet.DecidedAt, sheet.RejectionComment) = ("Rejected", userId, DateTime.Now, "Reopened: " + reason.Trim());
+        var file = sheet.SignedFilePath;
+        (sheet.Status, sheet.DecidedById, sheet.DecidedAt, sheet.RejectionComment, sheet.SignedFilePath) = ("Rejected", userId, DateTime.Now, "Reopened: " + reason.Trim(), null);
         sheet.UpdatedAt = DateTime.Now;
-        return await db.TrySaveAsync();
+        var saved = await db.TrySaveAsync();
+        if (!saved.Ok) return saved;
+        await tx.CommitAsync();
+        if (file is not null) await files.DeleteAsync(file);
+        return saved;
     }
+
+    // ============================================================ The signed copy
+
+    public async Task<Result> UploadSignedAsync(int timesheetId, IBrowserFile file, int userId)
+    {
+        if (await pages.EditBlockedAsync(userId, AppPages.HrTimesheets) is { } denied) return denied;
+        await using var db = await factory.CreateDbContextAsync();
+        var (sheet, x, scope) = await OpenAsync(db, timesheetId, userId);
+        if (sheet is null || x is null) return Result.Fail(Gone);
+        if (!MayFill(scope, x)) return Result.Fail(HrRules.Refused);
+        if (sheet.Status != "Approved") return Result.Fail("The signed copy is added to an approved timesheet.");
+        var (result, path) = await files.SaveAsync($"hr/{sheet.UserId}/timesheets", file);
+        if (!result.Ok) return result;
+        (sheet.SignedFilePath, sheet.Status, sheet.UpdatedAt) = (path, "Locked", DateTime.Now);
+        var saved = await db.TrySaveAsync();
+        if (!saved.Ok) await files.DeleteAsync(path!);
+        return saved;
+    }
+
+    /// <summary>The path of the signed copy when the user may see the timesheet, or null. The scan can show the salary, so that tick counts too.</summary>
+    public async Task<string?> SignedPathAsync(int timesheetId, int userId)
+    {
+        await using var db = await factory.CreateDbContextAsync();
+        var (sheet, x, scope) = await OpenAsync(db, timesheetId, userId);
+        return x is not null && scope.MaySeeSalary(x.User.UserId, x.User.LocationId) ? sheet!.SignedFilePath : null;
+    }
+
+    // ============================================================ HR payroll defaults (alter_41)
+
+    public sealed record DefaultEmployee(int UserId, string Code, string Name, string Office);
+
+    private static bool IsMissingTable(Microsoft.Data.SqlClient.SqlException ex) => ex.Number == 208;
+    private const string RunDefaults = "Run ngo_procurement_alter_41_hr_salary_defaults.sql on the database first.";
+
+    private static async Task<List<SplitEdit>> DefaultRowsAsync(ErbDbContext db, int employeeId)
+    {
+        try
+        {
+            return await db.HrSalaryDefaults.AsNoTracking().Where(d => d.UserId == employeeId)
+                .OrderBy(d => d.ProjectId)
+                .Select(d => new SplitEdit { ProjectId = d.ProjectId, Percentage = d.Percentage, Amount = d.Amount,
+                                             BudgetLineId = d.BudgetLineId, SubBudgetLineId = d.SubBudgetLineId })
+                .ToListAsync();
+        }
+        catch (Microsoft.Data.SqlClient.SqlException ex) when (IsMissingTable(ex)) { return new(); }
+    }
+
+    /// <summary>The employees whose defaults this HR user may edit.</summary>
+    public async Task<List<DefaultEmployee>> GetDefaultEmployeesAsync(int userId)
+    {
+        await using var db = await factory.CreateDbContextAsync();
+        var scope = await HrRules.ScopeAsync(db, pages, userId);
+        if (!scope.EditsEmployees || !scope.SeesSalaries) return new();
+        var offices = await Offices.NamesAsync(db);
+        var rows = await (from p in db.HrEmployeeProfiles.AsNoTracking()
+                          join u in db.Users.AsNoTracking() on p.UserId equals u.UserId
+                          orderby u.FullName
+                          select new { p, u }).ToListAsync();
+        return rows.Where(x => scope.MayManage(x.u.LocationId))
+                   .Select(x => new DefaultEmployee(x.u.UserId, x.p.EmployeeCode, x.u.FullName,
+                       x.u.LocationId is int l ? offices.GetValueOrDefault(l, "") : "")).ToList();
+    }
+
+    public async Task<List<Project>> GetDefaultProjectsAsync()
+    {
+        await using var db = await factory.CreateDbContextAsync();
+        var company = await CompanyBudgets.GetAsync(db);
+        return await db.Projects.AsNoTracking()
+            .Where(p => company == null || p.ProjectId != company.ProjectId)
+            .OrderBy(p => p.ProjectCode).ToListAsync();
+    }
+
+    /// <summary>The saved defaults of one employee, with the budget-line options and projects for the page.</summary>
+    public async Task<(List<SplitEdit> Rows, List<SalaryLineOption> Lines, List<Project> Projects, string? Error)> GetDefaultsAsync(int employeeId, int userId)
+    {
+        await using var db = await factory.CreateDbContextAsync();
+        var scope = await HrRules.ScopeAsync(db, pages, userId);
+        if (!scope.EditsEmployees) return (new(), new(), new(), "Your role may only view employees. An administrator can give it Edit on Employees.");
+        if (!scope.SeesSalaries) return (new(), new(), new(), "This needs the tick \"See salaries\" on the Roles page.");
+        if (await PersonAsync(db, scope, employeeId) is not { } x || !scope.MayManage(x.User.LocationId)) return (new(), new(), new(), HrRules.Refused);
+        var projects = await GetDefaultProjectsAsync();
+        var lines = await salaries.GetLinesAsync(projects.Select(p => p.ProjectId).ToList());
+        try
+        {
+            var rows = await db.HrSalaryDefaults.AsNoTracking().Where(d => d.UserId == employeeId).OrderBy(d => d.ProjectId)
+                .Select(d => new SplitEdit { ProjectId = d.ProjectId, Percentage = d.Percentage, Amount = d.Amount,
+                                             BudgetLineId = d.BudgetLineId, SubBudgetLineId = d.SubBudgetLineId }).ToListAsync();
+            return (rows, lines, projects, null);
+        }
+        catch (Microsoft.Data.SqlClient.SqlException ex) when (IsMissingTable(ex)) { return (new(), lines, projects, RunDefaults); }
+    }
+
+    /// <summary>Saves the default split of one employee: one part per project, the company budget takes the rest.</summary>
+    public async Task<Result> SaveDefaultsAsync(int employeeId, List<SplitEdit> rows, int userId)
+    {
+        if (await pages.EditBlockedAsync(userId, AppPages.HrEmployees) is { } denied) return denied;
+        await using var db = await factory.CreateDbContextAsync();
+        await using var tx = await db.Database.BeginTransactionAsync();
+        var scope = await HrRules.ScopeAsync(db, pages, userId);
+        if (!scope.EditsEmployees) return Result.Fail("Your role may only view employees.");
+        if (!scope.SeesSalaries) return Result.Fail("This needs the tick \"See salaries\" on the Roles page.");
+        if (await PersonAsync(db, scope, employeeId) is not { } x || !scope.MayManage(x.User.LocationId)) return Result.Fail(HrRules.Refused);
+        var company = await CompanyBudgets.GetAsync(db);
+
+        var seen = new HashSet<int>();
+        foreach (var s in rows)
+        {
+            if (s.ProjectId <= 0) return Result.Fail("Choose the project of each part.");
+            if (company is not null && s.ProjectId == company.ProjectId) continue;
+            if (!seen.Add(s.ProjectId)) return Result.Fail("A project is in the defaults twice.");
+            var percent = Math.Round(s.Percentage, 2);
+            if (percent is < 0 or > 100) return Result.Fail("Each percent must be between 0 and 100.");
+            if (s.Amount is decimal a && a < 0) return Result.Fail("An amount cannot be negative.");
+            if (percent == 0 && (s.Amount ?? 0) == 0) return Result.Fail("Enter a percent or an amount for each project, or remove the project.");
+            if (s.BudgetLineId is int line)
+            {
+                if (!await db.BudgetLines.AnyAsync(b => b.BudgetLineId == line && b.ProjectId == s.ProjectId))
+                    return Result.Fail("A budget line belongs to another project.");
+                if (s.SubBudgetLineId is int sub && !await db.SubBudgetLines.AnyAsync(sb => sb.SubBudgetLineId == sub && sb.BudgetLineId == line))
+                    return Result.Fail("A sub-budget line does not match its budget line.");
+            }
+        }
+        if (seen.Count > 0 && rows.Where(r => company == null || r.ProjectId != company.ProjectId).Sum(r => Math.Round(r.Percentage, 2)) > 100)
+            return Result.Fail("The defaults add up to more than 100%.");
+
+        try
+        {
+            var old = await db.HrSalaryDefaults.Where(d => d.UserId == employeeId).ToListAsync();
+            db.HrSalaryDefaults.RemoveRange(old);
+            foreach (var s in rows.Where(r => r.ProjectId > 0 && (company == null || r.ProjectId != company.ProjectId)))
+                db.HrSalaryDefaults.Add(new HrSalaryDefault
+                {
+                    UserId = employeeId, ProjectId = s.ProjectId, BudgetLineId = s.BudgetLineId, SubBudgetLineId = s.SubBudgetLineId,
+                    Percentage = Math.Round(s.Percentage, 2), Amount = s.Amount is decimal a ? Math.Round(a, 2) : null,
+                    UpdatedById = userId, UpdatedAt = DateTime.Now
+                });
+            var saved = await db.TrySaveAsync();
+            if (saved.Ok) await tx.CommitAsync();
+            return saved;
+        }
+        catch (Microsoft.Data.SqlClient.SqlException ex) when (IsMissingTable(ex)) { return Result.Fail(RunDefaults); }
+    }
+
 }

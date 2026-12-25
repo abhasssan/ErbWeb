@@ -16,8 +16,8 @@
    alter_15 (ITT) and the budget transactions report are not included: run alter_15, alter_20 and alter_21 after this script
    (alter_21 only adds its report view on a new database), then alter_32 (after alter_15), then alter_35 (tracked lines: lines of the
    tracker without a budget line, and indicators on lines and groups; it changes the tracking tables of this script and the indicator
-   tables of alter_15, so it runs after both). Then run alter_36 (company budget), alter_37 (HR module), alter_38 (HR page ticks)
-   and alter_41 (payroll), in this order. Do NOT run any other alter script after it (not alter_33, alter_34, alter_39 or alter_40).
+   tables of alter_15, so it runs after both). Then run alter_36 (company budget), alter_37 (HR module) and alter_38 (HR page ticks), in
+   this order. Do NOT run any other alter script after it (not alter_33, alter_34, alter_39 or alter_40).
 
    HOW TO RUN
      In SQL Server Management Studio: open the file and press Execute, once.

@@ -62,13 +62,6 @@ public sealed class FileStore
     /// <summary>Checks the file and saves it under the folder. Returns the relative path to store in the database.</summary>
     public async Task<(Result Result, string? Path)> SaveAsync(string folder, IBrowserFile file, CancellationToken ct = default)
     {
-        var (result, bytes) = await ReadAsync(file, ct);
-        return result.Ok ? await WriteAsync(folder, Path.GetExtension(file.Name).ToLowerInvariant(), bytes!, ct) : (result, null);
-    }
-
-    /// <summary>Reads an uploaded file and checks its type, size and content. Nothing is saved.</summary>
-    public async Task<(Result Result, byte[]? Bytes)> ReadAsync(IBrowserFile file, CancellationToken ct = default)
-    {
         var extension = Path.GetExtension(file.Name).ToLowerInvariant();
         if (!ContentTypes.ContainsKey(extension))
             return (Result.Fail("Only JPG, PNG, WEBP, GIF and PDF files are allowed."), null);
@@ -92,7 +85,7 @@ public sealed class FileStore
         if (!MatchesExtension(extension, bytes))
             return (Result.Fail($"\"{file.Name}\" is not a real {extension.TrimStart('.').ToUpperInvariant()} file."), null);
 
-        return (Result.Success(), bytes);
+        return await WriteAsync(folder, extension, bytes, ct);
     }
 
     /// <summary>Saves bytes already checked by the caller (voice notes, alter_32) under the folder with a new name.</summary>

@@ -1,4 +1,3 @@
-@page "/monitoring"
 @page "/activity-dashboard"
 @attribute [Authorize(Policy = AppPages.View + AppPages.ActivityDashboard)]
 @inherits ErbPageBase
@@ -6,38 +5,56 @@
 @inject MasterDataService Data
 @inject SchemaStatus Schema
 @inject IssueService Issues
-@inject ActivityReportService Reports
 @inject ProjectScope Scope
 @inject ISnackbar Snackbar
-@inject NavigationManager Nav
 
-<PageTitle>Monitoring hub</PageTitle>
+<PageTitle>Activity dashboard</PageTitle>
 
-@* Monitoring redesign (2026-12-23): the Hub replaces the Activity dashboard (/activity-dashboard still opens it). One project and quarter
-   for every Monitoring page (MonitoringBar), four tiles, the pace of the quarter, the lines by status, what needs attention, then the
-   dashboard cards (team, outputs, indicators, out of plan, reports). Reporting only: nothing here changes the accounts, the budget or a document. *@
+@* Layout: one card per area (title bar, summary, team, outputs, indicators, out of plan, reports), see "page cards" in app.css. *@
 <section class="pg-card pg-titlebar">
     <div class="pg-card-head">
         <div class="pg-card-title">
-            <PageHeading Icon="PageIcons.ActivityDashboard" Class="mb-0">Monitoring hub <span class="trk-ar" lang="ar" dir="rtl" style="font-size:.78em; margin-inline-start:.35em;">لوحة المتابعة</span></PageHeading>
+            <PageHeading Icon="PageIcons.ActivityDashboard" Class="mb-0">Activity dashboard <span class="trk-ar" lang="ar" dir="rtl" style="font-size:.78em; margin-inline-start:.35em;">لوحة متابعة الأنشطة</span></PageHeading>
             <div class="pg-card-desc">
-                A project at a glance for a quarter: money used against the plan, delivery, issues, reports and what needs attention.
-                Reporting only: nothing here changes the accounts, the budget or a document. <span class="trk-ar" lang="ar" dir="rtl" style="font-size:.78em; margin-inline-start:.35em;">عرض تقريري فقط: لا يغيّر هذا العرض الحسابات أو الميزانية أو أي مستند.</span>
+                A project at a glance for a quarter: money used against the plan, the status of its activities, issues, progress reports and
+                each team member's work. Reporting only: nothing here changes the accounts, the budget or a document. <span class="trk-ar" lang="ar" dir="rtl" style="font-size:.78em; margin-inline-start:.35em;">عرض تقريري فقط: لا يغيّر هذا العرض الحسابات أو الميزانية أو أي مستند.</span>
             </div>
         </div>
         @if (_d is not null && !_schemaMissing)
         {
-            <div class="pg-card-actions mon-actions">
-                <MudButton Variant="Variant.Filled" Color="Color.Primary" Size="Size.Small" Href="@($"/monitoring/workplan?project={_projectId}")">Open workplan <span class="trk-ar" lang="ar" dir="rtl">فتح خطة العمل</span></MudButton>
-                <MudButton Variant="Variant.Outlined" Color="Color.Primary" Size="Size.Small" Href="@($"/issues/new?project={_projectId}")">Raise an issue <span class="trk-ar" lang="ar" dir="rtl">رفع مشكلة</span></MudButton>
-                <MudButton Variant="Variant.Outlined" Color="Color.Primary" Size="Size.Small" Href="@($"/monitoring/reports?project={_projectId}&tab=new")">Write my report <span class="trk-ar" lang="ar" dir="rtl">كتابة تقريري</span></MudButton>
+            <div class="pg-card-actions">
+                <MudLink Href="@($"/activity-tracker?project={_projectId}")">Open the tracker <span class="trk-ar" lang="ar" dir="rtl" style="font-size:.78em; margin-inline-start:.35em;">فتح متتبع الأنشطة</span></MudLink>
+                <MudLink Href="@($"/activity-snapshots?project={_projectId}")">Monthly snapshots <span class="trk-ar" lang="ar" dir="rtl" style="font-size:.78em; margin-inline-start:.35em;">الملخصات الشهرية</span></MudLink>
             </div>
         }
     </div>
     @if (!_schemaMissing)
     {
-        <MonitoringBar Page="hub" Projects="_projects" ProjectId="_projectId" ProjectIdChanged="OnProjectChanged" FromAddress="@(ProjectFromQuery is not null)"
-                       ShowQuarter="true" Year="_year" Quarter="_quarter" QuarterChanged="OnQuarterChanged" />
+        <div class="d-flex align-center flex-wrap" style="gap:12px;">
+            @* the projects the user may see (ProjectScope, alter_34); with only one, it opens and the picker is hidden *@
+            @if (_projects.Count > 1)
+            {
+                <MudSelect T="int" Value="_projectId" ValueChanged="OnProjectChanged" Label="Project" Style="min-width:260px; max-width:420px;">
+                    <MudSelectItem T="int" Value="0">Choose a project</MudSelectItem>
+                    @foreach (var p in _projects.Where(p => _showEnded || !ActivityTrackingService.HasEnded(p) || p.ProjectId == _projectId))
+                    {
+                        <MudSelectItem T="int" Value="@p.ProjectId">@p.ProjectCode - @p.ProjectName@(ActivityTrackingService.HasEnded(p) ? " (ended)" : "")</MudSelectItem>
+                    }
+                </MudSelect>
+                <MudCheckBox T="bool" @bind-Value="_showEnded" Label="Show ended projects" Color="Color.Primary" />
+            }
+            else if (_projects.Count == 1)
+            {
+                <b>@_projects[0].ProjectCode - @_projects[0].ProjectName@(ActivityTrackingService.HasEnded(_projects[0]) ? " (ended)" : "")</b>
+            }
+            <MudSpacer />
+            <div class="pg-quarter">
+                <MudIconButton Icon="@Icons.Material.Filled.ChevronLeft" Size="Size.Small" OnClick="() => MoveQuarter(-1)" aria-label="Previous quarter" />
+                <b>Q@_quarter @_year</b>
+                <MudIconButton Icon="@Icons.Material.Filled.ChevronRight" Size="Size.Small" OnClick="() => MoveQuarter(1)" aria-label="Next quarter" />
+                <MudButton Size="Size.Small" Variant="Variant.Text" OnClick="ThisQuarter">This quarter <span class="trk-ar" lang="ar" dir="rtl" style="font-size:.78em; margin-inline-start:.35em;">هذا الربع</span></MudButton>
+            </div>
+        </div>
     }
 </section>
 
@@ -60,156 +77,135 @@ else if (_scope.NoTeam || _noAccess)
 }
 else if (_d is null)
 {
-    <MudAlert Severity="Severity.Info">Choose a project above. <span class="trk-ar" lang="ar" dir="rtl" style="font-size:.78em; margin-inline-start:.35em;">اختر مشروعاً من الأعلى.</span></MudAlert>
+    <MudAlert Severity="Severity.Info">Choose a project above. <span class="trk-ar" lang="ar" dir="rtl" style="font-size:.78em; margin-inline-start:.35em;">اختر مشروعاً من الأعلى.</span><span lang="ar" dir="rtl" style="display:block;">اختر مشروعاً من القائمة أعلاه.</span></MudAlert>
 }
 else
 {
     var tree = _d.Tree;
-    <div class="mon-tiles">
-        <div class="mon-tile">
-            <div class="cap">Budget used <span class="trk-ar" lang="ar" dir="rtl">الميزانية المستخدمة</span></div>
-            @foreach (var (cur, m) in _d.Money.Where(x => x.Value.Approved != 0 || x.Value.Used != 0).OrderBy(t => t.Key))
-            {
-                <div class="big">@Pct0(m.Burn) <span class="sub">@cur @m.Used.ToString("N0") of @m.Approved.ToString("N0")</span></div>
-                <BurnBar Burn="m.Burn" Plan="m.Plan" />
-                <div class="cap">Committed + spent of approved · against plan @Pct0(m.Plan)</div>
-            }
-            @if (!_d.Money.Any(x => x.Value.Approved != 0 || x.Value.Used != 0)) { <div class="big">0%</div><div class="cap">No budget lines.</div> }
-        </div>
-        <div class="mon-tile">
-            <div class="cap">Delivery % <span class="trk-ar" lang="ar" dir="rtl">نسبة الإنجاز</span></div>
-            @if (tree.DonePercent is decimal done)
-            {
-                <div class="big">@done.ToString("0")%</div>
-                <DoneBar Percent="done" Unreviewed="tree.DoneUnreviewed" Wide="true" />
-                <div class="cap">@(tree.DoneFromNonBudget ? "Plain average of the lines (no budget lines)" : "Weighted by budget over the budget lines") · @tree.Measured of @tree.DoneBase give a %</div>
-            }
-            else
-            {
-                <div class="big">–</div>
-                <div class="cap">No line gives a % done yet.</div>
-            }
-            @if (tree.NonBudget > 0 && !tree.DoneFromNonBudget)
-            {
-                <div class="cap" title="Lines without a budget line are not averaged into the budget-weighted %">@tree.NonBudgetText</div>
-            }
-        </div>
-        <div class="mon-tile">
-            <div class="cap">Open issues <span class="trk-ar" lang="ar" dir="rtl">المشكلات المفتوحة</span></div>
-            <div class="big"><a class="act-link" href="/monitoring/issues?project=@_projectId">@_d.Data.Issues.Count</a></div>
-            <div class="trk-stage-list">
-                <span class="iss-sev critical">@_d.Data.Issues.Count(i => i.Overdue) overdue</span>
-                <a class="mon-chip warn" href="/monitoring/issues?project=@_projectId&mine=true">@_waitingIssues waiting for you</a>
-            </div>
-        </div>
-        <div class="mon-tile">
-            <div class="cap">Reports to review <span class="trk-ar" lang="ar" dir="rtl">تقارير للمراجعة</span></div>
-            <div class="big"><a class="act-link" href="/monitoring/reports?project=@_projectId&tab=review">@_toReview</a></div>
-            <div class="cap">@_missingNow team member@(_missingNow == 1 ? "" : "s") missing this @(_d.ReportPeriod == "Month" ? "month" : "week")</div>
-        </div>
-    </div>
-
-    <div class="mon-two">
-        <section class="pg-card">
-            <div class="pg-card-head">
-                <div class="pg-card-title">
-                    <h2>Pace of the quarter <span class="trk-ar" lang="ar" dir="rtl" style="font-size:.78em; margin-inline-start:.35em;">وتيرة الربع</span></h2>
-                    <div class="pg-card-desc">Planned weeks of all lines added up through Q@_quarter @_year, against the weeks done.</div>
-                </div>
-            </div>
-            @PaceChart(_d.Data.Lines)
-        </section>
-        <section class="pg-card">
-            <div class="pg-card-head">
-                <div class="pg-card-title">
-                    <h2>Lines by status <span class="trk-ar" lang="ar" dir="rtl" style="font-size:.78em; margin-inline-start:.35em;">البنود حسب الحالة</span></h2>
-                    <div class="pg-card-desc">@StatusTileText(tree)</div>
-                </div>
-            </div>
-            <div class="act-share dash mon-statusbar">
-                @foreach (var (s, share) in tree.StatusShare.OrderBy(x => x.Key))
-                {
-                    <div class="@ActivityStatuses.Css(s)" style="width:@Pct(share)" title="@ActivityStatuses.Label(s): @share.ToString("P0")"></div>
-                }
-            </div>
-            <div class="trk-stage-list mt-2">
-                @foreach (var s in ActivityStatuses.All.Where(s => tree.Statuses.ContainsKey(s)))
-                {
-                    <span class="@ActivityStatuses.Css(s)" title="@ActivityStatuses.LabelAr(s)">@ActivityStatuses.Label(s): @tree.Statuses[s]@(tree.StatusShare.TryGetValue(s, out var sh) ? $" · {sh:P0}" : "")</span>
-                }
-                @if (_d.Data.Lines.Count(l => l.AtRisk) is var risky and > 0)
-                {
-                    <span class="act-risk">@risky at risk</span>
-                }
-            </div>
-        </section>
-    </div>
-
-    @* Needs attention: delayed lines, overdue issues (a project manager can give one to another team member, alter_39) and team members
-       with no report for this period. "Ask the project manager" is on the issue page that Open shows. *@
-    var delayed = _d.Data.Lines.Where(l => l.Status is ActivityStatus.Delayed or ActivityStatus.DelayedStart).ToList();
-    var missingMembers = MissingNow();
     <section class="pg-card">
         <div class="pg-card-head">
             <div class="pg-card-title">
-                <h2>Needs attention <span class="trk-ar" lang="ar" dir="rtl" style="font-size:.78em; margin-inline-start:.35em;">بحاجة إلى متابعة</span> <span class="pg-count @(delayed.Count + _overdue.Count + missingMembers.Count > 0 ? "warn" : "")">@(delayed.Count + _overdue.Count + missingMembers.Count)</span></h2>
-                <div class="pg-card-desc">
-                    @(_escalationOn ? "Overdue issues move one level up the project team by escalation." : "Escalation is off: an overdue issue stays with the person who holds it, who gets a daily reminder." + (_mayReassign ? " You can give one to another team member." : ""))
+                <h2>Summary <span class="trk-ar" lang="ar" dir="rtl" style="font-size:.78em; margin-inline-start:.35em;">الملخص</span> <span class="pg-count">@tree.LineCount line@(tree.LineCount == 1 ? "" : "s")</span></h2>
+                <div class="pg-card-desc">Money used against the plan to @_d.AsOf.ToString("dd MMM yyyy"), the status of the lines and the open issues. <span class="trk-ar" lang="ar" dir="rtl" style="font-size:.78em; margin-inline-start:.35em;">وحالة البنود والمشكلات المفتوحة.</span></div>
+            </div>
+        </div>
+        <div class="trk-tiles">
+            <div class="trk-tile">
+                <div class="cap">Approved <span class="trk-ar" lang="ar" dir="rtl" style="font-size:.78em; margin-inline-start:.35em;">المعتمد</span></div>
+                @foreach (var (cur, m) in _d.Money.OrderBy(t => t.Key))
+                {
+                    <div class="big">@cur @m.Approved.ToString("N2")</div>
+                }
+                @if (_d.Money.Count == 0)
+                {
+                    <div class="big">0.00</div>
+                }
+            </div>
+            <div class="trk-tile">
+                <div class="cap">Committed + spent, against the plan to @_d.AsOf.ToString("dd MMM")</div>
+                @foreach (var (cur, m) in _d.Money.OrderBy(t => t.Key))
+                {
+                    <div class="big">@cur @m.Used.ToString("N2") <span class="pct">@Pct0(m.Burn) used · plan @Pct0(m.Plan)</span></div>
+                    <BurnBar Burn="m.Burn" Plan="m.Plan" />
+                }
+            </div>
+            <div class="trk-tile">
+                <div class="cap">% done <span class="trk-ar" lang="ar" dir="rtl" style="font-size:.78em; margin-inline-start:.35em;">نسبة الإنجاز</span> (@tree.DoneHow)</div>
+                @if (tree.DonePercent is decimal done)
+                {
+                    <DoneBar Percent="done" Unreviewed="tree.DoneUnreviewed" Wide="true" />
+                    <div class="cap">@tree.Measured of @tree.DoneBase @(tree.DoneFromNonBudget ? "" : "budget ")line@(tree.DoneBase == 1 ? "" : "s") give a %. Money used is a separate figure.</div>
+                }
+                else
+                {
+                    <div class="cap">No line gives a % done yet. <span class="trk-ar" lang="ar" dir="rtl" style="font-size:.78em; margin-inline-start:.35em;">لا توجد بنود تحدد نسبة الإنجاز حتى الآن.</span></div>
+                }
+                @if (tree.NonBudget > 0 && !tree.DoneFromNonBudget)
+                {
+                    <div class="cap" title="Lines without a budget line are not averaged into the budget-weighted %">Apart: @tree.NonBudgetText</div>
+                }
+            </div>
+            <div class="trk-tile">
+                <div class="cap">@StatusTileText(tree)</div>
+                <div class="act-share dash">
+                    @foreach (var (s, share) in tree.StatusShare.OrderBy(x => x.Key))
+                    {
+                        <div class="@ActivityStatuses.Css(s)" style="width:@Pct(share)" title="@ActivityStatuses.Label(s): @share.ToString("P0")"></div>
+                    }
+                </div>
+                <div class="trk-stage-list mt-1">
+                    @foreach (var s in ActivityStatuses.All.Where(s => tree.Statuses.ContainsKey(s)))
+                    {
+                        <span class="@ActivityStatuses.Css(s)">@ActivityStatuses.Label(s): @tree.Statuses[s]</span>
+                    }
+                    @if (_d.Data.Lines.Count(l => l.AtRisk) is var risky and > 0)
+                    {
+                        <span class="act-risk">@risky at risk</span>
+                    }
+                </div>
+            </div>
+            <div class="trk-tile">
+                <div class="cap">Issues <span class="trk-ar" lang="ar" dir="rtl" style="font-size:.78em; margin-inline-start:.35em;">المشكلات</span></div>
+                <div class="big"><a class="act-link" href="/issues?project=@_projectId">@_d.Data.Issues.Count open</a></div>
+                <div class="trk-stage-list">
+                    <span class="iss-sev high">@_d.Data.Issues.Count(i => IssueTexts.IsSerious(i.Severity)) high or critical</span>
+                    <span class="iss-sev critical">@_d.Data.Issues.Count(i => i.Overdue) overdue</span>
                 </div>
             </div>
         </div>
-        @if (delayed.Count + _overdue.Count + missingMembers.Count == 0)
-        {
-            <MudText Typo="Typo.body2">Nothing needs attention. <span class="trk-ar" lang="ar" dir="rtl">لا يوجد ما يحتاج إلى متابعة.</span></MudText>
-        }
-        else
-        {
-            <div class="mon-att">
-                @foreach (var l in delayed)
-                {
-                    <div class="mon-att-row">
-                        <span class="@ActivityStatuses.Css(l.Status)">@ActivityStatuses.Label(l.Status)</span>
-                        <div class="what"><b>@l.Code</b> @l.Title<div class="cap">Followed by @(l.Followers.Count == 0 ? "nobody" : string.Join(", ", l.Followers.Select(f => f.Name)))</div></div>
-                        <MudButton Size="Size.Small" Variant="Variant.Outlined" Href="@($"/monitoring/workplan?project={_projectId}&line={l.LineKey}")">Open</MudButton>
-                    </div>
-                }
-                @foreach (var c in _overdue)
-                {
-                    var issue = c.Issue;
-                    <div class="mon-att-row overdue">
-                        <span class="iss-sev critical">Overdue <span class="trk-ar" lang="ar" dir="rtl">متأخرة</span></span>
-                        <div class="what">
-                            <b>@issue.IssueNumber</b> @issue.Title
-                            <div class="cap">@c.Target · @issue.Severity · due @issue.DueDate?.ToString("dd MMM yyyy") · with @(c.HolderName ?? "—") · owner @(c.OwnerName ?? "not named")</div>
-                        </div>
-                        @if (_mayReassign)
-                        {
-                            <span class="nowrap">
-                                <select class="act-in" aria-label="@($"Give {issue.IssueNumber} to")" @onchange="e => _giveTo[issue.IssueId] = int.TryParse(e.Value?.ToString(), out var v) ? v : 0">
-                                    <option value="0">Give to… / إسناد إلى</option>
-                                    @foreach (var p in _team.Where(p => p.UserId != issue.CurrentHolderId))
-                                    {
-                                        <option value="@p.UserId">@p.Name</option>
-                                    }
-                                </select>
-                                <MudButton Size="Size.Small" Variant="Variant.Outlined" Disabled="@(_busy || _giveTo.GetValueOrDefault(issue.IssueId) == 0)" OnClick="() => GiveAsync(c)">Give</MudButton>
-                            </span>
-                        }
-                        <MudButton Size="Size.Small" Variant="Variant.Outlined" Href="@($"/issues/{issue.IssueId}")">Open</MudButton>
-                    </div>
-                }
-                @foreach (var m in missingMembers)
-                {
-                    <div class="mon-att-row">
-                        <span class="act-st delayedstart">No report</span>
-                        <div class="what"><b>@m.Name</b> has no @(_d.ReportPeriod == "Month" ? "monthly" : "weekly") report for this period<div class="cap">Last report: @(m.LastReport is DateOnly d ? $"{d:dd MMM yyyy} · {m.LastReportStatus}" : "none")</div></div>
-                        <MudButton Size="Size.Small" Variant="Variant.Outlined" Href="@($"/monitoring/reports?project={_projectId}&tab=review")">Open</MudButton>
-                    </div>
-                }
-            </div>
-        }
     </section>
 
+    @if (_overdue.Count > 0)
+    {
+        @* alter_39: the overdue issues of the project; with escalation off they stay with their holder, and a project manager can give one to someone else *@
+        <section class="pg-card">
+            <div class="pg-card-head">
+                <div class="pg-card-title">
+                    <h2>Overdue issues <span class="trk-ar" lang="ar" dir="rtl" style="font-size:.78em; margin-inline-start:.35em;">المشكلات المتأخرة</span> <span class="pg-count iss-red">@_overdue.Count</span></h2>
+                    <div class="pg-card-desc">
+                        @(_escalationOn ? "Past their due date: they move one level up the project team by escalation."
+                                        : "Past their due date. Escalation is off, so each stays with the person who holds it, who gets a daily reminder." + (_mayReassign ? " You can give an issue to another team member." : ""))
+            </div>
+        </div>
+    </div>
+    <div class="sheet-wrap">
+        <table class="sheet">
+            <thead><tr><th>Issue <span class="trk-ar" lang="ar" dir="rtl" style="font-size:.78em; margin-inline-start:.35em;">المشكلة</span></th><th>About <span class="trk-ar" lang="ar" dir="rtl" style="font-size:.78em; margin-inline-start:.35em;">التفاصيل</span></th><th>Severity <span class="trk-ar" lang="ar" dir="rtl" style="font-size:.78em; margin-inline-start:.35em;">الخطورة</span></th><th>Due <span class="trk-ar" lang="ar" dir="rtl" style="font-size:.78em; margin-inline-start:.35em;">الاستحقاق</span></th><th>With <span class="trk-ar" lang="ar" dir="rtl" style="font-size:.78em; margin-inline-start:.35em;">لدى</span></th><th>Owner <span class="trk-ar" lang="ar" dir="rtl" style="font-size:.78em; margin-inline-start:.35em;">المسؤول</span></th>@if (_mayReassign) {
+            <th>Give to <span class="trk-ar" lang="ar" dir="rtl" style="font-size:.78em; margin-inline-start:.35em;">إسناد إلى</span></th>
+                        }
+    </tr></thead>
+                <tbody>
+                    @foreach (var c in _overdue)
+                    {
+                        var issue = c.Issue;
+                        <tr class="overdue">
+                            <td class="txt"><a class="act-link" href="/issues/@issue.IssueId">@issue.IssueNumber</a> <span class="iss-sev critical">Overdue <span class="trk-ar" lang="ar" dir="rtl" style="font-size:.78em; margin-inline-start:.35em;">متأخرة</span></span><div>@issue.Title</div></td>
+                            <td class="txt">@c.Target</td>
+                            <td class="txt"><span class="@IssueTexts.SeverityCss(issue.Severity)">@issue.Severity</span></td>
+                            <td class="txt iss-red nowrap">@issue.DueDate?.ToString("dd MMM yyyy")</td>
+                            <td class="txt">@(c.HolderName ?? "—")</td>
+                            <td class="txt">@(c.OwnerName ?? "Not named")</td>
+                            @if (_mayReassign)
+                            {
+                                <td class="txt nowrap">
+                                    <select class="act-in" aria-label="@($"Give {issue.IssueNumber} to")" @onchange="e => _giveTo[issue.IssueId] = int.TryParse(e.Value?.ToString(), out var v) ? v : 0">
+                                        <option value="0">Choose / اختر</option>
+                                        @foreach (var p in _team.Where(p => p.UserId != issue.CurrentHolderId))
+                                        {
+                                            <option value="@p.UserId">@p.Name</option>
+                                        }
+                                    </select>
+                                    <MudButton Size="Size.Small" Variant="Variant.Outlined" Disabled="@(_busy || _giveTo.GetValueOrDefault(issue.IssueId) == 0)"
+                                               OnClick="() => GiveAsync(c)">Give <span class="trk-ar" lang="ar" dir="rtl" style="font-size:.78em; margin-inline-start:.35em;">إسناد</span></MudButton>
+                                </td>
+                            }
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+    </section>
+}
 
 <section class="pg-card">
     <div class="pg-card-head">
@@ -370,7 +366,7 @@ else
                 <div class="pg-card-desc">The indicators of this project's lines (budget and tracked), groups and the whole project: actual (the sum of the entries) against target.</div>
             </div>
             <div class="pg-card-actions">
-                <MudLink Href="@($"/monitoring/workplan?project={_projectId}&lens=indicators")">Open the indicators lens <span class="trk-ar" lang="ar" dir="rtl" style="font-size:.78em; margin-inline-start:.35em;">فتح قائمة المؤشرات</span></MudLink>
+                <MudLink Href="@($"/itt/{_projectId}")">Open the indicator list <span class="trk-ar" lang="ar" dir="rtl" style="font-size:.78em; margin-inline-start:.35em;">فتح قائمة المؤشرات</span></MudLink>
             </div>
         </div>
         <div class="sheet-wrap">
@@ -425,7 +421,7 @@ else
                     @foreach (var x in _d.OutOfPlan)
                     {
                         <tr>
-                            <td class="txt"><a class="act-link" href="/monitoring/workplan?project=@_projectId&line=@x.Line.LineKey">@x.Line.Code</a></td>
+                            <td class="txt"><a class="act-link" href="/activity-tracker?project=@_projectId">@x.Line.Code</a></td>
                             <td class="txt">@x.Line.Title</td>
                             <td class="txt"><span class="@ActivityStatuses.Css(x.Line.Status)">@ActivityStatuses.Label(x.Line.Status)</span></td>
                             <td class="txt">@x.Why</td>
@@ -446,7 +442,7 @@ else
             </div>
         </div>
         <div class="pg-card-actions">
-            <MudLink Href="@($"/monitoring/reports?project={_projectId}&tab=review")">Reports to review <span class="trk-ar" lang="ar" dir="rtl" style="font-size:.78em; margin-inline-start:.35em;">تقارير للمراجعة</span></MudLink>
+            <MudLink Href="/reports-review">Reports to review <span class="trk-ar" lang="ar" dir="rtl" style="font-size:.78em; margin-inline-start:.35em;">تقارير للمراجعة</span></MudLink>
         </div>
     </div>
     <div class="trk-stage-list">
@@ -458,13 +454,13 @@ else
 </section>
 }
 
-
 @code {
     private List<Project> _projects = new();
     private int _projectId;
     private ProjectScopeInfo _scope = ProjectScopeInfo.None;
     /// <summary>The address asked for a project whose team the user is not on (alter_34).</summary>
     private bool _noAccess;
+    private bool _showEnded;
     private bool _loading;
     private DashboardData? _d;
     private bool _schemaMissing;
@@ -503,7 +499,6 @@ else
         {
             _d = await Dashboard.LoadAsync(_projectId, _year, _quarter, CurrentUserId);
             await LoadOverdueAsync();
-            await LoadHubAsync();
         }
         finally { _loading = false; }
     }
@@ -537,72 +532,6 @@ else
         finally { _busy = false; }
     }
 
-    // ------------------------------------------------------------ Hub (monitoring redesign 2026-12-23)
-
-    private int _waitingIssues, _toReview, _missingNow;
-
-    private async Task OnQuarterChanged((int Year, int Quarter) q)
-    {
-        _year = q.Year;
-        _quarter = q.Quarter;
-        await LoadAsync();
-    }
-
-    private async Task LoadHubAsync()
-    {
-        _waitingIssues = await Issues.GetWaitingCountAsync(CurrentUserId);
-        var (waiting, _) = await Reports.GetReviewQueueAsync(CurrentUserId);
-        _toReview = waiting.Count(r => r.Report.ProjectId == _projectId);
-        _missingNow = MissingNow().Count;
-    }
-
-    /// <summary>Team members shown on the Hub who follow lines and have no report for the current week (or month).</summary>
-    private List<DashMember> MissingNow()
-    {
-        if (_d is null) return new();
-        var (start, _) = ActivityReportService.PeriodOf(_d.ReportPeriod, DateOnly.FromDateTime(DateTime.Today));
-        return _d.Members.Where(m => m.Lines > 0 && (m.LastReport is not DateOnly d || d < start)).ToList();
-    }
-
-    /// <summary>The pace chart: cumulative planned weeks of all lines against the weeks done, with a line at this week.</summary>
-    private RenderFragment PaceChart(List<TrackerLine> lines)
-    {
-        var weeks = ActivityStatuses.QuarterWeeks(_year, _quarter);
-        var today = DateOnly.FromDateTime(DateTime.Today);
-        var thisWeek = ActivityStatuses.WeekOf(today);
-        var planned = new List<int>(); var done = new List<int?>();
-        int p = 0, d = 0;
-        foreach (var w in weeks)
-        {
-            p += lines.Count(l => l.Plan.ContainsKey(w));
-            d += lines.Count(l => ActivityStatuses.Cell(l, w, today) is WeekCell.DoneOnTime or WeekCell.Unplanned);
-            planned.Add(p);
-            done.Add(w <= thisWeek ? d : null);
-        }
-        var max = Math.Max(1, Math.Max(p, d));
-        const double W = 600, H = 170, L = 34, B = 24, T = 10;
-        double X(int i) => L + (weeks.Count <= 1 ? 0 : i * (W - L - 10) / (weeks.Count - 1));
-        double Y(int v) => T + (H - T - B) * (1 - (double)v / max);
-        string Pts(IEnumerable<(int i, int v)> pts) => string.Join(" ", pts.Select(x => $"{X(x.i).ToString("0.#", System.Globalization.CultureInfo.InvariantCulture)},{Y(x.v).ToString("0.#", System.Globalization.CultureInfo.InvariantCulture)}"));
-        var nowIdx = weeks.IndexOf(thisWeek);
-        string N(double v) => v.ToString("0.#", System.Globalization.CultureInfo.InvariantCulture);
-        var sb = new System.Text.StringBuilder();
-        sb.Append($"<svg viewBox=\"0 0 600 170\" role=\"img\" aria-label=\"Planned weeks {p}, weeks done {d}\" preserveAspectRatio=\"none\">");
-        sb.Append($"<line x1=\"{N(L)}\" y1=\"{N(H - B)}\" x2=\"{N(W - 10)}\" y2=\"{N(H - B)}\" class=\"axis\" />");
-        sb.Append($"<text x=\"2\" y=\"{N(T + 8)}\" class=\"lbl\">{max}</text><text x=\"2\" y=\"{N(H - B)}\" class=\"lbl\">0</text>");
-        sb.Append($"<polyline points=\"{Pts(planned.Select((v, i) => (i, v)))}\" class=\"plan\" />");
-        sb.Append($"<polyline points=\"{Pts(done.Select((v, i) => (i, v)).Where(x => x.v is not null).Select(x => (x.i, x.v!.Value)))}\" class=\"done\" />");
-        if (nowIdx >= 0)
-            sb.Append($"<line x1=\"{N(X(nowIdx))}\" y1=\"{N(T)}\" x2=\"{N(X(nowIdx))}\" y2=\"{N(H - B)}\" class=\"today\" /><text x=\"{N(X(nowIdx) + 3)}\" y=\"{N(T + 10)}\" class=\"lbl\">today</text>");
-        for (var i = 0; i < weeks.Count; i += 2)
-            sb.Append($"<text x=\"{N(X(i) - 8)}\" y=\"{N(H - 6)}\" class=\"lbl\">{weeks[i]:dd/MM}</text>");
-        sb.Append("</svg>");
-        var svg = (MarkupString)sb.ToString();   // numbers and dates only, no user text
-        return @<div class="mon-pace">
-            @svg
-            <div class="mon-legend"><span class="k plan"></span> Planned (cumulative) · @p <span class="k done"></span> Done (cumulative) · @d</div>
-        </div>;
-    }
     private async Task MoveQuarter(int step)
     {
         var q = _year * 4 + (_quarter - 1) + step;

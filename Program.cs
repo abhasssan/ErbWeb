@@ -63,12 +63,9 @@ builder.Services.AddScoped<CompanyBudgetService>();      // the permanent compan
 builder.Services.AddScoped<HrService>();                 // employees, leave, promotions, HR reports and settings (alter_37)
 builder.Services.AddScoped<TimesheetService>();          // monthly timesheets and the split of a salary between projects (alter_37)
 builder.Services.AddScoped<SalaryChargeService>();       // salaries charged to budget lines (alter_37)
-builder.Services.AddScoped<PayrollService>();            // payroll months, amounts, pay slips and pay rules (alter_41)
-builder.Services.AddScoped<PayrollReportService>();      // payroll reports and their Excel file (alter_41)
 builder.Services.AddScoped<IAuthorizationHandler, MainOfficeHandler>();
 // Page access per role: the ticks of the Roles page (alter_26). [Authorize(Policy = AppPages.View + AppPages.Projects)] etc.
 builder.Services.AddSingleton<PageAccess>();
-builder.Services.AddSingleton<PrintJobs>();                 // PDFs made for printing timesheet files, in memory for a few minutes (alter_42)
 builder.Services.AddScoped<IAuthorizationHandler, PageHandler>();
 builder.Services.AddSingleton<IAuthorizationPolicyProvider, PagePolicyProvider>();
 
@@ -128,7 +125,6 @@ if (!app.Environment.IsDevelopment())
 }
 
 app.UseStatusCodePagesWithReExecute("/not-found", createScopeForStatusCodePages: true);
-app.UseMonitoringRedirects();   // old Monitoring addresses -> the new pages (Services/MonitoringRoutes.cs)
 app.UseAuthentication();
 app.UseAuthorization();
 app.UseAntiforgery();
@@ -345,21 +341,14 @@ app.MapGet("/hr-files/{id:int}", async (int id, HttpContext context, HrService h
     context.Response.Headers.CacheControl = "private, no-store";
     return Results.File(stream, files.ContentType(path!));
 }).RequireAuthorization();
-app.MapGet("/hr-timesheets/files/{id:int}", async (int id, HttpContext context, TimesheetService sheets, FileStore files) =>
+app.MapGet("/hr-timesheets/{id:int}/signed", async (int id, HttpContext context, TimesheetService sheets, FileStore files) =>
 {
-    var file = await sheets.FileAsync(id, UserIdOf(context));
-    var stream = file is null ? null : await files.OpenReadAsync(file.Value.Path, context.RequestAborted);
+    var path = await sheets.SignedPathAsync(id, UserIdOf(context));
+    var stream = path is null ? null : await files.OpenReadAsync(path, context.RequestAborted);
     if (stream is null) return Results.NotFound();
     context.Response.Headers["X-Content-Type-Options"] = "nosniff";
     context.Response.Headers.CacheControl = "private, no-store";
-    return Results.File(stream, files.ContentType(file!.Value.Path));
-}).RequireAuthorization(AppPages.View + AppPages.HrTimesheets);
-app.MapGet("/hr-timesheets/print/{id:guid}", (Guid id, HttpContext context, PrintJobs jobs) =>
-{
-    if (jobs.Get(id, UserIdOf(context)) is not { } pdf) return Results.NotFound("This PDF is no longer kept. Go back to Timesheet files and prepare it again.");
-    context.Response.Headers["X-Content-Type-Options"] = "nosniff";
-    context.Response.Headers.CacheControl = "private, no-store";
-    return Results.File(pdf, "application/pdf");
+    return Results.File(stream, files.ContentType(path!));
 }).RequireAuthorization(AppPages.View + AppPages.HrTimesheets);
 app.MapGet("/hr/reports/leave.csv", async (HttpContext context, HrService hr, int? year, int? office) =>
 {
@@ -373,15 +362,6 @@ app.MapGet("/hr/project-costs.csv", async (HttpContext context, SalaryChargeServ
     year is < 2000 or > 2100 || month is < 1 or > 12 ? Results.NotFound()
         : Results.File(await salaries.SummaryCsvAsync(year, month, projectId, UserIdOf(context)), "text/csv; charset=utf-8", $"salary-costs-{year}-{month:00}.csv"))
     .RequireAuthorization(AppPages.View + AppPages.HrProjectCosts);
-
-// Payroll reports as Excel (alter_41): one report, or all of them without "kind". The service checks the ticks again.
-app.MapGet("/hr/payroll/reports.xlsx", async (HttpContext context, PayrollReportService reports, int year, int month, string? kind) =>
-{
-    if (year is < 2000 or > 2100 || month is < 1 or > 12) return Results.NotFound();
-    if (await reports.ExcelAsync(kind, new DateOnly(year, month, 1), UserIdOf(context)) is not { } file) return Results.NotFound();
-    context.Response.Headers.CacheControl = "private, no-store";
-    return Results.File(file.Bytes, PayrollReportService.ContentType, file.FileName);
-}).RequireAuthorization(AppPages.View + AppPages.HrPayroll);
 
 // Budget report as a CSV file (the CSV button on /reports/budget)
 app.MapGet("/reports/budget.csv", async (HttpContext context, BudgetReportService reports, int? projectId, DateOnly? fromDate, DateOnly? toDate) =>

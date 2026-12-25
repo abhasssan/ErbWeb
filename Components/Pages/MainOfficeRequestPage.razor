@@ -23,7 +23,7 @@
 @if (_d is null)
 {
     <MudAlert Severity="Severity.Warning">No access: this request does not exist, or it is not one you may open.</MudAlert>
-    <MudLink Href="/monitoring/issues?tab=requests">Back to the requests</MudLink>
+    <MudLink Href="/main-office-requests">Back to the requests</MudLink>
     return;
 }
 
@@ -35,7 +35,7 @@
     @if (_d.Overdue) { <span class="iss-sev critical">Past needed-by</span> }
     @if (r.SentByAdmin) { <span class="iss-st">Sent by administrator</span> }
     <MudSpacer />
-    <MudLink Href="/monitoring/issues?tab=requests">All requests</MudLink>
+    <MudLink Href="/main-office-requests">All requests</MudLink>
 </div>
 
 <div class="iss-detail">
