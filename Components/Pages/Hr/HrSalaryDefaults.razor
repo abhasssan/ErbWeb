@@ -1,0 +1,155 @@
+@page "/hr/salary-defaults"
+@attribute [Authorize(Policy = AppPages.View + AppPages.HrEmployees)]
+@inherits ErbPageBase
+@inject TimesheetService Sheets
+@inject SchemaStatus Schema
+@inject ISnackbar Snackbar
+@using System.Globalization
+
+<PageTitle>Payroll defaults</PageTitle>
+
+<PageHeading Icon="PageIcons.HrEmployees" Class="mb-1">Payroll defaults <span class="trk-ar" lang="ar" dir="rtl">الافتراضي لتوزيع الرواتب</span></PageHeading>
+<MudText Typo="Typo.body2" Class="mb-3">
+    The default salary split of each employee: project, budget line, and percent or amount. A new timesheet starts from these; the company budget takes the rest.
+</MudText>
+
+@if (!_ready)
+{
+    <MudAlert Severity="Severity.Error">@HrSchema.Message</MudAlert>
+    return;
+}
+@if (!_canEdit)
+{
+    <MudAlert Severity="Severity.Info">This page needs Edit on Employees and the tick "See salaries" on the Roles page.</MudAlert>
+    return;
+}
+
+<MudPaper Class="pa-3 mb-3 d-flex align-center flex-wrap" Style="gap:12px;">
+    <MudSelect T="int" Value="_employeeId" ValueChanged="async v => { _employeeId = v; await LoadAsync(); }" Label="Employee" Style="max-width:340px;">
+        <MudSelectItem T="int" Value="0">Choose an employee</MudSelectItem>
+        @foreach (var e in _employees)
+        {
+            <MudSelectItem T="int" Value="@e.UserId">@e.Code - @e.Name @(e.Office.Length > 0 ? $"({e.Office})" : "")</MudSelectItem>
+        }
+    </MudSelect>
+    @if (_employeeId != 0)
+    {
+        <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="SaveAsync" Disabled="_busy">Save defaults</MudButton>
+    }
+</MudPaper>
+
+@if (_error is not null)
+{
+    <MudAlert Severity="Severity.Warning" Class="mb-3">@_error</MudAlert>
+}
+
+@if (_employeeId != 0 && _error is null)
+{
+    <MudPaper Class="pa-4 mb-3">
+        <MudText Typo="Typo.h6" Class="mb-2">Default split</MudText>
+        <div class="sheet-wrap">
+            <table class="sheet" style="max-width:960px;">
+                <thead><tr><th>Project</th><th style="min-width:240px;">Budget line</th><th class="num" style="width:110px;">Percent</th><th class="num" style="width:150px;">Amount</th><th style="width:40px;"></th></tr></thead>
+                <tbody>
+                    @foreach (var s in _rows)
+                    {
+                        <tr @key="s">
+                            <td>
+                                <select value="@s.ProjectId" @onchange="e => ChangeProject(s, e.Value)">
+                                    <option value="0">Choose a project</option>
+                                    @foreach (var p in _projects.Where(p => p.ProjectId == s.ProjectId || _rows.All(x => x.ProjectId != p.ProjectId)))
+                                    {
+                                        <option value="@p.ProjectId">@p.ProjectCode - @p.ProjectName</option>
+                                    }
+                                </select>
+                            </td>
+                            <td>
+                                <select value="@LineKey(s)" @onchange="e => SetLine(s, e.Value)" disabled="@(s.ProjectId == 0)">
+                                    <option value="">Choose the budget line</option>
+                                    @foreach (var o in _lines.Where(o => o.ProjectId == s.ProjectId))
+                                    {
+                                        <option value="@o.Key">@o.Label (@o.Available.ToString("N2") @o.Currency left)</option>
+                                    }
+                                </select>
+                            </td>
+                            <td><input class="num" inputmode="decimal" value="@s.Percentage.ToString("0.##", Inv)" @onchange="e => SetPercent(s, e.Value)" /></td>
+                            <td><input class="num" inputmode="decimal" value="@(s.Amount?.ToString("0.00", Inv) ?? "")" @onchange="e => SetAmount(s, e.Value)" /></td>
+                            <td><MudIconButton Icon="@Icons.Material.Filled.Close" Size="Size.Small" OnClick="() => _rows.Remove(s)" title="Remove" /></td>
+                        </tr>
+                    }
+                    <tr><td class="txt muted">COMPANY - Company budget (the rest)</td><td class="muted">—</td><td class="ro">@((100m - _rows.Sum(r => r.Percentage)).ToString("0.##"))%</td><td></td><td></td></tr>
+                </tbody>
+            </table>
+        </div>
+        <MudButton Class="mt-2" Size="Size.Small" StartIcon="@Icons.Material.Filled.Add" OnClick="() => _rows.Add(new SplitEdit())">Add a project</MudButton>
+    </MudPaper>
+}
+
+@code {
+    private static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
+    private List<TimesheetService.DefaultEmployee> _employees = new();
+    private List<Project> _projects = new();
+    private List<SalaryLineOption> _lines = new();
+    private List<SplitEdit> _rows = new();
+    private int _employeeId;
+    private string? _error;
+    private bool _ready;
+    private bool _canEdit;
+    private bool _busy;
+
+    protected override async Task OnPageInitializedAsync()
+    {
+        _ready = Schema.HrReady();
+        _canEdit = MayEdit(AppPages.HrEmployees) && Rights.CanView(AppPages.HrSalaries);
+        if (!_ready || !_canEdit) return;
+        _employees = await Sheets.GetDefaultEmployeesAsync(CurrentUserId);
+    }
+
+    private async Task LoadAsync()
+    {
+        _rows = new(); _error = null;
+        if (_employeeId == 0) return;
+        var (rows, lines, projects, error) = await Sheets.GetDefaultsAsync(_employeeId, CurrentUserId);
+        _rows = rows; _lines = lines; _projects = projects; _error = error;
+    }
+
+    private string LineKey(SplitEdit s) => s.BudgetLineId is null ? "" : $"{s.BudgetLineId}:{s.SubBudgetLineId}";
+    private void SetLine(SplitEdit s, object? value)
+    {
+        var key = value?.ToString() ?? "";
+        if (key.Length == 0) { s.BudgetLineId = null; s.SubBudgetLineId = null; return; }
+        var p = key.Split(':');
+        s.BudgetLineId = int.TryParse(p[0], out var bl) ? bl : null;
+        s.SubBudgetLineId = p.Length > 1 && int.TryParse(p[1], out var sub) ? sub : null;
+    }
+    private void ChangeProject(SplitEdit s, object? value)
+    {
+        s.ProjectId = int.TryParse(value?.ToString(), out var v) ? v : 0;
+        s.BudgetLineId = null; s.SubBudgetLineId = null;
+    }
+    private void SetPercent(SplitEdit s, object? value)
+    {
+        if (decimal.TryParse(value?.ToString()?.Replace("%", ""), NumberStyles.Number, Inv, out var v) && v >= 0 && v <= 100)
+        { s.Percentage = Math.Round(v, 2); s.Amount = null; }
+        else Snackbar.Add("Enter a percent between 0 and 100.", Severity.Warning);
+    }
+    private void SetAmount(SplitEdit s, object? value)
+    {
+        if (decimal.TryParse(value?.ToString(), NumberStyles.Number, Inv, out var v) && v >= 0) s.Amount = Math.Round(v, 2);
+        else Snackbar.Add("Enter an amount of 0 or more.", Severity.Warning);
+    }
+
+    private async Task SaveAsync()
+    {
+        if (_busy) return;
+        _busy = true;
+        try
+        {
+            var result = await Sheets.SaveDefaultsAsync(_employeeId, _rows, CurrentUserId);
+            if (!result.Ok) { Snackbar.Add(result.Error!, Severity.Error); return; }
+            Snackbar.Add("Defaults saved.", Severity.Success);
+            await LoadAsync();
+        }
+        finally { _busy = false; }
+    }
+}
