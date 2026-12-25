@@ -29,6 +29,11 @@ else
     <MudAlert Severity="Severity.Info" Class="mb-3">Your role can only view timesheets. To fill one, ask an administrator for Edit on Timesheets on the Roles page.</MudAlert>
 }
 
+@if (MayEdit(AppPages.HrEmployees) && Rights.CanView(AppPages.HrSalaries))
+{
+    <MudButton Variant="Variant.Outlined" Href="/hr/salary-defaults" StartIcon="@Icons.Material.Filled.Tune" Class="mb-3 ml-2">Payroll defaults</MudButton>
+}
+
 @if (_waiting.Count > 0)
 {
     <MudPaper Class="pa-4 mb-3">

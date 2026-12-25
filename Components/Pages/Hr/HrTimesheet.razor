@@ -51,8 +51,8 @@
         <MudText Typo="Typo.body2" Class="mb-2 no-print">Give each project its percent@(_d.MaySeeSalary ? " or amount" : ""). What no project pays goes to the company budget.</MudText>
     }
     <div class="sheet-wrap">
-        <table class="sheet" style="max-width:760px;">
-            <thead><tr><th>Project</th><th class="num" style="width:110px;">Percent</th>@if (_d.MaySeeSalary) { <th class="num" style="width:150px;">Amount (@_d.Sheet.SalaryCurrency.Trim())</th> }@if (_d.MayEdit) { <th style="width:40px;"></th> }</tr></thead>
+        <table class="sheet" style="max-width:900px;">
+            <thead><tr><th>Project</th><th style="min-width:220px;">Budget line</th><th class="num" style="width:110px;">Percent</th>@if (_d.MaySeeSalary) { <th class="num" style="width:150px;">Amount (@_d.Sheet.SalaryCurrency.Trim())</th> }@if (_d.MayEdit) { <th style="width:40px;"></th> }</tr></thead>
             <tbody>
                 @foreach (var s in _split)
                 {
@@ -69,6 +69,16 @@
                                     @if (s.ProjectId != 0 && _projects.All(p => p.ProjectId != s.ProjectId)) { <option value="@s.ProjectId">@CodeOf(s.ProjectId)</option> }
                                 </select>
                             </td>
+                            <td>
+                                <select value="@LineKey(s)" @onchange="e => SetLine(s, e.Value)" disabled="@(s.ProjectId == 0)">
+                                    <option value="">Choose the budget line</option>
+                                    @foreach (var o in _d.LineOptions.Where(o => o.ProjectId == s.ProjectId))
+                                    {
+                                        <option value="@o.Key">@o.Label (@o.Available.ToString("N2") @o.Currency left)</option>
+                                    }
+                                    @if (s.BudgetLineId is not null && _d.LineOptions.All(o => o.Key != LineKey(s))) { <option value="@LineKey(s)">@(_d.Split.FirstOrDefault(x => x.ProjectId == s.ProjectId)?.LineLabel ?? "current line")</option> }
+                                </select>
+                            </td>
                             <td><input class="num" inputmode="decimal" aria-label="Percent" value="@s.Percentage.ToString("0.##", Inv)" @onchange="e => SetPercent(s, e.Value)" /></td>
                             @if (_d.MaySeeSalary) { <td><input class="num" inputmode="decimal" aria-label="Amount" value="@AmountOf(s).ToString("0.00", Inv)" @onchange="e => SetAmount(s, e.Value)" /></td> }
                             <td><MudIconButton Icon="@Icons.Material.Filled.Close" Size="Size.Small" OnClick="() => RemoveProject(s)" title="Remove" /></td>
@@ -76,6 +86,7 @@
                         else
                         {
                             <td class="txt">@CodeOf(s.ProjectId) - @NameOf(s.ProjectId)</td>
+                            <td class="txt">@(_d.Split.FirstOrDefault(x => x.ProjectId == s.ProjectId)?.LineLabel ?? "(not chosen)")</td>
                             <td class="ro">@s.Percentage.ToString("0.##")%</td>
                             @if (_d.MaySeeSalary) { <td class="ro">@AmountOf(s).ToString("N2")</td> }
                         }
@@ -83,6 +94,7 @@
                 }
                 <tr>
                     <td class="txt">@CodeOf(_d.CompanyProjectId) - Company budget (the rest)</td>
+                    <td class="txt muted">—</td>
                     <td class="ro" style="@(CompanyPercent < 0 ? "color:var(--mud-palette-error);" : "")">@CompanyPercent.ToString("0.##")%</td>
                     @if (_d.MaySeeSalary) { <td class="ro">@CompanyAmount.ToString("N2")</td> }
                     @if (_d.MayEdit) { <td></td> }
@@ -219,7 +231,7 @@
         if (_d is not null)
         {
             _projects = await Sheets.GetProjectsAsync(Year, Month);
-            _split = _d.Split.Where(s => !s.IsCompany).Select(s => new SplitEdit { ProjectId = s.ProjectId, Percentage = s.Percentage, Amount = s.Amount }).ToList();
+            _split = _d.Split.Where(s => !s.IsCompany).Select(s => new SplitEdit { ProjectId = s.ProjectId, Percentage = s.Percentage, Amount = s.Amount, BudgetLineId = s.BudgetLineId, SubBudgetLineId = s.SubBudgetLineId }).ToList();
             _hours = new(_d.Hours);
         }
         _dirty = _loading = false;
@@ -252,6 +264,23 @@
             if (id != 0) _hours[(id, key.Day)] = h;   // the hours move with the row
         }
         s.ProjectId = id;
+        s.BudgetLineId = null;
+        s.SubBudgetLineId = null;
+        _dirty = true;
+    }
+
+    private string LineKey(SplitEdit s) => s.BudgetLineId is null ? "" : $"{s.BudgetLineId}:{s.SubBudgetLineId}";
+
+    private void SetLine(SplitEdit s, object? value)
+    {
+        var key = value?.ToString() ?? "";
+        if (key.Length == 0) { s.BudgetLineId = null; s.SubBudgetLineId = null; }
+        else
+        {
+            var parts = key.Split(':');
+            s.BudgetLineId = int.TryParse(parts[0], out var bl) ? bl : null;
+            s.SubBudgetLineId = parts.Length > 1 && int.TryParse(parts[1], out var sub) ? sub : null;
+        }
         _dirty = true;
     }
 
