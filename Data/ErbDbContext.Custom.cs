@@ -697,6 +697,7 @@ public partial class ErbDbContext
             entity.Property(e => e.FurthestStage).HasMaxLength(20).IsUnicode(false);
         });
         HrModel.Configure(modelBuilder);   // company budget (alter_36) and HR (alter_37)
+        PayrollModel.Configure(modelBuilder);   // payroll (alter_41)
     }
 
     public virtual DbSet<TrackingTemplate> TrackingTemplates { get; set; }

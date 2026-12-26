@@ -68,6 +68,12 @@ public static class AppPages
     public const string HrProjectCosts = "hr-project-costs";
     public const string HrSettings = "hr-settings";
 
+    // Payroll. HrPayrollApprove is not a page: View lets the role's users approve a month (kept apart from preparing it).
+    public const string HrPayroll = "hr-payroll";
+    public const string HrPayrollSettings = "hr-payroll-settings";
+    public const string HrPayrollApprove = "hr-payroll-approve";
+    public const string HrPayslips = "hr-payslips";    // Payroll. HrPayrollApprove is not a page: View lets the role's users approve a month (kept apart from preparing it).
+
     public const string AdminRole = "Administrator";
 
     // Built-in role names, for the default ticks below.
@@ -151,9 +157,12 @@ public static class AppPages
         new(HrProjectCosts, "Human resources", "Project salary costs (Edit: charge the budget)", "تكاليف الرواتب على المشاريع", true, null, [FO], [AM]),
         new(HrReports,      "Human resources", "HR reports",            "تقارير الموارد البشرية", false, null, [], [AM, FO]),
         new(HrSettings,     "Human resources", "HR settings",           "إعدادات الموارد البشرية", true, null, [AM], []),
-    ];
-
-    public static readonly IReadOnlyDictionary<string, PageInfo> ByKey = All.ToDictionary(p => p.Key, StringComparer.OrdinalIgnoreCase);
+        new(HrPayroll,         "Human resources", "Payroll",           "الرواتب",         true,  null, [FO], [AM]),
+        new(HrPayrollApprove,  "Human resources", "Payroll: approve (the role's users may approve a month)", "اعتماد الرواتب", false, null, [], [AM]),
+        new(HrPayrollSettings, "Human resources", "Payroll settings",  "إعدادات الرواتب", true,  null, [AM], []),
+        new(HrPayslips,        "Human resources", "Payslips",          "قسائم الرواتب",   false, null, [], AllRoles),];
+      
+        public static readonly IReadOnlyDictionary<string, PageInfo> ByKey = All.ToDictionary(p => p.Key, StringComparer.OrdinalIgnoreCase);
 
     /// <summary>The page whose "new document" address this is, or null.</summary>
     public static PageInfo? ByNewPath(string path) =>

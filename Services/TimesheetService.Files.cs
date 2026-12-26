@@ -40,11 +40,11 @@ public sealed partial class TimesheetService
     private static bool MaySeeFile(HrScope scope, HrEmployeeProfile p, int? office, string type) =>
         p.UserId == scope.UserId || p.SupervisorUserId == scope.UserId || scope.MayManage(office) || (type == Signed && scope.MaySeeSalary(p.UserId, office));
 
-    private static async Task<string?> DeleteBlockedAsync(ErbDbContext db, HrScope scope, Person x)
-    {
-        if (x.User.UserId != scope.UserId && scope.MayManage(x.User.LocationId)) return null;
-        return await HrRules.DecideBlockedAsync(db, scope, x.Profile, x.User.LocationId) is null ? null : "Only the employee's supervisor or HR can delete these files.";
-    }
+    //private static async Task<string?> DeleteBlockedAsync(ErbDbContext db, HrScope scope, Person x)
+    //{
+    //    if (x.User.UserId != scope.UserId && scope.MayManage(x.User.LocationId)) return null;
+    //    return await HrRules.DecideBlockedAsync(db, scope, x.Profile, x.User.LocationId) is null ? null : "Only the employee's supervisor or HR can delete these files.";
+    //}
 
     private static async Task<List<(int TimesheetId, TimesheetFileView File)>> FileViewsAsync(ErbDbContext db, List<int> timesheetIds, bool deletedToo)
     {
@@ -59,72 +59,72 @@ public sealed partial class TimesheetService
         return rows.Select(r => (r.f.TimesheetId, new TimesheetFileView(r.f.FileId, r.f.FileType, r.f.FileName, r.f.SizeBytes, r.By, r.f.UploadedAt, r.Deleter, r.f.DeletedAt))).ToList();
     }
 
-    public async Task<Result> UploadFileAsync(int timesheetId, string type, IBrowserFile file, int userId)
-    {
-        if (await pages.EditBlockedAsync(userId, AppPages.HrTimesheets) is { } denied) return denied;
-        if (FileTypes.All(t => t.Code != type)) return Result.Fail("Choose the type of the file first.");
-        var extension = Path.GetExtension(file.Name).ToLowerInvariant();
-        if (!TimesheetPdf.Allowed(extension)) return Result.Fail($"\"{file.Name}\": only PDF, JPG and PNG files can be attached to a timesheet, so that they can be printed together.");
+    //public async Task<Result> UploadFileAsync(int timesheetId, string type, IBrowserFile file, int userId)
+    //{
+    //    if (await pages.EditBlockedAsync(userId, AppPages.HrTimesheets) is { } denied) return denied;
+    //    if (FileTypes.All(t => t.Code != type)) return Result.Fail("Choose the type of the file first.");
+    //    var extension = Path.GetExtension(file.Name).ToLowerInvariant();
+    //    if (!TimesheetPdf.Allowed(extension)) return Result.Fail($"\"{file.Name}\": only PDF, JPG and PNG files can be attached to a timesheet, so that they can be printed together.");
 
-        await using var db = await factory.CreateDbContextAsync();
-        var (sheet, x, scope) = await OpenAsync(db, timesheetId, userId);
-        if (sheet is null || x is null) return Result.Fail(Gone);
-        if (x.User.UserId == userId) return Result.Fail("Your supervisor adds the files of your timesheet.");
-        if (await HrRules.DecideBlockedAsync(db, scope, x.Profile, x.User.LocationId) is not null)
-            return Result.Fail("Only the employee's supervisor can add files. HR does it when there is no supervisor.");
-        if (type == Signed && sheet.Status is not ("Approved" or "Locked")) return Result.Fail("The signed timesheet is added after the timesheet is approved.");
-        if (await db.TsTimesheetFiles.CountAsync(f => f.TimesheetId == timesheetId && f.DeletedAt == null) >= MaxFiles) return Result.Fail($"A timesheet can have at most {MaxFiles} files.");
+    //    await using var db = await factory.CreateDbContextAsync();
+    //    var (sheet, x, scope) = await OpenAsync(db, timesheetId, userId);
+    //    if (sheet is null || x is null) return Result.Fail(Gone);
+    //    if (x.User.UserId == userId) return Result.Fail("Your supervisor adds the files of your timesheet.");
+    //    if (await HrRules.DecideBlockedAsync(db, scope, x.Profile, x.User.LocationId) is not null)
+    //        return Result.Fail("Only the employee's supervisor can add files. HR does it when there is no supervisor.");
+    //    if (type == Signed && sheet.Status is not ("Approved" or "Locked")) return Result.Fail("The signed timesheet is added after the timesheet is approved.");
+    //    if (await db.TsTimesheetFiles.CountAsync(f => f.TimesheetId == timesheetId && f.DeletedAt == null) >= MaxFiles) return Result.Fail($"A timesheet can have at most {MaxFiles} files.");
 
-        var (read, bytes) = await files.ReadAsync(file);
-        if (!read.Ok) return read;
-        if (TimesheetPdf.Problem(bytes!, extension) is { } problem) return Result.Fail($"\"{file.Name}\" cannot be used, because {problem}. Scan it again or save it without protection.");
-        var (result, path) = await files.WriteAsync($"hr/{sheet.UserId}/timesheets", extension, bytes!);
-        if (!result.Ok) return result;
+    //    var (read, bytes) = await files.ReadAsync(file);
+    //    if (!read.Ok) return read;
+    //    if (TimesheetPdf.Problem(bytes!, extension) is { } problem) return Result.Fail($"\"{file.Name}\" cannot be used, because {problem}. Scan it again or save it without protection.");
+    //    var (result, path) = await files.WriteAsync($"hr/{sheet.UserId}/timesheets", extension, bytes!);
+    //    if (!result.Ok) return result;
 
-        var name = Path.GetFileName(file.Name);
-        db.TsTimesheetFiles.Add(new TsTimesheetFile
-        {
-            TimesheetId = timesheetId, FileType = type, FileName = name.Length <= 260 ? name : name[..(260 - extension.Length)] + extension, FilePath = path!, SizeBytes = bytes!.Length,
-            UploadedById = userId, UploadedAt = DateTime.Now
-        });
-        // a signed timesheet locks the sheet. Saving it moves the row version, so a reopening or deletion at the same moment is refused.
-        if (type == Signed) (sheet.Status, sheet.UpdatedAt) = ("Locked", DateTime.Now);
-        var saved = await db.TrySaveAsync();
-        if (!saved.Ok) await files.DeleteAsync(path!);
-        return saved;
-    }
+    //    var name = Path.GetFileName(file.Name);
+    //    db.TsTimesheetFiles.Add(new TsTimesheetFile
+    //    {
+    //        TimesheetId = timesheetId, FileType = type, FileName = name.Length <= 260 ? name : name[..(260 - extension.Length)] + extension, FilePath = path!, SizeBytes = bytes!.Length,
+    //        UploadedById = userId, UploadedAt = DateTime.Now
+    //    });
+    //    // a signed timesheet locks the sheet. Saving it moves the row version, so a reopening or deletion at the same moment is refused.
+    //    if (type == Signed) (sheet.Status, sheet.UpdatedAt) = ("Locked", DateTime.Now);
+    //    var saved = await db.TrySaveAsync();
+    //    if (!saved.Ok) await files.DeleteAsync(path!);
+    //    return saved;
+    //}
 
-    public async Task<Result> DeleteFileAsync(int fileId, int userId)
-    {
-        if (await pages.EditBlockedAsync(userId, AppPages.HrTimesheets) is { } denied) return denied;
-        await using var db = await factory.CreateDbContextAsync();
-        var file = await db.TsTimesheetFiles.FirstOrDefaultAsync(f => f.FileId == fileId && f.DeletedAt == null);
-        if (file is null) return Result.Fail("This file no longer exists.");
-        var (sheet, x, scope) = await OpenAsync(db, file.TimesheetId, userId);
-        if (sheet is null || x is null) return Result.Fail(Gone);
-        if (await DeleteBlockedAsync(db, scope, x) is { } blocked) return Result.Fail(blocked);
+    //public async Task<Result> DeleteFileAsync(int fileId, int userId)
+    //{
+    //    if (await pages.EditBlockedAsync(userId, AppPages.HrTimesheets) is { } denied) return denied;
+    //    await using var db = await factory.CreateDbContextAsync();
+    //    var file = await db.TsTimesheetFiles.FirstOrDefaultAsync(f => f.FileId == fileId && f.DeletedAt == null);
+    //    if (file is null) return Result.Fail("This file no longer exists.");
+    //    var (sheet, x, scope) = await OpenAsync(db, file.TimesheetId, userId);
+    //    if (sheet is null || x is null) return Result.Fail(Gone);
+    //    if (await DeleteBlockedAsync(db, scope, x) is { } blocked) return Result.Fail(blocked);
 
-        (file.DeletedById, file.DeletedAt) = (userId, DateTime.Now);
-        if (file.FileType == Signed)
-        {
-            var others = await db.TsTimesheetFiles.AnyAsync(f => f.TimesheetId == file.TimesheetId && f.FileId != fileId && f.FileType == Signed && f.DeletedAt == null);
-            if (!others && sheet.Status == "Locked") sheet.Status = "Approved";
-            sheet.UpdatedAt = DateTime.Now;
-        }
-        var saved = await db.TrySaveAsync();
-        if (saved.Ok) await files.DeleteAsync(file.FilePath);
-        return saved;
-    }
+    //    (file.DeletedById, file.DeletedAt) = (userId, DateTime.Now);
+    //    if (file.FileType == Signed)
+    //    {
+    //        var others = await db.TsTimesheetFiles.AnyAsync(f => f.TimesheetId == file.TimesheetId && f.FileId != fileId && f.FileType == Signed && f.DeletedAt == null);
+    //        if (!others && sheet.Status == "Locked") sheet.Status = "Approved";
+    //        sheet.UpdatedAt = DateTime.Now;
+    //    }
+    //    var saved = await db.TrySaveAsync();
+    //    if (saved.Ok) await files.DeleteAsync(file.FilePath);
+    //    return saved;
+    //}
 
-    /// <summary>The path and name of a file when the user may see it, or null.</summary>
-    public async Task<(string Path, string Name)?> FileAsync(int fileId, int userId)
-    {
-        await using var db = await factory.CreateDbContextAsync();
-        var file = await db.TsTimesheetFiles.AsNoTracking().FirstOrDefaultAsync(f => f.FileId == fileId && f.DeletedAt == null);
-        if (file is null) return null;
-        var (_, x, scope) = await OpenAsync(db, file.TimesheetId, userId);
-        return x is not null && MaySeeFile(scope, x.Profile, x.User.LocationId, file.FileType) ? (file.FilePath, file.FileName) : null;
-    }
+    ///// <summary>The path and name of a file when the user may see it, or null.</summary>
+    //public async Task<(string Path, string Name)?> FileAsync(int fileId, int userId)
+    //{
+    //    await using var db = await factory.CreateDbContextAsync();
+    //    var file = await db.TsTimesheetFiles.AsNoTracking().FirstOrDefaultAsync(f => f.FileId == fileId && f.DeletedAt == null);
+    //    if (file is null) return null;
+    //    var (_, x, scope) = await OpenAsync(db, file.TimesheetId, userId);
+    //    return x is not null && MaySeeFile(scope, x.Profile, x.User.LocationId, file.FileType) ? (file.FilePath, file.FileName) : null;
+    //}
 
     // ============================================================ Printing a month
 

@@ -111,6 +111,26 @@ internal static class HrModel
             Link<TsTimesheet, HrEmployeeProfile>(modelBuilder, nameof(TsTimesheet.UserId));
         });
 
+        modelBuilder.Entity<TsTimesheetFile>(entity =>
+        {
+            entity.ToTable("TsTimesheetFiles");
+            entity.HasKey(e => e.FileId);
+            entity.Property(e => e.FileType).HasMaxLength(20).IsUnicode(false);
+            entity.Property(e => e.FileName).HasMaxLength(260);
+            entity.Property(e => e.FilePath).HasMaxLength(500);
+            entity.Property(e => e.UploadedAt).HasDefaultValueSql("(sysdatetime())");
+            Link<TsTimesheetFile, TsTimesheet>(modelBuilder, nameof(TsTimesheetFile.TimesheetId));
+        });
+
+        modelBuilder.Entity<TsLeaveEntry>(entity =>
+        {
+            entity.ToTable("TsLeaveEntries");
+            entity.HasKey(e => e.LeaveEntryId);
+            entity.Property(e => e.LeaveType).HasMaxLength(20).IsUnicode(false);
+            entity.Property(e => e.Hours).HasColumnType("decimal(5, 2)");
+            Link<TsLeaveEntry, TsTimesheet>(modelBuilder, nameof(TsLeaveEntry.TimesheetId));
+        });
+
         // The database also checks that the budget line is of the project and the sub-budget line of the budget line.
         modelBuilder.Entity<TsAllocation>(entity =>
         {
@@ -168,6 +188,10 @@ public partial class ErbDbContext
     public virtual DbSet<HrEmployeeFile> HrEmployeeFiles { get; set; }
 
     public virtual DbSet<HrVacation> HrVacations { get; set; }
+
+    public virtual DbSet<TsTimesheetFile> TsTimesheetFiles { get; set; }
+
+    public virtual DbSet<TsLeaveEntry> TsLeaveEntries { get; set; }
 
     public virtual DbSet<HrPromotion> HrPromotions { get; set; }
 

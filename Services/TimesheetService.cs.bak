@@ -1,0 +1,59 @@
+using ErbWeb.Data;
+using ErbWeb.Data.Entities;
+using Microsoft.AspNetCore.Components.Forms;
+using Microsoft.EntityFrameworkCore;
+
+namespace ErbWeb.Services;
+
+// Monthly timesheets (alter_37). One per employee and month: the split of the month's salary between projects, and the hours of each day.
+//   - What no project pays goes to the company budget, so the split always adds up to the salary.
+//   - Draft and Rejected can be edited. Submitted waits for the HR supervisor. Approved can be charged to the budgets (SalaryChargeService).
+//   - The scan of the signed sheet locks it.
+// Nothing here changes a budget.
+
+/// <summary>A project's part of the month as edited: a percent of the salary.</summary>
+public sealed class SplitEdit
+{
+    public int ProjectId { get; set; }
+    public decimal Percentage { get; set; }
+    /// <summary>The exact amount when it was typed as an amount; otherwise it is worked out from the percent.</summary>
+    public decimal? Amount { get; set; }
+    public int? BudgetLineId { get; set; }
+    public int? SubBudgetLineId { get; set; }
+}
+
+public sealed record TimesheetRow(int UserId, string Code, string Name, string Office, int? TimesheetId, string Status, decimal Hours, bool MayDecide, bool MayEdit,
+                                  bool HasSigned);
+
+public sealed record SplitView(int ProjectId, string Code, string Name, bool IsCompany, decimal Percentage, decimal? Amount,
+                               int? BudgetLineId, int? SubBudgetLineId, string? LineLabel);
+
+public sealed class TimesheetDetail
+{
+    public TsTimesheet Sheet { get; init; } = null!;
+    public string EmployeeName { get; init; } = "";
+    public string EmployeeCode { get; init; } = "";
+    public string? JobTitle { get; init; }
+    public string Office { get; init; } = "";
+    public string? SupervisorName { get; init; }
+    public string? DecidedBy { get; init; }
+    public List<SplitView> Split { get; init; } = new();
+    public List<SalaryLineOption> LineOptions { get; init; } = new();
+    public Dictionary<(int ProjectId, DateOnly Day), decimal> Hours { get; init; } = new();
+    public HashSet<DateOnly> LeaveDays { get; init; } = new();
+    public HashSet<DayOfWeek> Weekend { get; init; } = new();
+    public HrSetting Settings { get; init; } = null!;
+    public int CompanyProjectId { get; init; }
+    public bool MaySeeSalary { get; init; }
+    public bool MayEdit { get; init; }
+    public bool MayDecide { get; init; }
+    public bool MayReopen { get; init; }
+    public bool MayUploadSigned { get; init; }
+    public bool HasCharges { get; init; }
+    public List<string> Warnings { get; init; } = new();
+
+    public DateOnly First => new(Sheet.Year, Sheet.Month, 1);
+    public int Days => DateTime.DaysInMonth(Sheet.Year, Sheet.Month);
+}
+
+public sealed partial class TimesheetService(IDbContextFactory<ErbDbContext> factory, PageAccess pages, FileStore files, SalaryChargeService salaries);

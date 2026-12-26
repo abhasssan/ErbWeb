@@ -1,4 +1,4 @@
-using ErbWeb.Data;
+﻿using ErbWeb.Data;
 using ErbWeb.Data.Entities;
 using Microsoft.AspNetCore.Components.Forms;
 using Microsoft.EntityFrameworkCore;
@@ -56,7 +56,7 @@ public sealed class TimesheetDetail
     public int Days => DateTime.DaysInMonth(Sheet.Year, Sheet.Month);
 }
 
-public sealed class TimesheetService(IDbContextFactory<ErbDbContext> factory, PageAccess pages, FileStore files, SalaryChargeService salaries)
+public sealed partial class TimesheetService(IDbContextFactory<ErbDbContext> factory, PageAccess pages, FileStore files, SalaryChargeService salaries)
 {
     private const string Gone = "This timesheet no longer exists.";
     private static string? Clean(string? value) => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
